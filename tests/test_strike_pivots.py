@@ -54,7 +54,19 @@ class Obj:
             state["auth_fail_once"]=False
             return {"status":False,"message":"Invalid API Key","errorcode":"AG8004","data":""}
         t=p["symboltoken"]
+        if p.get("interval")=="ONE_MINUTE":
+            if state.get("min_down"): return {"status":False,"message":"network","errorcode":"","data":None}
+            if t in state["empty"]: return {"status":True,"message":"SUCCESS","data":[]}
+            d=p["fromdate"][:10]; c=candle(t,d)       # the day's O/H/L/C spread over 1-minute bars
+            return {"status":True,"data":[[d+"T09:14:00+05:30",c[1],c[2]*9,c[3]/9,c[4],1],   # pre-open: ignored
+                                          [d+"T09:15:00+05:30",c[1],c[2],c[1],c[1],1],
+                                          [d+"T12:00:00+05:30",c[1],c[1],c[3],c[4],1],
+                                          [d+"T15:29:00+05:30",c[4],c[4],c[4],c[4],1],
+                                          [d+"T15:30:00+05:30",c[4],c[2]*9,c[3]/9,c[4]*2,1]]}  # after close: ignored
         if t in state["empty"]: return {"status":True,"message":"SUCCESS","data":[]}
+        if state.get("no_today_daily"):
+            today=FakeDT.v.strftime("%Y-%m-%d")
+            return {"status":True,"data":[candle(t,d) for d in DAYS if d<today]}
         today=FakeDT.v.strftime("%Y-%m-%d")
         return {"status":True,"data":[candle(t,d,state["bump"] if d==today else 0) for d in DAYS if d<=today]}
 def login():
@@ -193,9 +205,44 @@ print("M holiday: previous trading day's candle: OK")
 class DownMin(LateDhan):
     def intraday_day_ohlc(s, *a, **k): raise RuntimeError("network")
 app._DHAN_DATA["ad"] = DownMin(); app._SRC_DOWN.update(Dhan=0.0, Angel=0.0)
-f.strike_pivots.clear()
+f.strike_pivots.clear(); state["min_down"] = True
 r = f.fetch_and_map_all_strikes("NIFTY","13OCT2026",force_fetch=True)
 assert not any(t in f.strike_pivots for t in m) and f._pivot_jobs[("NIFTY","13OCT2026")]
 print("N no data: strikes wait, nothing stale used: OK")
-state["empty"] = set()
+state["empty"] = set(); state["min_down"] = False
+# O) Dhan on its free plan (DH-902 for every data call) and Angel's daily candle not out yet:
+#    the day is rebuilt from Angel's 1-minute candles, and Dhan is not asked again for every strike
+class FreeDhan:
+    n = 0
+    def daily_candles(s, *a, **k):
+        FreeDhan.n += 1
+        raise RuntimeError("Dhan historical error DH-902: This API requires a Data APIs Plan. Current plan: Free Plan")
+    intraday_day_ohlc = daily_candles
+app._DHAN_DATA["ad"] = FreeDhan(); app._SRC_DOWN.update(Dhan=0.0, Angel=0.0)
+state["no_today_daily"] = True
+FakeDT.v = datetime(2026,10,9,15,45); f.strike_pivots.clear()
+r = f.fetch_and_map_all_strikes("NIFTY","13OCT2026",force_fetch=True)
+assert r and len(r) == len(m) and all(s["source"] == "Angel 1-min" and s["candle_date"] == "2026-10-09" for s in r.values()), r
+for t,s in r.items(): check(s,t,"2026-10-09")
+assert FreeDhan.n == 1, FreeDhan.n
+assert app._source_down("Dhan")
+# Angel's official daily candle comes out later: it replaces the 1-minute rebuild
+state["no_today_daily"] = False
+r = f.fetch_and_map_all_strikes("NIFTY","13OCT2026",force_fetch=True)
+assert all(s["source"] == "Angel" for s in r.values()) and FreeDhan.n == 1
+print("O no Dhan data plan: levels from Angel 1-minute candles, Dhan asked once: OK")
+# P) a weekday holiday with Dhan unavailable: Angel has no 1-minute bars -> the day before
+app._SRC_DOWN.update(Angel=0.0); state["no_today_daily"] = True
+FakeDT.v = datetime(2026,10,9,16,0); f.strike_pivots.clear()
+_orig_rows = app._angel_candle_rows
+def _rows(p):
+    if p["interval"] == "ONE_MINUTE" and p["fromdate"].startswith("2026-10-09"): return []
+    return _orig_rows(p)
+app._angel_candle_rows = _rows
+r = f.fetch_and_map_all_strikes("NIFTY","13OCT2026",force_fetch=True)
+app._angel_candle_rows = _orig_rows
+assert r and all(s["source"] == "Angel" and s["candle_date"] == "2026-10-08" for s in r.values()), r
+for t,s in r.items(): check(s,t,"2026-10-08")
+state["no_today_daily"] = False
+print("P holiday without Dhan (no Angel 1-minute bars): previous trading day's candle: OK")
 print("STRIKE PIVOT TESTS PASSED")

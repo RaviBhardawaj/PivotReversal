@@ -3689,13 +3689,34 @@ def pick_pivot_candle(rows, mode: str = "session", now: datetime = None, day: da
 
 def angel_daily_candles(exch: str, token: str, days: int = 20, now: datetime = None) -> list:
     """Daily candles [(YYYY-MM-DD, open, high, low, close), ...] of one contract from Angel One's
-    historical API. When Angel refuses the session (it goes stale overnight and answers
-    AG8004 'Invalid API Key') it logs in again once; on the rate limit it waits and retries.
-    Raises with Angel's message when no data comes back."""
+    historical API. Raises with Angel's message when no data comes back."""
     now = now or datetime.now()
     params = {"exchange": exch, "symboltoken": str(token), "interval": "ONE_DAY",
               "fromdate": (now - timedelta(days=days)).strftime("%Y-%m-%d 09:15"),
               "todate": now.strftime("%Y-%m-%d %H:%M")}
+    return [(r[0][:10],) + r[1:] for r in _angel_candle_rows(params)]
+
+
+def angel_intraday_day(exch: str, token: str, day: date):
+    """One trading day's candle rebuilt from Angel One's 1-minute candles (09:15-15:29 bars):
+    (YYYY-MM-DD, o, h, l, c), or None when the contract did not trade that day.
+    Needs no paid data plan, unlike Dhan's historical API."""
+    d = day.isoformat()
+    params = {"exchange": exch, "symboltoken": str(token), "interval": "ONE_MINUTE",
+              "fromdate": f"{d} 09:15", "todate": f"{d} 15:30"}
+    bars = sorted(r for r in _angel_candle_rows(params)
+                  if r[0][:10] == d and "09:15" <= r[0][11:16] <= "15:29"
+                  and r[2] > 0 and r[3] > 0 and r[4] > 0)
+    if not bars:
+        return None
+    return (d, bars[0][1], max(b[2] for b in bars), min(b[3] for b in bars), bars[-1][4])
+
+
+def _angel_candle_rows(params: dict) -> list:
+    """Rows [(timestamp, open, high, low, close), ...] from Angel One's getCandleData.
+    When Angel refuses the session (it goes stale overnight and answers AG8004
+    'Invalid API Key') it logs in again once; on the rate limit it waits and retries.
+    Raises with Angel's message when no data comes back."""
     relogged, last = False, ""
     for attempt in range(5):
         try:
@@ -3708,7 +3729,7 @@ def angel_daily_candles(exch: str, token: str, days: int = 20, now: datetime = N
             out = []
             for x in r["data"]:
                 try:
-                    out.append((str(x[0])[:10], float(x[1]), float(x[2]), float(x[3]), float(x[4])))
+                    out.append((str(x[0]), float(x[1]), float(x[2]), float(x[3]), float(x[4])))
                 except Exception:
                     pass
             return out
@@ -3808,7 +3829,8 @@ def dhan_intraday_day(exch: str, token: str, day: date, instrument: str = "OPTID
 def official_strike_candle(exch: str, token: str, instrument: str, mode: str, now: datetime):
     """The candle a strike's levels are built from, always of the expected trading day:
     the official daily candle when the source has it, otherwise the same day rebuilt from
-    Dhan's 1-minute candles (the daily candle is often published late in the evening).
+    1-minute candles (the daily candle is often published late in the evening): Angel One's
+    first (free), Dhan's as the backup (Dhan's needs its paid Data APIs plan).
     A weekday with no trades at all (exchange holiday) is skipped back to the day before.
     Returns (candle, source, day) or (None, reason, day)."""
     day = expected_candle_day(mode, now)
@@ -3823,12 +3845,25 @@ def official_strike_candle(exch: str, token: str, instrument: str, mode: str, no
             return c, src, day
         if mode == "next" and now.weekday() < 5 and now.time() < dt_time(15, 30):
             return None, "today's candle is not complete yet", day
-        try:
-            c = dhan_intraday_day(exch, token, day, instrument)
-        except Exception as e:
-            return None, f"no candle for {day} yet ({e})", day
+        c, src1, errs = None, "", []
+        for name, fn in (("Angel", lambda: angel_intraday_day(exch, token, day)),
+                         ("Dhan", lambda: dhan_intraday_day(exch, token, day, instrument))):
+            if _source_down(name):
+                errs.append(f"{name}: skipped ({_SRC_WHY.get(name) or 'failed recently'})")
+                continue
+            try:
+                c = fn()
+            except Exception as e:
+                _note_source_error(name, e)
+                errs.append(f"{name}: {e}")
+                continue
+            src1 = f"{name} 1-min"
+            if c:
+                break
         if c:
-            return c, "Dhan 1-min", day
+            return c, src1, day
+        if not src1:                                  # neither source answered
+            return None, f"no candle for {day} yet ({'; '.join(errs)})", day
         day = prev_weekday(day)                       # no trades that day: market holiday
     return None, "no candle found", day
 
@@ -3836,6 +3871,29 @@ def official_strike_candle(exch: str, token: str, instrument: str, mode: str, no
 LEVEL_SOURCES = {"DHAN": "Dhan (Angel backup)", "ANGEL": "Angel (Dhan backup)"}
 _DATA_SETTINGS_FILE = os.path.join(BASE_DIR, "data_settings.json")
 _SRC_DOWN = {"Dhan": 0.0, "Angel": 0.0}       # when a source last failed (skip it for 2 minutes)
+_SRC_WHY = {"Dhan": "", "Angel": ""}
+ONE_MIN_SOURCES = ("Angel 1-min", "Dhan 1-min")   # levels rebuilt from 1-minute candles (provisional)
+# Dhan answers DH-902 when the account has no Data APIs plan: that will not change during
+# the day, so Dhan data is skipped for 6 hours instead of being asked again for every strike.
+_PLAN_ERRORS = ("DH-902", "DATA APIS PLAN")
+_PLAN_SKIP_SECS = 6 * 3600
+
+
+def _source_down(name: str) -> bool:
+    return time.time() - _SRC_DOWN[name] < 120
+
+
+def _note_source_error(name: str, e) -> None:
+    """Skip a broker for a while after an error that will repeat for every strike."""
+    up = str(e).upper()
+    if any(k in up for k in _PLAN_ERRORS):
+        if not _source_down(name):
+            print(f"[STRIKE MAPPER] {name} historical data needs a paid data plan — using the other broker for the next 6 hours")
+        _SRC_DOWN[name] = time.time() + _PLAN_SKIP_SECS - 120
+        _SRC_WHY[name] = "no data plan"
+    elif any(k in up for k in ("INVALID API KEY", "AG8004", "AG8001", "DH-901", "401", "UNAUTHORIZED")):
+        _SRC_DOWN[name] = time.time()
+        _SRC_WHY[name] = "login refused in the last 2 minutes"
 
 
 def get_level_source() -> str:
@@ -3863,8 +3921,8 @@ def strike_daily_candles(exch: str, token: str, instrument: str = "OPTIDX", now:
     fns = _source_fns(exch, token, instrument, now)
     errs = []
     for i, name in enumerate(order):
-        if time.time() - _SRC_DOWN[name] < 120:
-            errs.append(f"{name}: skipped (failed in the last 2 minutes)")
+        if _source_down(name):
+            errs.append(f"{name}: skipped ({_SRC_WHY.get(name) or 'failed recently'})")
             continue
         try:
             rows = fns[name]()
@@ -3872,10 +3930,9 @@ def strike_daily_candles(exch: str, token: str, instrument: str = "OPTIDX", now:
                 return rows, name
             errs.append(f"{name}: no candles")
         except Exception as e:
-            err_up = str(e).upper()
-            # Only trip 2-minute broker skip on persistent auth failures, not on rate throttles or single-strike contract gaps
-            if any(k in err_up for k in ("INVALID API KEY", "AG8004", "AG8001", "DH-901", "401", "UNAUTHORIZED")):
-                _SRC_DOWN[name] = time.time()
+            # Only skip a broker on errors that repeat for every strike (login refused, no data
+            # plan), not on rate throttles or single-strike contract gaps
+            _note_source_error(name, e)
             errs.append(f"{name}: {e}")
     raise RuntimeError("; ".join(errs))
 
@@ -3884,12 +3941,14 @@ def cross_check_candle(exch: str, token: str, instrument: str, used: str, cndl, 
     """Compare the candle the levels were built from with the other broker's candle for the same
     day. Returns ("MATCH" | "MISMATCH" | "NOT CHECKED", detail)."""
     other = "Angel" if used == "Dhan" else "Dhan"
-    if time.time() - _SRC_DOWN[other] < 120:
+    if _source_down(other):
         return "NOT CHECKED", f"{other} unavailable"
     try:
         rows = _source_fns(exch, token, instrument, now)[other]()
     except Exception as e:
-        _SRC_DOWN[other] = time.time()
+        _note_source_error(other, e)
+        if not _source_down(other):
+            _SRC_DOWN[other] = time.time()
         return "NOT CHECKED", f"{other}: {e}"
     o = next((r for r in rows if r[0] == cndl[0]), None)
     if not o:
@@ -4438,7 +4497,7 @@ class FeedEngine:
                         continue
                     if time.time() - getattr(self, "_last_1min_refresh", 0) > 900:
                         with self.lock:
-                            rebuilt = any(isinstance(v, dict) and v.get("source") == "Dhan 1-min"
+                            rebuilt = any(isinstance(v, dict) and v.get("source") in ONE_MIN_SOURCES
                                           for v in self.strike_pivots.values())
                         if rebuilt:
                             self._last_1min_refresh = time.time()
@@ -4637,7 +4696,7 @@ class FeedEngine:
             cached = cd.get("strikes", {}) if (cd.get("basis_key") == basis_key and cd.get("symbol") == symbol) else {}
 
             # Check if any cached tokens are provisional 1-minute data that can be upgraded when market is not in session
-            provisional_tokens = [t for t in tokens if cached.get(t, {}).get("source") == "Dhan 1-min"]
+            provisional_tokens = [t for t in tokens if cached.get(t, {}).get("source") in ONE_MIN_SOURCES]
             has_provisional = bool(provisional_tokens) and not _in_session
 
             # Reuse a complete set: always during market hours (levels are locked), otherwise

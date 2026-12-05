@@ -181,6 +181,20 @@ assert ld["ltp"] == 98.45 and ld["bid"] == 98.4 and ld["ask"] == 98.5 and ld["cl
 assert f.live_data["45002"]["ltp"] == 81.1
 assert f.spot_price["NIFTY"] == 26012.35 and f.spot_ohlc["NIFTY"]["high"] == 26150.0
 assert f.get_strike_ltp("CE", 26000, "08DEC2026") == 98.45
+# day open/high/low per strike come from NSE's contract quotes (the v3 chain has none)
+FakeClient.day_ohlc = lambda s, sym: {k: {"open": v["open"], "high": v["high"], "low": v["low"], "prev_close": v["prev_close"]}
+                                      for k, v in N.parse_chain(QUOTE)["legs"].items() if v["high"] > 0}
+f.live_data.clear(); f._nse_poll_once()
+ld = f.live_data["45001"]
+assert (ld["high"], ld["low"], ld["open"], ld["ltp"]) == (131.5, 85.2, 120.0, 98.45), ld
+assert f.live_data["45002"]["high"] == 81.1           # no quote for this one: LTP as before
+FakeSession.log.clear(); FakeSession.routes = {"/api/NextApi/apiClient/GetQuoteApi": Resp(200, QUOTE)}
+cq = N.NSEClient(session_factory=FakeSession)
+assert cq.day_ohlc("NIFTY")[("CE", 26000, EXP)]["high"] == 131.5
+cq.day_ohlc("NIFTY")
+assert sum(p == "/api/NextApi/apiClient/GetQuoteApi" for p, _ in FakeSession.log) == 1   # cached 30s
+FakeSession.routes = {}
+assert N.NSEClient(session_factory=FakeSession).day_ohlc("NIFTY") == {}               # missing: no crash
 print("NSE prices -> app live data (options + index spot): OK")
 
 # 6. NSE fails in market hours -> Angel WebSocket takes over; NSE answers again -> back to NSE

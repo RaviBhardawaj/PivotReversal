@@ -1663,9 +1663,9 @@ async def calculate_other_symbols(req: OtherSymbolsRequest):
 
                 is_buy = (side == "BUY")
                 if is_buy:
-                    planned_ep = opt_s2 if opt_s2 > 0.05 else opt_s1
+                    planned_ep = opt_s1   # BUY at S1 only (5 Dec)
                     if planned_ep <= 0.05: planned_ep = round(ltp * 0.95, 2)
-                    tgt1 = opt_s1 if (opt_s1 > planned_ep) else opt_p
+                    tgt1 = opt_p if (opt_p > planned_ep) else opt_r1
                     if tgt1 <= planned_ep: tgt1 = round(planned_ep * 1.25, 2)
                     tgt2 = opt_p if (opt_p > tgt1) else opt_r1
                     if tgt2 <= tgt1: tgt2 = round(tgt1 * 1.20, 2)
@@ -1673,9 +1673,9 @@ async def calculate_other_symbols(req: OtherSymbolsRequest):
                     if tgt3 <= tgt2: tgt3 = round(tgt2 * 1.20, 2)
                     tgt4 = opt_r2 if (opt_r2 > tgt3) else opt_r3
                     if tgt4 <= tgt3: tgt4 = round(tgt3 * 1.20, 2)
-                    sl_val = opt_s3 if opt_s3 > 0.05 else round(planned_ep * 0.88, 2)
+                    sl_val = opt_s2 if 0.05 < opt_s2 < planned_ep else round(planned_ep * 0.88, 2)
                     rr = f"{((tgt1 - planned_ep) / max(planned_ep - sl_val, 0.5)):.1f}:1" if (planned_ep > sl_val) else "1:2.0"
-                    sig = f"Reversal BUY @ S2:{planned_ep:.2f} | Reclaim S2 | T1:{tgt1:.2f} T2:{tgt2:.2f}"
+                    sig = f"Reversal BUY @ S1:{planned_ep:.2f} | Reclaim S1 | T1:{tgt1:.2f} T2:{tgt2:.2f}"
                 else:
                     planned_ep = opt_r2 if opt_r2 > 0.05 else opt_r1
                     if planned_ep <= 0.05: planned_ep = round(ltp * 1.05, 2)

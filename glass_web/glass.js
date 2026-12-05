@@ -142,6 +142,9 @@ const setPref = (k, v) => { try { localStorage.setItem("glass." + k, v); } catch
 let wSort = pref("sort2", "entry"), wFull = pref("full", "0") === "1";
 $("w-sort").value = wSort;
 $("w-sort").addEventListener("change", (e) => { wSort = e.target.value; setPref("sort2", wSort); if (S) renderDash(S); });
+let wHL = pref("hl", "0") === "1";
+$("w-hl").checked = wHL;
+$("w-hl").addEventListener("change", (e) => { wHL = e.target.checked; setPref("hl", wHL ? "1" : "0"); if (S) renderDash(S); });
 
 function filterState(s) {
   if (localFilters && held("filters")) return localFilters;
@@ -209,6 +212,14 @@ function rowInfo(r) {
   const zone = String(v["Trading Zone"] || "");
   return {v, tag, status, buy, hits, isSL, live, trade, closed, setup, entry, ltp, sl, tg, move, gap,
     is15: /15M/.test(zone), is1h: /1H/.test(zone), isP: /🔷/.test(String(v.Strike)) || /🔷P/.test(zone)};
+}
+
+// Strike highlights from setup_insights.py (ATM / near-ITM only): ▲ rising, ▼ rejected at P, ▲ held P.
+const HL_LABEL = {up: "▲ Rising", rej: "▼ Rej P", hold: "▲ Held P"};
+const hlMain = (h) => (h.flags.includes("rej") ? "rej" : h.flags.includes("hold") ? "hold" : "up");
+function hlBadges(h) {
+  if (!h) return "";
+  return h.flags.map((f) => `<span class="hl ${f}">${HL_LABEL[f]}</span>`).join("") + `<span class="hl mn">${esc(h.moneyness)}</span>`;
 }
 
 function contractCell(i, withSide) {
@@ -305,7 +316,9 @@ let dashSelectedKeys = new Map();    // row key -> {strike, type, expiry}
 function renderDash(s) {
   const cols = s.columns || [];
   const showPlan = filterState(s).show_plan;
-  const infos = (s.rows || []).map((r) => Object.assign(rowInfo(r), {r}));
+  const HL = s.highlights || {};
+  if (!$("m-ai").hidden) renderHL(s);
+  const infos = (s.rows || []).map((r) => Object.assign(rowInfo(r), {r, hl: HL[strikeNum(r.v.Strike) + "|" + r.v.Type] || null}));
   renderLive(s, infos);
   const ev = filterState(s).expiry_view;
   $("w-exp").textContent = ev === "ALL" ? "all expiries" : ev === "NEXT" ? `${s.next_expiry || "next"} expiry` : `${s.current_expiry || "current"} expiry`;
@@ -333,7 +346,7 @@ function renderDash(s) {
   const head = grow + "<tr>" + heads.map(([c, cl], j) => j === 0 ? `<th class="c pin p0"><input type="checkbox" id="dash-chk-all" title="Select all"></th>` : `<th class="${cl}${pinCls(j)}">${esc(c)}</th>`).join("") + "</tr>";
   if ($("d-head").dataset.k !== head) { $("d-head").dataset.k = head; $("d-head").innerHTML = head; }
 
-  let list = infos.slice();
+  let list = wHL ? infos.filter((i) => i.hl) : infos.slice();
   if (wSort === "entry") {
     list = GlassSort.entryFirst(list);
   } else if (wSort === "setup") {
@@ -356,7 +369,8 @@ function renderDash(s) {
         case "Expiry": return {h: esc(x || "-"), c: "l small"};
         case "Type": return {h: `<span class="tag ${x === "PE" ? "pe" : "ce"}">${esc(x)}</span>`, c: "l"};
         case "Strike": return {h: `<span class="stk">${esc(strikeNum(x))}</span>` + (i.isP ? `<span class="tag p">P</span>` : "") +
-          (i.is15 ? `<span class="tag tf">15M</span>` : "") + (i.is1h ? `<span class="tag tf">1H</span>` : ""), c: "l"};
+          (i.is15 ? `<span class="tag tf">15M</span>` : "") + (i.is1h ? `<span class="tag tf">1H</span>` : "") + hlBadges(i.hl), c: "l",
+          title: i.hl ? `${i.hl.moneyness}: ${i.hl.why}` : undefined};
         case "Side": return {h: `<span class="tag ${i.buy ? "buy" : "sell"}">${i.buy ? "BUY" : "SELL"}</span>`, c: "l"};
         case "LTP": return {h: `<b>${f2(i.ltp)}</b>${gapTxt}`, tick: i.ltp};
         case "Trading Zone": return {h: esc(String(x).replace(/\[[^\]]*\]\s*/g, "")), c: "l small zone", title: x};
@@ -369,7 +383,7 @@ function renderDash(s) {
     const cells0 = [{h: `<input type="checkbox" class="dash-row-chk" data-key="${esc(k)}"${dashSelectedKeys.has(k) ? " checked" : ""}> <button class="del" title="Delete this strike: removed, no new entries today" data-del="${esc(k)}">🗑</button>`, c: "c"}]
       .concat(dcols.map(cell));
     const cells = cells0.map((c, j) => (j < PIN ? {...c, c: `${c.c || ""} pin p${j}`} : c));
-    return {key: k, cls: i.tag, cells};
+    return {key: k, cls: i.tag + (i.hl ? " hl-" + hlMain(i.hl) : ""), cells};
   });
   syncRows($("d-body"), items, sig,
     `<tr class="empty"><td colspan="${heads.length}">${s.feed_running ? "No rows match the filters" : "Start the live scanner to fill the dashboard"}</td></tr>`);
@@ -455,10 +469,53 @@ function renderNotes(s) {
   for (const n of s.notes || []) if (n.t > lastNote) { lastNote = n.t; toast(n.text, n.kind === "error"); }
 }
 
+// ── entry levels (CE / PE BUY, SELL) ──
+const EL = {
+  CE: {name: "CE BUY", tag: "buy", opts: [["S1", "S1"], ["S2", "S2"], ["S1S2", "S1 → S2"], ["OFF", "Off"]]},
+  PE: {name: "PE BUY", tag: "buy", opts: [["S1", "S1"], ["S2", "S2"], ["S1S2", "S1 → S2"], ["OFF", "Off"]]},
+  SELL: {name: "SELL (CE & PE)", tag: "sell", opts: [["R2", "R2"], ["R1", "R1"], ["OFF", "Off"]]},
+};
+const EL_RULE = {
+  S1: "Sweep of S1 (or within 1%), reclaim, green 5M close above S1, retest, break of its high. SL = LL. Targets P, R1, R2, R3.",
+  S2: "Sweep of S2, reclaim, green 5M close above S2, retest, break of its high. SL = LL. Targets S1, P, R1, R2, R3. S3 takes over if S2 doesn't hold.",
+  S1S2: "S1 first. Once price reaches S2, the S1 setup is dropped and S2 is the level for the rest of the day.",
+  R2: "Sweep of R2, rejection, red 5M close below R2, retest, break of its low. SL = HH. Targets R1, P, S1, S2, S3. R3 takes over above R2.",
+  R1: "Same structure at R1. SL = HH. Targets P, S1, S2, S3, S3 − 5%.",
+  OFF: "No new entries on this side.",
+};
+let localEL = null;
+function renderEntryLevels(s) {
+  const cur = (localEL && held("el")) ? localEL : (s.entry_levels || {});
+  if (!(localEL && held("el"))) localEL = null;
+  let h = "";
+  for (const side of ["CE", "PE", "SELL"]) {
+    const d = EL[side], v = cur[side] || "";
+    h += `<div class="el-side"><div><b>${esc(d.name)}</b><span class="tag ${d.tag}">${d.tag.toUpperCase()}</span></div>` +
+      `<div class="el-opts">` + d.opts.map(([k, l]) => `<button class="chip${v === k ? " a" : ""}" data-el="${side}" data-v="${k}" aria-pressed="${v === k}">${esc(l)}</button>`).join("") +
+      `</div><div class="el-rule">${esc(EL_RULE[v] || "")}</div></div>`;
+  }
+  const el = $("el-body");
+  if (el.dataset.k !== h) { el.dataset.k = h; el.innerHTML = h; }
+  const lbl = {S1S2: "S1 → S2", OFF: "Off"};
+  const now = ["CE", "PE", "SELL"].map((k) => `${k === "SELL" ? "SELL" : k + " BUY"} <b>${esc(lbl[cur[k]] || cur[k] || "--")}</b>`).join(" · ");
+  if ($("el-now").innerHTML !== now) $("el-now").innerHTML = now;
+}
+// closed by default; remembers whether you left it open
+if (pref("el_open", "0") === "1") $("el-card").open = true;
+$("el-card").addEventListener("toggle", () => setPref("el_open", $("el-card").open ? "1" : "0"));
+$("el-body").addEventListener("click", (e) => {
+  const b = e.target.closest("button[data-el]"); if (!b || !S) return;
+  const side = b.dataset.el, v = b.dataset.v;
+  if ((S.entry_levels || {})[side] === v && !localEL) return;
+  localEL = {...(S.entry_levels || {}), ...(localEL || {}), [side]: v}; holdFor("el", 4000);
+  renderEntryLevels(S);
+  act("/api/entry-levels", {[side]: v});
+});
+
 function render(s) {
   S = s;
   renderHeader(s); renderControls(s.controls); renderUnderlying(s); renderOrders(s.orders);
-  renderPivots(s.pivots); renderFilters(s); renderDash(s); renderTools(s); renderNotes(s);
+  renderPivots(s.pivots); renderEntryLevels(s); renderFilters(s); renderDash(s); renderTools(s); renderNotes(s);
 }
 
 let failures = 0;
@@ -972,4 +1029,96 @@ $("mm-save-btn").addEventListener("click", async () => {
   }
   mappedConfig = r.config;
   toast("💾 Saved mapped strikes and lots to disk");
+});
+
+// ── AI reversal analyst and daily report (insights_runner.py) ──
+let AI = null;
+const KIND = {BUY_CE: "Reversal: BUY CE", BUY_PE: "Reversal: BUY PE", WATCH: "Watch", AVOID: "Caution", NO_TRADE: "No trade"};
+let aiSeen = pref("ai_seen", "");     // key of the newest suggestion already looked at
+const aiKey = (x) => x ? `${x.time}|${x.title}` : "";
+function aiBadge(a) {
+  const items = a.items || [];
+  if (!$("m-ai").hidden) { aiSeen = aiKey(items[0]); setPref("ai_seen", aiSeen); }
+  let unseen = items.findIndex((x) => aiKey(x) === aiSeen);
+  if (unseen < 0) unseen = items.length;
+  $("ai-badge").hidden = unseen <= 0; $("ai-badge").textContent = unseen;
+  $("ai-open").classList.toggle("busy", !!a.busy);
+}
+function renderHL(s) {
+  const H = (s && s.highlights) || {};
+  const L = {up: "▲ Rising", rej: "▼ Rejected at P", hold: "▲ Held P"};
+  const rows = Object.entries(H).sort();
+  const html = rows.length ? rows.map(([k, h]) => { const [stk, ot] = k.split("|");
+    return `<div class="hl-row"><span class="stk mono">${esc(stk)}</span><span class="tag ${ot === "PE" ? "pe" : "ce"}">${esc(ot)}</span>` +
+      h.flags.map((f) => `<span class="hl ${f}">${L[f]}</span>`).join("") + `<span class="hl mn">${esc(h.moneyness)}</span><span class="small">${esc(h.why)}</span></div>`; }).join("")
+    : `<div class="small">No strike is rising, rejected at P or holding P right now.</div>`;
+  if ($("hl-list")._h !== html) { $("hl-list")._h = html; $("hl-list").innerHTML = html; }
+}
+function renderAI(a) {
+  AI = a;
+  aiBadge(a);
+  $("ai-model").textContent = a.model ? "· " + a.model : "";
+  $("ai-auto").checked = !!a.auto;
+  const st = [];
+  if (!a.sdk) st.push("The anthropic package is missing: run python3 -m pip install anthropic, then restart the dashboard.");
+  if (!a.has_key) st.push("Add your Anthropic API key (🔑) to turn the analyst on.");
+  if (a.busy) st.push("✨ Thinking…");
+  if (a.error) st.push("⚠️ " + a.error);
+  $("ai-status").textContent = st.join(" ");
+  $("ai-keyrow").hidden = a.has_key && $("ai-keyrow").dataset.open !== "1";
+  $("ai-read").hidden = !a.market_read;
+  $("ai-read").textContent = a.market_read ? `${a.market_read_at} · ${a.market_read}` : "";
+  const items = a.items || [];
+  const html = items.length ? items.map((x) => {
+    const lv = [x.strike ? `${x.strike} ${x.opt_type} ${x.level || ""}`.trim() : "", x.entry ? `entry ${x.entry}` : "", x.sl ? `SL ${x.sl}` : ""]
+      .concat((x.targets || []).map((t, j) => `T${j + 1} ${t}`)).filter(Boolean);
+    return `<div class="ai-it ${esc(x.kind)}"><div class="h"><b>${esc(KIND[x.kind] || x.kind)}</b><span class="small mono">${esc(x.time)} · confidence ${esc(x.confidence)}%</span></div>` +
+      `<div><b>${esc(x.title)}</b></div>` + (lv.length ? `<div class="ai-lv">${lv.map((t) => `<span>${esc(t)}</span>`).join("")}</div>` : "") +
+      `<p>${esc(x.why)}</p>` + (x.invalid_if ? `<p class="small"><b>Invalid if:</b> ${esc(x.invalid_if)}</p>` : "") +
+      `<p class="small">Trigger: ${esc(x.trigger)}</p></div>`;
+  }).join("") : `<div class="small">No suggestions yet. The AI runs on each index or option liquidity sweep, or press ✨ Ask AI now.</div>`;
+  if ($("ai-list")._h !== html) { $("ai-list")._h = html; $("ai-list").innerHTML = html; }
+  const sw = (a.sweeps_today || []).map((e) => `${e.time} ${e.kind.replace("_", " ")} ${e.level.replace(/_/g, " ")} ${e.level_price}`);
+  const lv = (a.open_levels || []).filter((l) => l.name.startsWith("prev_day")).map((l) => `${l.name.replace(/_/g, " ")} ${l.price}`);
+  $("ai-sweeps").textContent = (sw.length ? "Today's index sweeps: " + sw.join(" · ") + ". " : "") + (lv.length ? "Untaken: " + lv.join(" · ") : "");
+  renderReport(a.report);
+}
+function renderReport(r) {
+  if (!r) return;
+  const sm = r.summary || {};
+  $("rep-date").textContent = "· " + r.date;
+  const k = [[`${sm.net_pts > 0 ? "+" : ""}${(sm.net_pts || 0).toFixed(1)}`, "Net points", sm.net_pts >= 0 ? "up" : "dn"], [`${sm.wins || 0} / ${sm.losses || 0}`, "Wins / losses"],
+    [sm.index_sweeps || 0, "Index sweeps"], [`${sm.p_rejections || 0} / ${sm.p_holds || 0}`, "P rejections / holds"], [sm.alerts || 0, "Alerts"]];
+  const kh = k.map(([v, l, c]) => `<div><b class="${c || ""}">${esc(v)}</b><span>${esc(l)}</span></div>`).join("");
+  if ($("rep-kpis")._h !== kh) { $("rep-kpis")._h = kh; $("rep-kpis").innerHTML = kh; }
+  const oh = (r.observations || []).map((o) => `<li>${esc(o)}</li>`).join("") || `<li class="small">Nothing notable.</li>`;
+  if ($("rep-obs")._h !== oh) { $("rep-obs")._h = oh; $("rep-obs").innerHTML = oh; }
+  const rv = r.ai_review;
+  const rh = rv ? `<div class="rep-rv"><b>AI review</b> <span class="small">${esc(rv.model || "")}</span><div>${esc(rv.summary)}</div>` +
+    [["What worked", rv.worked], ["What failed", rv.failed], ["Rules to test (not switched on)", rv.rules_to_test], ["Next session", rv.next_session_watch]]
+      .filter(([, xs]) => xs && xs.length).map(([h, xs]) => `<div class="small mt">${esc(h)}</div><ul>${xs.map((x) => `<li>${esc(x)}</li>`).join("")}</ul>`).join("") + `</div>` : "";
+  if ($("rep-review")._h !== rh) { $("rep-review")._h = rh; $("rep-review").innerHTML = rh; }
+  const th = (r.trades || []).map((t) => `<tr><td class="l">${esc(t.time)}</td><td class="l">${esc(t.strike)} ${esc(t.type)} ${esc(t.side)}</td><td>${f2(t.entry)}</td><td>${f2(t.sl)}</td><td>${f2(t.exit)}</td>` +
+    `<td class="${t.pts >= 0 ? "up" : "dn"}">${t.pts > 0 ? "+" : ""}${Number(t.pts).toFixed(1)}</td><td class="l small">${esc((t.context || []).join("; ") || "-")}</td></tr>`).join("") ||
+    `<tr class="empty"><td colspan="7">No trades in this report.</td></tr>`;
+  if ($("rep-body")._h !== th) { $("rep-body")._h = th; $("rep-body").innerHTML = th; }
+}
+$("ai-open").addEventListener("click", () => { openModal("m-ai"); if (AI) aiBadge(AI); renderHL(S); });
+async function pollAI() {
+  if (!document.hidden) { try { renderAI(await api("/api/ai")); } catch (e) { /* server offline: the main poll shows it */ } }
+  setTimeout(pollAI, AI && AI.busy ? 2000 : 5000);
+}
+pollAI();
+$("ai-ask").addEventListener("click", async () => { const r = await act("/api/ai/ask", {}); if (r.ok !== false) setTimeout(pollAI, 500); });
+$("ai-auto").addEventListener("change", (e) => act("/api/ai/auto", {on: e.target.checked}));
+$("ai-keybtn").addEventListener("click", () => { const row = $("ai-keyrow"); row.dataset.open = row.hidden ? "1" : "0"; row.hidden = !row.hidden; if (!row.hidden) $("ai-key").focus(); });
+$("ai-keysave").addEventListener("click", async () => {
+  const r = await act("/api/ai/key", {key: $("ai-key").value.trim()});
+  if (r.ok !== false) { $("ai-key").value = ""; $("ai-keyrow").dataset.open = "0"; }
+});
+$("rep-build").addEventListener("click", async () => { const r = await act("/api/report/build", {ai: false}); if (r.report) renderReport(r.report); });
+$("rep-copy").addEventListener("click", () => {
+  const r = AI && AI.report;
+  if (!r) return toast("No report yet", true);
+  navigator.clipboard.writeText(JSON.stringify(r, null, 2)).then(() => toast("Report JSON copied"), () => toast("Copy was blocked", true));
 });

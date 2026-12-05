@@ -45,3 +45,4 @@ service_account.json
 
 # Daily reports and insight state written by the glass dashboard
 reports/
+entry_levels.json

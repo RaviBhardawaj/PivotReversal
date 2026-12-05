@@ -469,10 +469,53 @@ function renderNotes(s) {
   for (const n of s.notes || []) if (n.t > lastNote) { lastNote = n.t; toast(n.text, n.kind === "error"); }
 }
 
+// ── entry levels (CE / PE BUY, SELL) ──
+const EL = {
+  CE: {name: "CE BUY", tag: "buy", opts: [["S1", "S1"], ["S2", "S2"], ["S1S2", "S1 → S2"], ["OFF", "Off"]]},
+  PE: {name: "PE BUY", tag: "buy", opts: [["S1", "S1"], ["S2", "S2"], ["S1S2", "S1 → S2"], ["OFF", "Off"]]},
+  SELL: {name: "SELL (CE & PE)", tag: "sell", opts: [["R2", "R2"], ["R1", "R1"], ["OFF", "Off"]]},
+};
+const EL_RULE = {
+  S1: "Sweep of S1 (or within 1%), reclaim, green 5M close above S1, retest, break of its high. SL = LL. Targets P, R1, R2, R3.",
+  S2: "Sweep of S2, reclaim, green 5M close above S2, retest, break of its high. SL = LL. Targets S1, P, R1, R2, R3. S3 takes over if S2 doesn't hold.",
+  S1S2: "S1 first. Once price reaches S2, the S1 setup is dropped and S2 is the level for the rest of the day.",
+  R2: "Sweep of R2, rejection, red 5M close below R2, retest, break of its low. SL = HH. Targets R1, P, S1, S2, S3. R3 takes over above R2.",
+  R1: "Same structure at R1. SL = HH. Targets P, S1, S2, S3, S3 − 5%.",
+  OFF: "No new entries on this side.",
+};
+let localEL = null;
+function renderEntryLevels(s) {
+  const cur = (localEL && held("el")) ? localEL : (s.entry_levels || {});
+  if (!(localEL && held("el"))) localEL = null;
+  let h = "";
+  for (const side of ["CE", "PE", "SELL"]) {
+    const d = EL[side], v = cur[side] || "";
+    h += `<div class="el-side"><div><b>${esc(d.name)}</b><span class="tag ${d.tag}">${d.tag.toUpperCase()}</span></div>` +
+      `<div class="el-opts">` + d.opts.map(([k, l]) => `<button class="chip${v === k ? " a" : ""}" data-el="${side}" data-v="${k}" aria-pressed="${v === k}">${esc(l)}</button>`).join("") +
+      `</div><div class="el-rule">${esc(EL_RULE[v] || "")}</div></div>`;
+  }
+  const el = $("el-body");
+  if (el.dataset.k !== h) { el.dataset.k = h; el.innerHTML = h; }
+  const lbl = {S1S2: "S1 → S2", OFF: "Off"};
+  const now = ["CE", "PE", "SELL"].map((k) => `${k === "SELL" ? "SELL" : k + " BUY"} <b>${esc(lbl[cur[k]] || cur[k] || "--")}</b>`).join(" · ");
+  if ($("el-now").innerHTML !== now) $("el-now").innerHTML = now;
+}
+// closed by default; remembers whether you left it open
+if (pref("el_open", "0") === "1") $("el-card").open = true;
+$("el-card").addEventListener("toggle", () => setPref("el_open", $("el-card").open ? "1" : "0"));
+$("el-body").addEventListener("click", (e) => {
+  const b = e.target.closest("button[data-el]"); if (!b || !S) return;
+  const side = b.dataset.el, v = b.dataset.v;
+  if ((S.entry_levels || {})[side] === v && !localEL) return;
+  localEL = {...(S.entry_levels || {}), ...(localEL || {}), [side]: v}; holdFor("el", 4000);
+  renderEntryLevels(S);
+  act("/api/entry-levels", {[side]: v});
+});
+
 function render(s) {
   S = s;
   renderHeader(s); renderControls(s.controls); renderUnderlying(s); renderOrders(s.orders);
-  renderPivots(s.pivots); renderFilters(s); renderDash(s); renderTools(s); renderNotes(s);
+  renderPivots(s.pivots); renderEntryLevels(s); renderFilters(s); renderDash(s); renderTools(s); renderNotes(s);
 }
 
 let failures = 0;

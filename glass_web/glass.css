@@ -201,3 +201,15 @@ table.dash tr.hl-hold>td{background-color:rgba(133,206,209,.07)}table.dash tr.hl
 .ai-icon.busy{animation:hlp 1.2s ease-in-out infinite}
 #m-ai .dialog{width:min(1400px,100%)}#m-ai .card{background:rgba(0,0,0,.16)}
 .hl-row{display:flex;gap:8px;align-items:center;flex-wrap:wrap;padding:6px 0;border-bottom:1px dashed var(--line);font-size:12.5px}.hl-row:last-child{border:0}
+/* Entry levels card */
+.el-grid{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:10px}
+.el-side{border:1px solid var(--line);border-radius:12px;padding:10px 12px;display:flex;flex-direction:column;gap:8px;min-width:0}
+.el-side b{font-size:13px}.el-side .tag{margin-left:6px}
+.el-opts{display:flex;gap:6px;flex-wrap:wrap}.el-opts .chip{min-height:32px;padding:4px 12px}
+.el-rule{font-size:11.5px;color:var(--mut);line-height:1.45}
+@media (max-width:900px){.el-grid{grid-template-columns:1fr}}
+.el-card{padding:9px 16px}
+.el-sum{display:flex;align-items:center;gap:12px;cursor:pointer;list-style:none;min-height:28px;flex-wrap:wrap}
+.el-sum::-webkit-details-marker{display:none}
+.el-now{font-size:12px;color:var(--tx)}.el-now b{color:var(--c);font-weight:700}
+.el-hint{margin-left:auto}.el-hide,.el-card[open] .el-show{display:none}.el-card[open] .el-hide{display:inline}

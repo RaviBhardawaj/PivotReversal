@@ -270,6 +270,7 @@ class GlassDashboard:
             "focus": {"15M": focus(f15), "1H": focus(f1h)},
             "orders": orders,
             "sheet_url": f"https://docs.google.com/spreadsheets/d/{m.SPREADSHEET_ID}/edit",
+            "entry_levels": getattr(m, "get_entry_levels", dict)(),
             "level_sources": list(m.LEVEL_SOURCES.values()),
             "live_sources": list(getattr(m, "LIVE_SOURCES", {}).values()),
             "filter_groups": [{"group": g, "options": [{"key": k, "label": t} for k, t in opts]}
@@ -354,6 +355,18 @@ class GlassDashboard:
             a.start_feed()
             return {"ok": True}
         return self.on_tk(run)
+
+    def entry_levels(self, body):
+        """Entry level per side (CE / PE BUY: S1, S2, S1S2, OFF; SELL: R2, R1, OFF). Applies to the next setup."""
+        m = self.m
+        want = {k: v for k, v in (body or {}).items() if k in m.ENTRY_LEVEL_CHOICES}
+        bad = {k: v for k, v in want.items() if str(v).upper() not in m.ENTRY_LEVEL_CHOICES[k]}
+        if bad:
+            return {"ok": False, "error": f"Unknown entry level: {bad}"}
+        new = m.set_entry_levels(want)
+        names = {"S1S2": "S1 then S2", "OFF": "off"}
+        msg = " · ".join(f"{k} {'BUY' if k != 'SELL' else ''} {names.get(v, v)}".replace("  ", " ") for k, v in new.items())
+        return {"ok": True, "entry_levels": new, "message": f"Entry levels saved: {msg}. Applies from the next setup."}
 
     def stop(self):
         def run():
@@ -945,6 +958,7 @@ def _make_handler(dash):
                 "/api/start": dash.start,
                 "/api/stop": dash.stop,
                 "/api/filters": lambda: dash.set_filters(body),
+                "/api/entry-levels": lambda: dash.entry_levels(body),
                 "/api/auto-trade": lambda: dash.auto_trade(body),
                 "/api/kill": lambda: dash.kill(body),
                 "/api/level-source": lambda: dash.level_source(body),

@@ -194,3 +194,10 @@ table.dash tr.hl-hold>td{background-color:rgba(133,206,209,.07)}table.dash tr.hl
 .rep-kpis div{background:rgba(0,0,0,.22);border:1px solid var(--line);border-radius:10px;padding:7px 10px}.rep-kpis b{display:block;font:700 17px var(--mono)}.rep-kpis span{font-size:10.5px;color:var(--mut)}
 .rep-obs{margin:6px 0 10px;padding-left:18px;font-size:12.5px;line-height:1.5}
 .rep-rv{border:1px solid var(--line2);border-radius:10px;padding:9px 11px;margin-bottom:10px;font-size:12.5px;line-height:1.5}.rep-rv ul{margin:4px 0 6px;padding-left:18px}
+.ai-icon{position:relative;display:inline-flex;align-items:center;gap:6px;padding:6px 14px;border-radius:999px;cursor:pointer;font:700 13px var(--ui);color:#04282b;
+  background:linear-gradient(135deg,var(--aqua),#b8f0ee);border:1px solid rgba(184,240,238,.7);box-shadow:0 0 14px rgba(133,206,209,.35)}
+.ai-icon:hover{filter:brightness(1.08)}.ai-icon:focus-visible{outline:2px solid #fff;outline-offset:2px}
+.ai-icon b{position:absolute;top:-6px;right:-6px;min-width:18px;height:18px;padding:0 5px;border-radius:9px;background:#ef4444;color:#fff;font:700 11px/18px var(--ui);text-align:center}
+.ai-icon.busy{animation:hlp 1.2s ease-in-out infinite}
+#m-ai .dialog{width:min(1400px,100%)}#m-ai .card{background:rgba(0,0,0,.16)}
+.hl-row{display:flex;gap:8px;align-items:center;flex-wrap:wrap;padding:6px 0;border-bottom:1px dashed var(--line);font-size:12.5px}.hl-row:last-child{border:0}

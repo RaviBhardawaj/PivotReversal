@@ -317,6 +317,7 @@ function renderDash(s) {
   const cols = s.columns || [];
   const showPlan = filterState(s).show_plan;
   const HL = s.highlights || {};
+  if (!$("m-ai").hidden) renderHL(s);
   const infos = (s.rows || []).map((r) => Object.assign(rowInfo(r), {r, hl: HL[strikeNum(r.v.Strike) + "|" + r.v.Type] || null}));
   renderLive(s, infos);
   const ev = filterState(s).expiry_view;
@@ -990,8 +991,29 @@ $("mm-save-btn").addEventListener("click", async () => {
 // ── AI reversal analyst and daily report (insights_runner.py) ──
 let AI = null;
 const KIND = {BUY_CE: "Reversal: BUY CE", BUY_PE: "Reversal: BUY PE", WATCH: "Watch", AVOID: "Caution", NO_TRADE: "No trade"};
+let aiSeen = pref("ai_seen", "");     // key of the newest suggestion already looked at
+const aiKey = (x) => x ? `${x.time}|${x.title}` : "";
+function aiBadge(a) {
+  const items = a.items || [];
+  if (!$("m-ai").hidden) { aiSeen = aiKey(items[0]); setPref("ai_seen", aiSeen); }
+  let unseen = items.findIndex((x) => aiKey(x) === aiSeen);
+  if (unseen < 0) unseen = items.length;
+  $("ai-badge").hidden = unseen <= 0; $("ai-badge").textContent = unseen;
+  $("ai-open").classList.toggle("busy", !!a.busy);
+}
+function renderHL(s) {
+  const H = (s && s.highlights) || {};
+  const L = {up: "▲ Rising", rej: "▼ Rejected at P", hold: "▲ Held P"};
+  const rows = Object.entries(H).sort();
+  const html = rows.length ? rows.map(([k, h]) => { const [stk, ot] = k.split("|");
+    return `<div class="hl-row"><span class="stk mono">${esc(stk)}</span><span class="tag ${ot === "PE" ? "pe" : "ce"}">${esc(ot)}</span>` +
+      h.flags.map((f) => `<span class="hl ${f}">${L[f]}</span>`).join("") + `<span class="hl mn">${esc(h.moneyness)}</span><span class="small">${esc(h.why)}</span></div>`; }).join("")
+    : `<div class="small">No strike is rising, rejected at P or holding P right now.</div>`;
+  if ($("hl-list")._h !== html) { $("hl-list")._h = html; $("hl-list").innerHTML = html; }
+}
 function renderAI(a) {
   AI = a;
+  aiBadge(a);
   $("ai-model").textContent = a.model ? "· " + a.model : "";
   $("ai-auto").checked = !!a.auto;
   const st = [];
@@ -1038,6 +1060,7 @@ function renderReport(r) {
     `<tr class="empty"><td colspan="7">No trades in this report.</td></tr>`;
   if ($("rep-body")._h !== th) { $("rep-body")._h = th; $("rep-body").innerHTML = th; }
 }
+$("ai-open").addEventListener("click", () => { openModal("m-ai"); if (AI) aiBadge(AI); renderHL(S); });
 async function pollAI() {
   if (!document.hidden) { try { renderAI(await api("/api/ai")); } catch (e) { /* server offline: the main poll shows it */ } }
   setTimeout(pollAI, AI && AI.busy ? 2000 : 5000);

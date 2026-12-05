@@ -20,6 +20,7 @@
     <div class="pill" id="pill-feed"><span class="dot"></span><span>Feed</span></div>
     <div class="pill" id="o-conn"><span class="dot"></span><span>Broker</span></div>
     <div class="pill mono" id="pill-clock">--:--:--</div>
+    <button class="ai-icon" id="ai-open" title="AI analyst: suggestions, highlights, liquidity sweeps and the daily report" aria-label="Open AI analyst">✨<span>AI</span><b id="ai-badge" hidden>0</b></button>
   </div>
 </header>
 
@@ -70,39 +71,6 @@
   </table></div>
   <div class="small mt" id="d-maxoi"></div>
 </section>
-
-<div class="grid ai2 mt14">
-  <section class="card" id="ai-card">
-    <div class="card-h">
-      <h3>AI reversal analyst <span class="small" id="ai-model"></span></h3>
-      <div class="row">
-        <label class="toggle small" title="Ask the AI on every index or option liquidity sweep (at most every 3 minutes)"><input type="checkbox" id="ai-auto"> Auto on sweeps</label>
-        <button class="btn sm" id="ai-keybtn">🔑 API key</button>
-        <button class="btn go sm" id="ai-ask">✨ Ask AI now</button>
-      </div>
-    </div>
-    <div class="ai-key" id="ai-keyrow" hidden>
-      <input id="ai-key" type="password" placeholder="sk-ant-… (saved in .env on this Mac only)" autocomplete="off" spellcheck="false">
-      <button class="btn sm" id="ai-keysave">Save</button>
-      <span class="small">From console.anthropic.com → API keys. Suggestions only; the AI never places orders.</span>
-    </div>
-    <div class="small" id="ai-status"></div>
-    <div class="ai-read" id="ai-read" hidden></div>
-    <div id="ai-list"><div class="small">No suggestions yet.</div></div>
-    <div class="small mt" id="ai-sweeps"></div>
-  </section>
-  <section class="card" id="rep-card">
-    <div class="card-h">
-      <h3>Daily report <span class="small" id="rep-date"></span></h3>
-      <div class="row"><button class="btn sm" id="rep-build" title="Save today's report now (it is also saved automatically at 15:35)">📝 Build now</button>
-        <button class="btn sm" id="rep-copy" title="Copy the report JSON the AI reads">Copy JSON</button></div>
-    </div>
-    <div class="rep-kpis" id="rep-kpis"></div>
-    <ul class="rep-obs" id="rep-obs"><li class="small">The report is written at 15:35 to reports/daily_DATE.json and .md.</li></ul>
-    <div id="rep-review"></div>
-    <div class="tablewrap flat"><table class="mono rep"><thead><tr><th class="l">Time</th><th class="l">Contract</th><th>Entry</th><th>SL</th><th>Exit</th><th>Pts</th><th class="l">Context</th></tr></thead><tbody id="rep-body"></tbody></table></div>
-  </section>
-</div>
 
 <div class="grid top mt14">
   <section class="card">
@@ -160,6 +128,49 @@
 </div>
 
 <!-- modals -->
+<div class="modal" id="m-ai" hidden><div class="glass dialog wide">
+  <div class="dlg-h"><h2>✨ AI analyst</h2><button class="btn icon" data-close aria-label="Close">✕</button></div>
+  <div class="grid ai2">
+<section class="card" id="ai-card">
+    <div class="card-h">
+      <h3>AI reversal analyst <span class="small" id="ai-model"></span></h3>
+      <div class="row">
+        <label class="toggle small" title="Ask the AI on every index or option liquidity sweep (at most every 3 minutes)"><input type="checkbox" id="ai-auto"> Auto on sweeps</label>
+        <button class="btn sm" id="ai-keybtn">🔑 API key</button>
+        <button class="btn go sm" id="ai-ask">✨ Ask AI now</button>
+      </div>
+    </div>
+    <div class="ai-key" id="ai-keyrow" hidden>
+      <input id="ai-key" type="password" placeholder="sk-ant-… (saved in .env on this Mac only)" autocomplete="off" spellcheck="false">
+      <button class="btn sm" id="ai-keysave">Save</button>
+      <span class="small">From console.anthropic.com → API keys. Suggestions only; the AI never places orders.</span>
+    </div>
+    <div class="small" id="ai-status"></div>
+    <div class="ai-read" id="ai-read" hidden></div>
+    <div id="ai-list"><div class="small">No suggestions yet.</div></div>
+    <div class="small mt" id="ai-sweeps"></div>
+  </section>
+      <div>
+      <section class="card" id="hl-card">
+        <h3>Highlights now <span class="small">ATM / near-ITM</span></h3>
+        <div id="hl-list"><div class="small">No strike is rising, rejected at P or holding P right now.</div></div>
+      </section>
+      <section class="card mt14" id="rep-card">
+    <div class="card-h">
+      <h3>Daily report <span class="small" id="rep-date"></span></h3>
+      <div class="row"><button class="btn sm" id="rep-build" title="Save today's report now (it is also saved automatically at 15:35)">📝 Build now</button>
+        <button class="btn sm" id="rep-copy" title="Copy the report JSON the AI reads">Copy JSON</button></div>
+    </div>
+    <div class="rep-kpis" id="rep-kpis"></div>
+    <ul class="rep-obs" id="rep-obs"><li class="small">The report is written at 15:35 to reports/daily_DATE.json and .md.</li></ul>
+    <div id="rep-review"></div>
+    <div class="tablewrap flat"><table class="mono rep"><thead><tr><th class="l">Time</th><th class="l">Contract</th><th>Entry</th><th>SL</th><th>Exit</th><th>Pts</th><th class="l">Context</th></tr></thead><tbody id="rep-body"></tbody></table></div>
+  </section>
+    </div>
+  </div>
+</div></div>
+
+
 <div class="modal" id="m-confirm" hidden><div class="glass dialog narrow">
   <h2 id="mc-title">Confirm</h2><pre id="mc-text"></pre>
   <div class="row end"><button class="btn" data-close>Cancel</button><button class="btn danger" id="mc-ok">Continue</button></div>

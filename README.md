@@ -97,6 +97,7 @@ read the feed; they never place, block or change orders.
 - **Daily report** at 15:35 (or **📝 Build now**): `reports/daily_YYYY-MM-DD.json` (for the AI) and `.md`
   (to read): trades with their context, index sweeps, P reactions, win rate with vs without an index sweep,
   and untaken prior-day highs/lows.
+- Everything AI sits behind the **✨ AI** icon in the header (red badge = new suggestions): suggestions, highlights now, index sweeps and the daily report.
 - **AI reversal analyst** (Claude Opus 5.5): runs on each index sweep/break and on an ATM/NITM option
   sweep + reclaim at S2/R2 (at most every 3 minutes), on **✨ Ask AI now**, and once at 15:35 for the
   review written into the daily report. Needs the `anthropic` package and your Anthropic API key

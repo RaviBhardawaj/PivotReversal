@@ -369,6 +369,28 @@ class NSEClient:
         self.last_error = "; ".join(errs)
         raise NSEError(f"NSE option chain {sym} {exp}: {self.last_error}")
 
+    def day_ohlc(self, symbol: str, max_age: float = 30.0) -> dict:
+        """{(CE/PE, strike, expiry): {"open", "high", "low", "prev_close"}} of every contract of a
+        symbol, from GetQuoteApi getSymbolDerivativesData (the v3 option chain has no day
+        open/high/low per strike). Kept for max_age seconds; {} when NSE does not give it."""
+        sym = symbol.upper()
+        cache = self.__dict__.setdefault("_ohlc_cache", {})
+        hit = cache.get(sym)
+        if hit and time.time() - hit[0] < max_age:
+            return hit[1]
+        out = {}
+        try:
+            ch = parse_chain(self.get_json("/api/NextApi/apiClient/GetQuoteApi",
+                                           {"functionName": "getSymbolDerivativesData", "symbol": sym}))
+            for k, leg in ch["legs"].items():
+                if leg["high"] > 0 and leg["low"] > 0:
+                    out[k] = {"open": leg["open"], "high": leg["high"], "low": leg["low"],
+                              "prev_close": leg["prev_close"]}
+        except Exception as e:
+            self.last_error = f"day OHLC: {e}"
+        cache[sym] = (time.time(), out)
+        return out
+
     def indices(self) -> dict:
         return parse_all_indices(self.get_json("/api/allIndices"))
 
@@ -422,3 +444,11 @@ if __name__ == "__main__":       # quick live check:  python3 nse_feed.py NIFTY
             print(f"  {atm} {side}: LTP {leg['ltp']}  bid {leg['bid']}  ask {leg['ask']}  OI {leg['oi']:.0f}  vol {leg['vol']:.0f}")
     if sym in INDEX_SYMBOLS:
         print(f"Index: {c.indices().get(INDEX_NAMES[sym])}")
+    oh = c.day_ohlc(sym)
+    print(f"Day open/high/low per strike: {len(oh)} contracts")
+    for side in ("CE", "PE"):
+        print(f"  {atm} {side} day: {oh.get((side, atm, ex[0]))}")
+    if "--raw" in sys.argv:      # what NSE sent for the ATM strike, to compare with another source
+        raw = c.get_json("/api/option-chain-v3", {"type": "Indices" if sym in INDEX_SYMBOLS else "Equity",
+                                                  "symbol": sym, "expiry": nse_expiry_str(ex[0])})
+        print(json.dumps([r for r in raw.get("records", {}).get("data", []) if _strike_key(r.get("strikePrice")) == atm], indent=1)[:4000])

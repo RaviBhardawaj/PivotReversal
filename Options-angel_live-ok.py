@@ -5276,8 +5276,14 @@ class FeedEngine:
                 errs.append(str(e))
                 continue
             unders[sym] = ch.get("underlying") or 0
+            # The v3 chain has no day open/high/low per strike: take them from NSE's contract quotes
+            day = cli.day_ohlc(sym) if hasattr(cli, "day_ohlc") else {}
             for (ot, stk), tok in want.items():
                 leg = ch["legs"].get((ot, stk, exp))
+                d = day.get((ot, stk, exp))
+                if leg and d and not leg.get("high"):
+                    leg = dict(leg, open=d["open"], high=d["high"], low=d["low"],
+                               prev_close=leg.get("prev_close") or d["prev_close"])
                 if leg and leg.get("ltp", 0) > 0:
                     self.on_data(None, nse_feed.leg_to_tick(tok, leg, ch.get("timestamp") or 0))
                     fed += 1

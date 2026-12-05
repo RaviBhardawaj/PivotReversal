@@ -189,6 +189,7 @@ class GlassDashboard:
             "columns": cols,
             "rows": rows,
             "level_source": a.level_source_var.get(),
+            "live_source": a.live_source_var.get() if hasattr(a, "live_source_var") else "",
             "ft_filter": a.ft_tf_filter_var.get(),
             "taken_at": time.time(),
         }
@@ -269,6 +270,7 @@ class GlassDashboard:
             "orders": orders,
             "sheet_url": f"https://docs.google.com/spreadsheets/d/{m.SPREADSHEET_ID}/edit",
             "level_sources": list(m.LEVEL_SOURCES.values()),
+            "live_sources": list(getattr(m, "LIVE_SOURCES", {}).values()),
             "filter_groups": [{"group": g, "options": [{"key": k, "label": t} for k, t in opts]}
                               for g, opts in m.DASH_FILTER_GROUPS],
             "excluded_strikes": self._excluded_list(),
@@ -386,6 +388,18 @@ class GlassDashboard:
             a._on_level_source_change()
         self.on_tk(run)
         return {"ok": True}
+
+    def live_source(self, body):
+        a = self.app
+        label = body.get("label", "")
+        if label not in getattr(self.m, "LIVE_SOURCES", {}).values() or not hasattr(a, "live_source_var"):
+            return {"ok": False, "error": "Unknown live price source"}
+
+        def run():
+            a.live_source_var.set(label)
+            a._on_live_source_change()
+        self.on_tk(run)
+        return {"ok": True, "message": f"Live prices: {label}"}
 
     def map_levels(self):
         self.on_tk(self.app._on_map_strike_levels_click)
@@ -893,6 +907,7 @@ def _make_handler(dash):
                 "/api/auto-trade": lambda: dash.auto_trade(body),
                 "/api/kill": lambda: dash.kill(body),
                 "/api/level-source": lambda: dash.level_source(body),
+                "/api/live-source": lambda: dash.live_source(body),
                 "/api/map-levels": dash.map_levels,
                 "/api/ft-filter": lambda: dash.ft_filter(body),
                 "/api/gap-check": dash.gap_check,

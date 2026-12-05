@@ -511,13 +511,70 @@ S3_FALL_FRACTION = 0.5
 # comes from S2. When S2 <= 0.05, S1 is the only buy level, as before.
 # False = old behaviour (buy at S2 only).
 S1_CONTINUATION_BUY = True
-# BUY at S1 only (AJ, 5 Dec): every BUY is taken at S1 with the usual structure (sweep or 1%
-# near-touch, reclaim, first closed green 5M candle back above S1, retest, break of its high).
-# S2 and S3 are no longer buy levels: if price falls through S2 the S1 setup simply keeps
-# tracking the LL (the SL), and the entry still needs price back above S1. After an SL the one
-# re-entry also comes from a fresh S1 sweep. SELL (R2/R3) is unchanged.
-# False = the S1-first / S2-second-try rule above.
-BUY_AT_S1_ONLY = True
+# Entry level per side (AJ, 5 Dec), set on the glass dashboard and saved in entry_levels.json.
+#   CE / PE BUY: "S1"   every BUY at S1 (S2/S3 are not buy levels; if price falls through S2 the
+#                       S1 setup keeps tracking the LL, and the entry still needs price back above S1)
+#                "S2"   every BUY at S2 (S3 takes over when S2 does not hold), S1 only when S2 <= 0.05
+#                "S1S2" S1 first try, S2 second try (the S1_CONTINUATION_BUY rule above)
+#                "OFF"  no new BUYs on that side
+#   SELL:        "R2" (R3 takes over above R2), "R1", or "OFF"
+# A change applies to the next setup: a setup still forming restarts on the new level, an open
+# trade keeps its entry, SL and targets. After an SL the one re-entry uses the same level.
+ENTRY_LEVEL_CHOICES = {"CE": ("S1", "S2", "S1S2", "OFF"), "PE": ("S1", "S2", "S1S2", "OFF"),
+                       "SELL": ("R2", "R1", "OFF")}
+ENTRY_LEVELS_DEFAULT = {"CE": "S1", "PE": "S1", "SELL": "R2"}
+ENTRY_LEVELS_FILE = os.path.join(BASE_DIR, "entry_levels.json")
+_entry_levels = dict(ENTRY_LEVELS_DEFAULT)
+_entry_levels_mtime = None
+
+
+def _clean_entry_levels(d) -> dict:
+    out = dict(ENTRY_LEVELS_DEFAULT)
+    for side, choices in ENTRY_LEVEL_CHOICES.items():
+        v = str((d or {}).get(side, "") or "").upper().replace(" ", "").replace("→", "").replace("-", "")
+        if v in choices:
+            out[side] = v
+    return out
+
+
+def get_entry_levels() -> dict:
+    """The entry level of each side, re-read from entry_levels.json when the file changes."""
+    global _entry_levels, _entry_levels_mtime
+    try:
+        mt = os.path.getmtime(ENTRY_LEVELS_FILE)
+    except OSError:
+        mt = None
+    if mt is not None and mt != _entry_levels_mtime:
+        try:
+            with open(ENTRY_LEVELS_FILE) as fh:
+                _entry_levels = _clean_entry_levels(json.load(fh))
+            _entry_levels_mtime = mt
+        except Exception as e:
+            print(f"[ENTRY LEVELS] could not read {ENTRY_LEVELS_FILE}: {e}")
+    return dict(_entry_levels)
+
+
+def entry_level(side) -> str:
+    """side: "CE" / "PE" (BUY) or "SELL"."""
+    return get_entry_levels().get(str(side).upper(), ENTRY_LEVELS_DEFAULT.get(str(side).upper(), ""))
+
+
+def set_entry_levels(d, save: bool = True) -> dict:
+    """Change one or more sides ({"CE": "S2"} ...). Unknown values are ignored."""
+    global _entry_levels, _entry_levels_mtime
+    new = _clean_entry_levels({**get_entry_levels(), **(d or {})})
+    _entry_levels = new
+    if save:
+        tmp = ENTRY_LEVELS_FILE + ".tmp"
+        with open(tmp, "w") as fh:
+            json.dump(new, fh, indent=1)
+        os.replace(tmp, ENTRY_LEVELS_FILE)
+        try:
+            _entry_levels_mtime = os.path.getmtime(ENTRY_LEVELS_FILE)
+        except OSError:
+            pass
+        print(f"[ENTRY LEVELS] CE BUY {new['CE']} | PE BUY {new['PE']} | SELL {new['SELL']}")
+    return dict(new)
 
 
 class StrategyStrikeState:
@@ -623,6 +680,26 @@ class StrategyStrikeState:
             self.trigger_level = "R2"
         hit_tag = f" — Target {hit} Hit" if hit > 0 else ""
         self.signal = f"♻️ {side} {self.opt_type} restored after restart{hit_tag} | Entry:{self.entry_price:.2f} | SL:{self.sl:.2f}"
+
+    def _setting_changed(self, attr, value) -> bool:
+        """True when the entry level setting for this side changed since the last tick (not on the first one)."""
+        old = getattr(self, attr, None)
+        setattr(self, attr, value)
+        return old is not None and old != value
+
+    def _reset_setup(self):
+        """Drop a setup that is still forming (never an open trade): back to WAITING."""
+        if self.trade_status != "Waiting":
+            return
+        self.state = "WAITING"
+        self.ll = self.hh = 0.0
+        self.retest_done = False
+        self.retest_low = self.retest_high = 0.0
+        self.conf_high = self.conf_low = 0.0
+        self.sweep_bucket = -1
+        self.frozen_s1 = self.frozen_s2 = self.frozen_s3 = 0.0
+        self.frozen_r1 = self.frozen_r2 = self.frozen_r3 = 0.0
+        self.frozen_pivots = {}
 
     def unconfirm_buy(self):
         """Undo a BUY confirmation that was never recorded as a trade: keep the setup (LL,
@@ -752,9 +829,10 @@ class StrategyStrikeState:
         # ── Do NOT reset immediately after SL/Target; only reset when a fresh new sweep begins ──
         if "Closed" in self.trade_status:
             if self.mode in ("BUY", "BOTH"):
-                use_s1 = (BUY_AT_S1_ONLY or s2 <= 0.05 or s2 == 0)
+                _blv = entry_level(self.opt_type)
+                use_s1 = (_blv == "S1" or s2 <= 0.05 or s2 == 0)
                 sup_lvl = s1 if use_s1 else s2
-                if ltp <= sup_lvl * 1.005:  # fresh new sweep has started below support
+                if _blv != "OFF" and ltp <= sup_lvl * 1.005:  # fresh new sweep has started below support
                     self.state         = f"SWEEP_{'S1' if use_s1 else 'S2'}"
                     self.trigger_level = "S1" if use_s1 else "S2"
                     self.ll            = round(ltp, 2)
@@ -770,9 +848,11 @@ class StrategyStrikeState:
                     self.targets       = []
                     self.signal        = f"★ {self.opt_type} Fresh SWEEP after SL — Awaiting Reclaim & New LL SL"
             if self.mode in ("SELL", "BOTH"):
-                if ltp >= r2 * 0.995:  # fresh new sweep has started above resistance
-                    self.state         = "SWEEP_R2"
-                    self.trigger_level = "R2"
+                _slv = entry_level("SELL")
+                _rl, _rn = (r1, "R1") if _slv == "R1" else (r2, "R2")
+                if _slv != "OFF" and ltp >= _rl * 0.995:  # fresh new sweep has started above resistance
+                    self.state         = f"SWEEP_{_rn}"
+                    self.trigger_level = _rn
                     self.hh            = round(ltp, 2)
                     self.trade_status  = "Waiting"
                     self.sl = self.entry_price = self.entry_sl = 0.0
@@ -784,7 +864,7 @@ class StrategyStrikeState:
                     self.frozen_r2 = self.frozen_r1 = 0.0
                     self.frozen_pivots = {}
                     self.targets       = []
-                    self.signal        = f"▼ {self.opt_type} Fresh SWEEP R2 after SL — Awaiting Rejection & New HH SL"
+                    self.signal        = f"▼ {self.opt_type} Fresh SWEEP {_rn} after SL — Awaiting Rejection & New HH SL"
 
         # ═══════════════════════════════════════════════════════
         # 1. BUY SETUP — S2 Buyer Area with Proper Candle Close, Retest & Trading in Favour
@@ -803,11 +883,23 @@ class StrategyStrikeState:
         else:
             can_buy = False
 
+        _blvl = entry_level(self.opt_type) if self.mode in ("BUY", "BOTH") else ""
+        if can_buy and self._setting_changed("_buy_setting", _blvl):
+            if self.state.startswith(("SWEEP_S", "RECLAIM_S", "RETEST_S")) or self.state == "TRADING_IN_FAVOR_BUY":
+                print(f"[ENTRY LEVELS] {self.opt_type} {self.strike} {self.expiry}: BUY level now {_blvl} — "
+                      f"setup {self.state} restarts on the new level")
+                self._reset_setup()
+        if can_buy and _blvl == "OFF":
+            can_buy = False
+            if self.state == "WAITING":
+                self.signal = f"★ {self.opt_type} BUY off (entry level setting)"
         if can_buy:
-            # S1 entry mode ONLY when S2 <= 0.05 or unpopulated/negative; otherwise S2 is the primary Buyer Area
-            use_s1_for_buy = (BUY_AT_S1_ONLY or s2 <= 0.05 or s2 == 0)
-            if BUY_AT_S1_ONLY and self.state == "WAITING":
+            # S1 entry mode: the S1 setting, or S2 <= 0.05 / unpopulated; otherwise S2 is the Buyer Area
+            use_s1_for_buy = (_blvl == "S1" or s2 <= 0.05 or s2 == 0)
+            if _blvl == "S1" and self.state == "WAITING":
                 self.trigger_level = "S1"   # dashboard shows the S1 plan while waiting
+            elif _blvl == "S2" and not use_s1_for_buy and self.state == "WAITING":
+                self.trigger_level = "S2"
 
             # S2 swept and not held: price has gone well below S2 on its way to S3 -> the buy level
             # becomes S3 (same sweep / reclaim / confirmation candle / retest / entry rules).
@@ -832,7 +924,7 @@ class StrategyStrikeState:
             # same structure as S2, until S2 is touched today (day low or LTP within S2 + 1%). From
             # then on S2 is the level (second try); a half-formed S1 setup is dropped.
             use_s1_cont = False
-            if S1_CONTINUATION_BUY and not use_s1_for_buy and not use_s3_for_buy and s1 > s2 > 0.05:
+            if S1_CONTINUATION_BUY and _blvl == "S1S2" and not use_s1_for_buy and not use_s3_for_buy and s1 > s2 > 0.05:
                 s2_band = s2 * 1.01
                 s2_touched = (ltp <= s2_band) or (0 < valid_low <= s2_band)
                 s1_running = (self.trigger_level == "S1" and self.state not in ("WAITING", "CONFIRMED_BUY"))
@@ -902,7 +994,7 @@ class StrategyStrikeState:
                 # the reclaim candle must close AFTER this sweep; any older confirmation is void
                 self.sweep_bucket = c["bucket"]
                 self.conf_high = self.conf_low = 0.0
-                note = (" (S1 only)" if BUY_AT_S1_ONLY else f" (S2={s2:.2f}<=0.05)") if use_s1_for_buy else (f" (first try, S2 {s2:.2f} untouched)" if use_s1_cont else "")
+                note = (" (S1 setting)" if _blvl == "S1" else f" (S2={s2:.2f}<=0.05)") if use_s1_for_buy else (f" (first try, S2 {s2:.2f} untouched)" if use_s1_cont else "")
                 re_tag = f" [Re-entry New LL:{self.ll:.2f}]" if self.sl_hit_count > 0 else f" [LL:{self.ll:.2f}]"
                 self.signal = f"★ {self.opt_type} SWEEP {active_lvl}{note}{re_tag} — Awaiting Reclaim & Candle Close"
 
@@ -1022,7 +1114,7 @@ class StrategyStrikeState:
                     self.entry_sl     = effective_sl
                     self.targets      = [t1, t2, t3, t4, t5]
                     mkt_ctx = "Mkt Bullish ↑" if self.opt_type == "CE" else "Mkt Bearish ↓"
-                    s2_tag = (" (S1 only)" if BUY_AT_S1_ONLY else " (S2<=0.05)") if use_s1_for_buy else (" (S1 first try, S2 untouched)" if use_s1_cont else "")
+                    s2_tag = (" (S1 setting)" if _blvl == "S1" else " (S2<=0.05)") if use_s1_for_buy else (" (S1 first try, S2 untouched)" if use_s1_cont else "")
                     re_tag = " [RE-ENTRY with New LL SL]" if self.sl_hit_count > 0 else ""
                     self.signal       = f"★ BUY {self.opt_type}{re_tag} [{mkt_ctx} | {active_lvl} Reclaim Confirmed{s2_tag} | Entry:{entry_px:.2f} | New LL SL:{effective_sl:.2f} | T1:{t1:.1f} T2:{t2:.1f} T3:{t3:.1f} T4:{t4:.1f} T5:{t5:.1f}]"
                     self.trade_status = "Active"
@@ -1044,11 +1136,23 @@ class StrategyStrikeState:
         else:
             can_sell = False
 
+        _slvl = entry_level("SELL") if self.mode in ("SELL", "BOTH") else ""
+        if can_sell and self._setting_changed("_sell_setting", _slvl):
+            if self.state in SELL_SETUP_STATES or self.state == "TRADING_IN_FAVOR_SELL":
+                print(f"[ENTRY LEVELS] {self.opt_type} {self.strike} {self.expiry}: SELL level now {_slvl} — "
+                      f"setup {self.state} restarts on the new level")
+                self._reset_setup()
+        if can_sell and _slvl == "OFF":
+            can_sell = False
+        if can_sell and _slvl == "R1" and not (r1 > p > 0):
+            can_sell = False
         if can_sell:
             # R3 is a second sell level next to R2: it takes over once price is well above R2 on
             # its way to R3 (same sweep / rejection / confirmation candle / retest / entry rules).
+            # With the R1 setting, R1 is the only sell level.
+            sell_r1 = (_slvl == "R1")
             use_r3 = False
-            if r3 > r2 > 0:
+            if not sell_r1 and r3 > r2 > 0:
                 if self.state == "WAITING":
                     self.frozen_r3 = 0.0
                 if self.trigger_level == "R3" and self.state != "WAITING":
@@ -1064,9 +1168,11 @@ class StrategyStrikeState:
                         self.sweep_bucket = -1
                         self.frozen_r2 = self.frozen_r1 = 0.0
                         self.frozen_pivots = {}
-            act = "R3" if use_r3 else "R2"
-            r_lvl = r3 if use_r3 else r2
-            if use_r3:
+            act = "R1" if sell_r1 else ("R3" if use_r3 else "R2")
+            r_lvl = r1 if sell_r1 else (r3 if use_r3 else r2)
+            if sell_r1:
+                fr2 = self.frozen_r1 if self.frozen_r1 > 0 else r1
+            elif use_r3:
                 fr2 = self.frozen_r3 if self.frozen_r3 > 0 else r3
             else:
                 fr2 = self.frozen_r2 if self.frozen_r2 > 0 else r2
@@ -1084,9 +1190,10 @@ class StrategyStrikeState:
                 self.trigger_level = act
                 sweep_hh = round(max(cur_sweep_high, ltp), 2)
                 self.hh  = sweep_hh if self.hh == 0 else round(max(self.hh, sweep_hh), 2)
-                if (self.frozen_r3 if use_r3 else self.frozen_r2) == 0.0:
-                    if use_r3: self.frozen_r3 = round(r3, 2)
-                    else:      self.frozen_r2 = round(r2, 2)
+                if (self.frozen_r1 if sell_r1 else (self.frozen_r3 if use_r3 else self.frozen_r2)) == 0.0:
+                    if sell_r1:  self.frozen_r1 = round(r1, 2)
+                    elif use_r3: self.frozen_r3 = round(r3, 2)
+                    else:        self.frozen_r2 = round(r2, 2)
                     self.frozen_pivots = {k: (round(v, 2) if isinstance(v, (int, float)) else v) for k, v in pivots.items()}
                 self.retest_done = False
                 # the rejection candle must close AFTER this sweep; any older confirmation is void
@@ -1096,7 +1203,7 @@ class StrategyStrikeState:
                 self.signal = f"▼ {self.opt_type} SWEEP {act}{re_tag} — Awaiting Rejection & Candle Close"
 
             # Step 2: R2 Rejected — Await Candle Close Confirmation
-            elif (self.state == f"SWEEP_{act}" or (self.state == "WAITING" and valid_high > r_lvl and ltp > s1)) and ltp <= fr2:
+            elif (self.state == f"SWEEP_{act}" or (self.state == "WAITING" and valid_high > r_lvl and ltp > (p if sell_r1 else s1))) and ltp <= fr2:
                 self.state         = f"RECLAIM_{act}"
                 self.trigger_level = act
                 if self.hh == 0:
@@ -1128,10 +1235,10 @@ class StrategyStrikeState:
                     if wick_retested:
                         self.retest_done = True
                         self.state = "TRADING_IN_FAVOR_SELL"
-                        self.signal = f"▼ {self.opt_type} R2 Confirmation Candle Closed Bearish (Retest Wick) — Sell Below {self.conf_low:.2f}"
+                        self.signal = f"▼ {self.opt_type} {act} Confirmation Candle Closed Bearish (Retest Wick) — Sell Below {self.conf_low:.2f}"
                     else:
                         self.retest_done = False
-                        self.signal = f"▼ {self.opt_type} R2 Confirmation Candle Closed Bearish (Low {self.conf_low:.2f}) — Watching Retest"
+                        self.signal = f"▼ {self.opt_type} {act} Confirmation Candle Closed Bearish (Low {self.conf_low:.2f}) — Watching Retest"
 
             elif self.state == f"RETEST_{act}":
                 # Step 3: Retest R2 level (price bounces towards R2 holding below HH)
@@ -1139,7 +1246,7 @@ class StrategyStrikeState:
                     self.retest_done = True
                     self.retest_high = round(max(self.retest_high if self.retest_high > 0 else ltp, ltp), 2)
                     self.state = "TRADING_IN_FAVOR_SELL"
-                    self.signal = f"▼ {self.opt_type} R2 Retested @ {self.retest_high:.2f} — Watching In-Favour Drop"
+                    self.signal = f"▼ {self.opt_type} {act} Retested @ {self.retest_high:.2f} — Watching In-Favour Drop"
                 elif ltp > self.hh:
                     self.hh = round(ltp, 2)
 
@@ -1150,16 +1257,16 @@ class StrategyStrikeState:
                 _fp0 = self.frozen_pivots if self.frozen_pivots else pivots
                 _ep0 = round(self.conf_low, 2)
                 start_favor = (self.conf_low > 0 and ltp < fr2 and ltp < self.conf_low)
-                _t1 = round(_fp0.get('R2', r2) if use_r3 else _fp0.get('R1', r1), 2)
+                _t1 = round(_fp0.get('P', p) if sell_r1 else (_fp0.get('R2', r2) if use_r3 else _fp0.get('R1', r1)), 2)
                 if start_favor and _ep0 <= _t1:
-                    self.signal = f"▼ {self.opt_type} R2 Confirmation low {_ep0:.2f} is at/below T1 {_t1:.2f} — no room, no trade"
+                    self.signal = f"▼ {self.opt_type} {act} Confirmation low {_ep0:.2f} is at/below T1 {_t1:.2f} — no room, no trade"
                     start_favor = False
                 elif start_favor and not at_entry_price(ltp, _ep0, "SELL"):
                     # price has run away from the entry: no chasing; wait for it to come back
-                    self.signal = f"▼ {self.opt_type} R2 Broke confirmation low — waiting for price to come back to entry {_ep0:.2f} (LTP {ltp:.2f})"
+                    self.signal = f"▼ {self.opt_type} {act} Broke confirmation low — waiting for price to come back to entry {_ep0:.2f} (LTP {ltp:.2f})"
                     start_favor = False
                 elif not start_favor and self.conf_low > 0:
-                    self.signal = f"▼ {self.opt_type} R2 Retested — Sell Below Confirmation Low {self.conf_low:.2f}"
+                    self.signal = f"▼ {self.opt_type} {act} Retested — Sell Below Confirmation Low {self.conf_low:.2f}"
                 if start_favor:
                     # Step 5: ENTRY IS CONFIRMED!
                     self.state         = "CONFIRMED_SELL"
@@ -1170,11 +1277,18 @@ class StrategyStrikeState:
                     # SL is the sweep HH, never R3 or a % of entry (strictly > entry_px)
                     effective_sl = round(max(self.hh, self.conf_high), 2)
                 if start_favor and effective_sl <= entry_px:
-                    self.signal = f"▼ {self.opt_type} R2 No HH above entry {entry_px:.2f} — no trade"
+                    self.signal = f"▼ {self.opt_type} {act} No HH above entry {entry_px:.2f} — no trade"
                     self.state = "TRADING_IN_FAVOR_SELL"
                     start_favor = False
                 if start_favor:
-                    if use_r3:
+                    if sell_r1:
+                        # R1 sell: P → S1 → S2 → S3 → S3 - 5%
+                        t1 = round(fp.get('P',  p),  2)
+                        t2 = round(fp.get('S1', s1), 2)
+                        t3 = round(fp.get('S2', s2), 2)
+                        t4 = round(fp.get('S3', s3), 2)
+                        t5 = round(max(fp.get('S3', s3) * 0.95, 0.05), 2)
+                    elif use_r3:
                         # R3 sell: R2 → R1 → P → S1 → S2
                         t1 = round(fp.get('R2', r2), 2)
                         t2 = round(fp.get('R1', r1), 2)
@@ -6515,7 +6629,8 @@ class FeedEngine:
                         st_buy.unconfirm_buy()
 
                     _s2_raw = opt_piv.get("S2", 0)
-                    is_s1_buy = (BUY_AT_S1_ONLY or _s2_raw <= 0.05 or st_buy.trigger_level == "S1")
+                    _blvl_d = entry_level(opt_type)
+                    is_s1_buy = (_blvl_d == "S1" or _s2_raw <= 0.05 or st_buy.trigger_level == "S1")
 
                     # BUY Signal text:
                     if st_buy.state == "CONFIRMED_BUY" and (st_buy.trade_status == "Active" or "Target" in st_buy.trade_status):
@@ -6540,7 +6655,7 @@ class FeedEngine:
                         if is_s1_buy:
                             _b_lvl = "S1"
                             _b_ep  = round(st_buy.entry_price if st_buy.entry_price > 0 else st_buy.conf_high if st_buy.conf_high > 0 else (st_buy.frozen_s1 or opt_piv.get("S1", 0)), 2)
-                            signal_buy = f"★ BUY {opt_type} [Entry@S1:{_b_ep:.1f} | LL SL ({'S1 only' if BUY_AT_S1_ONLY else ('S2<=0' if _s2_raw <= 0.05 else 'S1 first')})]"
+                            signal_buy = f"★ BUY {opt_type} [Entry@S1:{_b_ep:.1f} | LL SL ({'S1 setting' if _blvl_d == 'S1' else ('S2<=0' if _s2_raw <= 0.05 else 'S1 first')})]"
                         else:
                             _b_lvl = "S2"
                             _b_ep  = round(st_buy.entry_price if st_buy.entry_price > 0 else st_buy.conf_high if st_buy.conf_high > 0 else (st_buy.frozen_s2 or _s2_raw), 2)
@@ -6632,10 +6747,10 @@ class FeedEngine:
                         disp_r2_b = round(fp_buy.get('R2', opt_piv['R2']), 2)
                         disp_r3_b = round(fp_buy.get('R3', opt_piv['R3']), 2)
 
-                        is_s1_buy = (BUY_AT_S1_ONLY or opt_piv.get('S2', 0) <= 0.05 or disp_s2_b <= 0.05 or st_buy.trigger_level == "S1")
+                        is_s1_buy = (entry_level(opt_type) == "S1" or opt_piv.get('S2', 0) <= 0.05 or disp_s2_b <= 0.05 or st_buy.trigger_level == "S1")
                         if is_s1_buy:
                             calc_ep_b = round(st_buy.entry_price if st_buy.entry_price > 0 else st_buy.conf_high if st_buy.conf_high > 0 else (st_buy.frozen_s1 if st_buy.frozen_s1 > 0 else disp_s1_b), 2)
-                            _s1_why = "S1 only" if BUY_AT_S1_ONLY else "S2<=0" if (opt_piv.get('S2', 0) <= 0.05 or disp_s2_b <= 0.05) else "S1 first"
+                            _s1_why = "S1 setting" if entry_level(opt_type) == "S1" else "S2<=0" if (opt_piv.get('S2', 0) <= 0.05 or disp_s2_b <= 0.05) else "S1 first"
                             zone_text = f"{strike_tag} Buy Zone Above S1 ({calc_ep_b:.1f}) [{_s1_why}]".strip()
                             plan_buy_zone = f"BUY S1={disp_s1_b:.1f} ({_s1_why}) | T1:{disp_p_b:.1f} T2:{disp_r1_b:.1f}"
                             tgts_b = list(st_buy.targets) if st_buy.targets else [disp_p_b, disp_r1_b, disp_r2_b, disp_r3_b, round(disp_r3_b * 1.05, 2)]
@@ -6694,7 +6809,7 @@ class FeedEngine:
                             "plan_r1":      round(opt_piv.get("R1", 0), 2),
                             "plan_r2":      round(opt_piv.get("R2", 0), 2),
                             "plan_buy_zone":  plan_buy_zone,
-                            "plan_sell_zone": f"SELL R2={opt_piv.get('R2',0):.1f} | T1:{opt_piv.get('R1',0):.1f} P:{opt_piv.get('P',0):.1f}",
+                            "plan_sell_zone": (f"SELL R1={opt_piv.get('R1',0):.1f} | T1:{opt_piv.get('P',0):.1f} S1:{opt_piv.get('S1',0):.1f}" if entry_level("SELL") == "R1" else f"SELL R2={opt_piv.get('R2',0):.1f} | T1:{opt_piv.get('R1',0):.1f} P:{opt_piv.get('P',0):.1f}"),
                         }
 
                         # SELL Watch Item (R2 Seller Area)
@@ -6758,7 +6873,7 @@ class FeedEngine:
                             "plan_r1":      round(opt_piv.get("R1", 0), 2),
                             "plan_r2":      round(opt_piv.get("R2", 0), 2),
                             "plan_buy_zone":  f"BUY S2={opt_piv.get('S2',0):.1f} | T1:{opt_piv.get('S1',0):.1f} P:{opt_piv.get('P',0):.1f}",
-                            "plan_sell_zone": f"SELL R2={opt_piv.get('R2',0):.1f} | T1:{opt_piv.get('R1',0):.1f} P:{opt_piv.get('P',0):.1f}",
+                            "plan_sell_zone": (f"SELL R1={opt_piv.get('R1',0):.1f} | T1:{opt_piv.get('P',0):.1f} S1:{opt_piv.get('S1',0):.1f}" if entry_level("SELL") == "R1" else f"SELL R2={opt_piv.get('R2',0):.1f} | T1:{opt_piv.get('R1',0):.1f} P:{opt_piv.get('P',0):.1f}"),
                         }
 
                         all_watch.append(watch_buy)
@@ -9322,10 +9437,9 @@ class ControlPanel:
                 strikes = sorted(set(filter_df["strike"].astype(float).div(100).astype(int)))
                 print(f"[START] Got {len(strikes)} strikes, ATM~{atm}")
 
-                if BUY_AT_S1_ONLY:
-                    print("[START] BUY at S1 only is ON (S2/S3 are not buy levels; SELL unchanged)")
-                else:
-                    print(f"[START] S1-first BUY is {'ON' if S1_CONTINUATION_BUY else 'OFF'} (S1 first try, S2 second try)")
+                _el = get_entry_levels()
+                print(f"[START] Entry levels: CE BUY {_el['CE']} | PE BUY {_el['PE']} | SELL {_el['SELL']} "
+                      f"(change them on the glass dashboard)")
                 print("[START] Setting up Google Sheet...")
                 try:
                     feed.setup_sheet(symbol, strikes)

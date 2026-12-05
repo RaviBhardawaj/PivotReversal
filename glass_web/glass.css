@@ -170,3 +170,11 @@ tr:hover .del{color:var(--r2);border-color:rgba(248,113,113,.4)}.del:hover{backg
 .dash td.pin,.dash th.pin{position:sticky;z-index:2;background:#0c1f22}.dash thead th.pin{z-index:3;background:#0d2226}
 .dash .p0{left:var(--p0,0)}.dash .p1{left:var(--p1,0)}.dash .p2{left:var(--p2,0)}.dash .p3{left:var(--p3,0);box-shadow:inset -1px 0 0 var(--line2)}
 tr.active_buy td.p0{box-shadow:inset 3px 0 0 var(--g)}tr.active_sell td.p0{box-shadow:inset 3px 0 0 var(--r)}
+
+/* Entry levels card */
+.el-grid{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:10px}
+.el-side{border:1px solid var(--line);border-radius:12px;padding:10px 12px;display:flex;flex-direction:column;gap:8px;min-width:0}
+.el-side b{font-size:13px}.el-side .tag{margin-left:6px}
+.el-opts{display:flex;gap:6px;flex-wrap:wrap}.el-opts .chip{min-height:32px;padding:4px 12px}
+.el-rule{font-size:11.5px;color:var(--mut);line-height:1.45}
+@media (max-width:900px){.el-grid{grid-template-columns:1fr}}

@@ -22,11 +22,13 @@ Source: `Options-angel_live-ok.py`. `StrategyStrikeState` runs the state machine
   - The new levels apply to the next setup.
 
 ## 3. BUY entry (CE or PE), support side
-**BUY at S1 only (AJ, 5 Dec).** Every BUY is taken at **S1**, with the structure below (read "the level" as S1).
-- S2 and S3 are no longer buy levels. If price falls through S2 (or further), the S1 setup stays open and keeps lowering the LL; the entry still needs price back above S1, a closed green 5-minute candle above S1, the retest and the break of that candle's high. The SL is then that deep LL.
-- After an SL hit, the one re-entry also comes from a fresh S1 sweep.
-- Targets from S1: P, R1, R2, R3, R3 + 5% (levels at/below the entry are skipped). SELL (R2/R3) is unchanged.
-- Switch: `BUY_AT_S1_ONLY = False` in `Options-angel_live-ok.py` goes back to the S1-first / S2-second-try rule below. The app prints `BUY at S1 only is ON` when it starts.
+**Entry levels are set per side on the glass dashboard (AJ, 5 Dec)**, card "Entry levels", saved in `entry_levels.json`:
+- **CE BUY / PE BUY** (each on its own): **S1** (default), **S2**, **S1 → S2** (S1 first, S2 second try, below), or **Off**.
+  - S1: every BUY at S1 with the structure below (read "the level" as S1). S2 and S3 are not buy levels; if price falls through S2 the S1 setup stays open and keeps lowering the LL, and the entry still needs price back above S1 (SL = that deep LL). Targets P, R1, R2, R3, R3 + 5%.
+  - S2: every BUY at S2 (S1 only when S2 ≤ 0.05; S3 takes over when S2 doesn't hold). Targets S1, P, R1, R2, R3.
+- **SELL** (CE and PE): **R2** (default; R3 takes over above R2), **R1** (targets P, S1, S2, S3, S3 − 5%), or **Off**.
+- A change applies from the next setup: a setup still forming restarts on the new level; an open trade keeps its entry, SL and targets. After an SL the one re-entry uses the side's level.
+- The app prints `[START] Entry levels: CE BUY … | PE BUY … | SELL …` when it starts, and `[ENTRY LEVELS] …` on each change.
 
 The rest of this section describes the structure as first written for S2 (used when the switch is off: S2, or S1 when S2 ≤ 0.05).
 1. **Sweep.** LTP trades below the level, or comes within 1% of it.
@@ -51,7 +53,7 @@ When the entry is confirmed:
   - From S2: S1, P, R1, R2, R3.
   - From S1: P, R1, R2, R3, R3 + 5%.
 
-### S1 first, S2 second try (AJ, 17 + 23 Nov; off while `BUY_AT_S1_ONLY` is on)
+### S1 first, S2 second try (AJ, 17 + 23 Nov; the "S1 → S2" entry level)
 When S2 > 0.05, the **first** buy try is at **S1**, with exactly the S2 structure above (sweep or 1% near-touch, reclaim, first 5-minute candle closing back above S1, retest, break of that candle's high). **S2 is the second try.**
 - **S1 while S2 is untouched.** As long as the day's low and the live price have stayed above S2 + 1%, the buy level is S1 (the dashboard shows the S1 plan).
 - **S2 takes over.** Once price reaches S2 (within 1%), a half-formed S1 setup is dropped and the normal S2 setup runs with its own LL. For the rest of the day the buy level is S2.

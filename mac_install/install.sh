@@ -12,13 +12,14 @@
 # 1-minute candles when the daily candle is not out yet; Dhan (DH-902, free plan) is skipped for 6 hours.
 # Live prices from the NSE option chain (5 Dec): Angel's WebSocket only as the backup when NSE
 # fails in market hours; NSE daily candles as the last backup for strike levels. Installs curl_cffi.
+# BUY at S1 only (5 Dec): every BUY is taken at S1; S2/S3 are no longer buy levels (SELL unchanged).
 # With RUN_REPLAY=1 it also replays the last 5 trading days (old rule vs new) into ~/Desktop/replay_s1_continuation.md.
 # Every replaced file is backed up first; advanced_strategy* files are moved to the backup.
 set -e
 APP="${APP:-$HOME/Downloads/Pivot Reversal Strategy}"
 BRANCH="${BRANCH:-main}"
 BASE="https://raw.githubusercontent.com/RaviBhardawaj/PivotReversal/$BRANCH"
-FILES="Options-angel_live-ok.py nse_feed.py tests/test_nse_feed.py replay_s1_continuation.py tests/test_s1_continuation.py brokers/engine.py brokers/smart_execution.py backfill_missed_entries.py deleted_strikes.py glass_dashboard.py web_server.py web/app.js glass_web/glass.js glass_web/glass_sort.js glass_web/glass.css glass_web/index.html tests/test_backfill_expiries.py tests/test_eod_plan_expiries.py tests/test_next_day_levels.py tests/test_next_expiry_gate.py tests/test_glass_current_expiry.py tests/test_engine.py tests/test_adapters.py tests/test_strike_pivots.py"
+FILES="Options-angel_live-ok.py nse_feed.py tests/test_nse_feed.py replay_s1_continuation.py tests/test_s1_continuation.py tests/test_buy_at_s1_only.py tests/test_strategy_rules.py tests/test_buy_chase.py brokers/engine.py brokers/smart_execution.py backfill_missed_entries.py deleted_strikes.py glass_dashboard.py web_server.py web/app.js glass_web/glass.js glass_web/glass_sort.js glass_web/glass.css glass_web/index.html tests/test_backfill_expiries.py tests/test_eod_plan_expiries.py tests/test_next_day_levels.py tests/test_next_expiry_gate.py tests/test_glass_current_expiry.py tests/test_engine.py tests/test_adapters.py tests/test_strike_pivots.py"
 
 cd "$APP" || { echo "Folder not found: $APP"; exit 1; }
 echo "Updating: $APP"

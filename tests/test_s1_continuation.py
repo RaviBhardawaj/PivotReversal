@@ -15,6 +15,7 @@ mb=types.ModuleType("tkinter.messagebox"); tk.ttk=ttk; tk.messagebox=mb
 sys.modules.update({"tkinter":tk,"tkinter.ttk":ttk,"tkinter.messagebox":mb})
 _src=os.path.join(os.path.dirname(os.path.abspath(__file__)),"..","Options-angel_live-ok.py")
 _spec=importlib.util.spec_from_file_location("app",_src); app=importlib.util.module_from_spec(_spec); _spec.loader.exec_module(app)
+app.BUY_AT_S1_ONLY=False   # these checks cover the S2 / S1-first rules (switch off); S1-only: tests/test_buy_at_s1_only.py
 class FakeDT(datetime):
     v=datetime(2026,10,9,9,30)
     @classmethod

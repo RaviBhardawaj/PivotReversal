@@ -79,3 +79,26 @@ and does not open or need the Tk launcher window.
   `web_server.py` (port 8055) and anything on port 8765 are not affected.
 - `GLASS_DASHBOARD_PORT=8790` picks another port; `GLASS_NO_BROWSER=1` stops it opening the browser.
 - Try it without the market: `python3 tests/run_glass_demo.py` (made-up NIFTY data, no login, no orders).
+
+### Setup insights: highlights, daily report, AI reversal analyst
+
+`setup_insights.py`, `insights_runner.py` and `ai_analyst.py` run inside the glass dashboard. They only
+read the feed; they never place, block or change orders.
+
+- **Strike highlights** (ATM and 1–2 strikes in the money only), shown as badges on the Strike cell and a
+  coloured row edge; tick **▲▼ Highlights only** to list just those rows.
+  - **▲ Rising**: LTP up 3% or more in 5 minutes and the last three 1-minute lows each higher.
+  - **▼ Rej P**: a 5-minute candle traded within 1% of the option's P (or through it), closed at least 1%
+    back below it with an upper wick over half the candle. Kept 15 minutes, or until price crosses P.
+  - **▲ Held P**: the mirror, P holding as support.
+- **Index liquidity sweeps**: prior-day high/low and 5-minute swing highs/lows. Price trading through a
+  level and closing back inside within two 5-minute candles is a sweep (LL_SWEEP / HH_SWEEP); two closes
+  beyond is a break.
+- **Daily report** at 15:35 (or **📝 Build now**): `reports/daily_YYYY-MM-DD.json` (for the AI) and `.md`
+  (to read): trades with their context, index sweeps, P reactions, win rate with vs without an index sweep,
+  and untaken prior-day highs/lows.
+- **AI reversal analyst** (Claude Opus 5.5): runs on each index sweep/break and on an ATM/NITM option
+  sweep + reclaim at S2/R2 (at most every 3 minutes), on **✨ Ask AI now**, and once at 15:35 for the
+  review written into the daily report. Needs the `anthropic` package and your Anthropic API key
+  (🔑 on the panel, saved to `.env`). `AI_ANALYST=0` turns the automatic runs off. Roughly 20–30 calls a day.
+- Demo without the market: `python3 tests/run_insights_demo.py` (simulated session, sample AI cards, no API calls).

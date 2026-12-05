@@ -22,6 +22,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs, urlparse
 
 import deleted_strikes   # dashboard deletes, kept on disk until restored
+import insights_runner   # strike highlights, liquidity sweeps, daily report, AI analyst
 
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 WEB_DIR = os.path.join(BASE_DIR, "glass_web")
@@ -276,8 +277,42 @@ class GlassDashboard:
             "excluded_strikes": self._excluded_list(),
             "deleted_strikes": deleted_strikes.active(),
             "notes": notes,
+            "highlights": self.insights.get_highlights() if getattr(self, "insights", None) else {},
         })
         return snap
+
+    # ── setup insights: daily report and AI analyst ──
+    def ai_state(self):
+        ins = self.insights
+        st = ins.status()
+        rep = ins.latest_report()
+        st["report"] = rep
+        return st
+
+    def ai_ask(self, body):
+        ins = self.insights
+        if not ai_key_ok():
+            return {"ok": False, "error": "Add your Anthropic API key first (AI analyst, Settings)."}
+        q = str(body.get("question") or "").strip()[:500]
+        trig = "Asked from the dashboard" + (f": {q}" if q else ": what reversal setups are forming now?")
+        if not ins.analyst.ask(ins.snapshot, trig):
+            return {"ok": False, "error": "The AI is already working on a request"}
+        return {"ok": True, "message": "Asked the AI. Suggestions appear in the AI analyst panel in about 20-40 seconds."}
+
+    def ai_key(self, body):
+        key = str(body.get("key") or "").strip()
+        if key and not key.startswith("sk-ant-"):
+            return {"ok": False, "error": "That does not look like an Anthropic API key (it starts with sk-ant-)"}
+        self.m._write_env({"ANTHROPIC_API_KEY": key})
+        return {"ok": True, "message": "API key saved" if key else "API key removed"}
+
+    def ai_auto(self, body):
+        self.m._write_env({"AI_ANALYST": "1" if body.get("on") else "0"})
+        return {"ok": True, "message": "Automatic AI runs " + ("on" if body.get("on") else "off")}
+
+    def report_build(self, body):
+        path, rep = self.insights.build_report(with_ai=bool(body.get("ai")))
+        return {"ok": True, "message": f"Daily report saved: reports/{os.path.basename(path)}", "report": rep}
 
     # ── actions: each calls the launcher's own handler on the Tk thread ──
     def set_controls(self, body):
@@ -844,6 +879,10 @@ class GlassDashboard:
         return self._done(f"Restored {r['restored']} strike(s)", restored=r["restored"])
 
 
+def ai_key_ok():
+    return bool((os.getenv("ANTHROPIC_API_KEY") or "").strip())
+
+
 def _make_handler(dash):
     class Handler(BaseHTTPRequestHandler):
         server_version = "GlassDashboard/1.0"
@@ -883,6 +922,8 @@ def _make_handler(dash):
                     return self._send(200, dash.mapped_strikes_get())
                 if u.path == "/api/orders/recent":
                     return self._send(200, dash.recent_orders())
+                if u.path == "/api/ai":
+                    return self._send(200, dash.ai_state())
                 if u.path == "/api/health":
                     return self._send(200, {"ok": True})
                 return self._static(u.path)
@@ -929,6 +970,10 @@ def _make_handler(dash):
                 "/api/strikes/delete-expiry": lambda: dash.strikes_delete_expiry(body),
                 "/api/strikes/restore": lambda: dash.strikes_restore(body),
                 "/api/strikes/regenerate": lambda: dash.strikes_regenerate(body),
+                "/api/ai/ask": lambda: dash.ai_ask(body),
+                "/api/ai/key": lambda: dash.ai_key(body),
+                "/api/ai/auto": lambda: dash.ai_auto(body),
+                "/api/report/build": lambda: dash.report_build(body),
             }
             fn = routes.get(u.path)
             if not fn:
@@ -970,6 +1015,11 @@ def start(app, module, port=None):
     srv.daemon_threads = True
     srv.dash = dash
     dash.start_snapshots()
+    try:
+        dash.insights = insights_runner.InsightsRunner(dash, module)
+        dash.insights.start()
+    except Exception as e:
+        print(f"[GLASS] ⚠️ Setup insights not started: {e}")
     threading.Thread(target=srv.serve_forever, name="glass-dashboard", daemon=True).start()
     print(f"[GLASS] ✨ Glass dashboard: http://127.0.0.1:{port}/")
     return srv

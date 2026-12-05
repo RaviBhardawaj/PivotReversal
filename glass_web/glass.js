@@ -482,7 +482,13 @@ function renderEntryLevels(s) {
   }
   const el = $("el-body");
   if (el.dataset.k !== h) { el.dataset.k = h; el.innerHTML = h; }
+  const lbl = {S1S2: "S1 → S2", OFF: "Off"};
+  const now = ["CE", "PE", "SELL"].map((k) => `${k === "SELL" ? "SELL" : k + " BUY"} <b>${esc(lbl[cur[k]] || cur[k] || "--")}</b>`).join(" · ");
+  if ($("el-now").innerHTML !== now) $("el-now").innerHTML = now;
 }
+// closed by default; remembers whether you left it open
+if (pref("el_open", "0") === "1") $("el-card").open = true;
+$("el-card").addEventListener("toggle", () => setPref("el_open", $("el-card").open ? "1" : "0"));
 $("el-body").addEventListener("click", (e) => {
   const b = e.target.closest("button[data-el]"); if (!b || !S) return;
   const side = b.dataset.el, v = b.dataset.v;

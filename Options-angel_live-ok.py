@@ -3868,10 +3868,56 @@ def official_strike_candle(exch: str, token: str, instrument: str, mode: str, no
     return None, "no candle found", day
 
 
-LEVEL_SOURCES = {"DHAN": "Dhan (Angel backup)", "ANGEL": "Angel (Dhan backup)"}
+LEVEL_SOURCES = {"DHAN": "Dhan (Angel, NSE backup)", "ANGEL": "Angel (Dhan, NSE backup)",
+                 "NSE": "NSE (Angel, Dhan backup)"}
 _DATA_SETTINGS_FILE = os.path.join(BASE_DIR, "data_settings.json")
-_SRC_DOWN = {"Dhan": 0.0, "Angel": 0.0}       # when a source last failed (skip it for 2 minutes)
-_SRC_WHY = {"Dhan": "", "Angel": ""}
+_SRC_DOWN = {"Dhan": 0.0, "Angel": 0.0, "NSE": 0.0}   # when a source last failed (skip it for 2 minutes)
+_SRC_WHY = {"Dhan": "", "Angel": "", "NSE": ""}
+
+# Live prices: NSE's public option chain (polled) or Angel One's WebSocket.
+# NSE needs no broker login or data plan; Angel's WebSocket takes over when NSE fails in session.
+LIVE_SOURCES = {"NSE": "NSE option chain (Angel backup)", "ANGEL": "Angel WebSocket"}
+NSE_POLL_SECS = float(os.getenv("NSE_POLL_SECS", "3"))         # seconds between NSE reads in session
+NSE_FAILOVER_FAILS = int(os.getenv("NSE_FAILOVER_FAILS", "3"))  # failed reads in a row before Angel takes over
+
+
+def get_live_source() -> str:
+    v = str(read_json_file(_DATA_SETTINGS_FILE).get("live_source") or os.getenv("LIVE_SOURCE") or "NSE").upper()
+    return v if v in LIVE_SOURCES else "NSE"
+
+
+def set_live_source(v: str):
+    d = read_json_file(_DATA_SETTINGS_FILE)
+    d["live_source"] = v if v in LIVE_SOURCES else "NSE"
+    write_json_file(_DATA_SETTINGS_FILE, d)
+
+
+def _scrip_meta(token: str) -> dict:
+    """symbol / expiry / strike / CE-PE of one option token, from the instrument list."""
+    df = Session.scrip_df
+    if df is None:
+        return {}
+    r = df[df["token"].astype(str) == str(token)]
+    if r.empty:
+        return {}
+    r = r.iloc[0]
+    ot = str(r.get("symbol", "")).strip().upper()[-2:]
+    if ot not in ("CE", "PE"):
+        ot = str(r.get("optiontype", "")).strip().upper()[-2:]
+    return {"symbol": str(r["name"]).upper(), "expiry": str(r["expiry"]),
+            "strike": float(r["strike"]) / 100.0, "opt_type": ot}
+
+
+def nse_daily_candles(exch: str, token: str, instrument: str = "OPTIDX", now: datetime = None) -> list:
+    """Daily candles [(YYYY-MM-DD, o, h, l, c), ...] of one NSE option from NSE's own F&O history
+    (no broker login). Only NFO contracts."""
+    if exch != "NFO":
+        raise RuntimeError(f"NSE has no {exch} contracts")
+    m = _scrip_meta(token)
+    if not m or m["opt_type"] not in ("CE", "PE"):
+        raise RuntimeError(f"token {token} not in the instrument list")
+    import nse_feed
+    return nse_feed.client().daily_candles(m["symbol"], m["expiry"], m["strike"], m["opt_type"], now=now)
 ONE_MIN_SOURCES = ("Angel 1-min", "Dhan 1-min")   # levels rebuilt from 1-minute candles (provisional)
 # Dhan answers DH-902 when the account has no Data APIs plan: that will not change during
 # the day, so Dhan data is skipped for 6 hours instead of being asked again for every strike.
@@ -3897,7 +3943,7 @@ def _note_source_error(name: str, e) -> None:
 
 
 def get_level_source() -> str:
-    """Which broker's daily candles the strike levels come from first: DHAN (default) or ANGEL."""
+    """Which source's daily candles the strike levels come from first: DHAN (default), ANGEL or NSE."""
     v = str(read_json_file(_DATA_SETTINGS_FILE).get("level_source") or os.getenv("LEVELS_SOURCE") or "DHAN").upper()
     return v if v in LEVEL_SOURCES else "DHAN"
 
@@ -3910,14 +3956,17 @@ def set_level_source(v: str):
 
 def _source_fns(exch, token, instrument, now):
     return {"Dhan": lambda: dhan_daily_candles(exch, token, instrument, now=now),
-            "Angel": lambda: angel_daily_candles(exch, token, now=now)}
+            "Angel": lambda: angel_daily_candles(exch, token, now=now),
+            "NSE": lambda: nse_daily_candles(exch, token, instrument, now=now)}
 
 
 def strike_daily_candles(exch: str, token: str, instrument: str = "OPTIDX", now: datetime = None):
     """Official daily candles of one option from the selected source first (get_level_source),
-    the other broker as the backup. Returns (rows, source). Raises with both reasons."""
-    first = "Dhan" if get_level_source() == "DHAN" else "Angel"
-    order = [first, "Angel" if first == "Dhan" else "Dhan"]
+    the other sources as the backup (NSE last unless it is selected). Returns (rows, source).
+    Raises with every reason."""
+    first = {"DHAN": "Dhan", "ANGEL": "Angel", "NSE": "NSE"}[get_level_source()]
+    order = {"Dhan": ["Dhan", "Angel", "NSE"], "Angel": ["Angel", "Dhan", "NSE"],
+             "NSE": ["NSE", "Angel", "Dhan"]}[first]
     fns = _source_fns(exch, token, instrument, now)
     errs = []
     for i, name in enumerate(order):
@@ -3940,7 +3989,9 @@ def strike_daily_candles(exch: str, token: str, instrument: str = "OPTIDX", now:
 def cross_check_candle(exch: str, token: str, instrument: str, used: str, cndl, mode: str, now: datetime):
     """Compare the candle the levels were built from with the other broker's candle for the same
     day. Returns ("MATCH" | "MISMATCH" | "NOT CHECKED", detail)."""
-    other = "Angel" if used == "Dhan" else "Dhan"
+    other = "Angel" if used != "Angel" else "Dhan"
+    if _source_down(other) and used != "Angel":
+        other = "Dhan" if used == "NSE" else "NSE"
     if _source_down(other):
         return "NOT CHECKED", f"{other} unavailable"
     try:
@@ -4070,6 +4121,11 @@ class FeedEngine:
         self._ws_watchdog_thread = None            # background health monitor thread
         self._last_reconnect_time = 0.0            # rate-limit reconnects
         self._ws_reconnect_lock = threading.Lock() # lock for clean reconnects
+        self.data_source        = "ANGEL"          # live prices now: "NSE" (option chain) or "ANGEL" (WebSocket)
+        self.nse_backup_on      = False            # Angel WebSocket running because NSE failed
+        self._nse_gen           = 0                # bumps to stop an NSE poll thread
+        self.nse_last_ok        = 0.0              # last successful NSE read
+        self.nse_error          = ""
 
     def prepare(self, exchange, symbol, expiries, n_strikes):
         """
@@ -4737,10 +4793,10 @@ class FeedEngine:
                     else:
                         c_date, _o, h, l, c = cndl
                         chk, chk_note = (cross_check_candle(exch, tok, m.get('itype', 'OPTIDX'), src, cndl, mode, _now)
-                                         if src in ("Dhan", "Angel") else ("NOT CHECKED", "rebuilt from 1-minute candles"))
+                                         if src in ("Dhan", "Angel", "NSE") else ("NOT CHECKED", "rebuilt from 1-minute candles"))
                         if chk == "MISMATCH":
                             print(f"[STRIKE MAPPER] ⚠️ {m['strike']} {m['opt_type']} {target_expiry} candle {c_date}: "
-                                  f"Dhan and Angel differ ({chk_note}) — levels use {src}")
+                                  f"sources differ ({chk_note}) — levels use {src}")
                         checks[chk] = checks.get(chk, 0) + 1
                         piv = calc_fib_pivots(h, l, c)
                         if not piv:
@@ -4798,7 +4854,7 @@ class FeedEngine:
             label = "next session" if mode == "next" else "session"
             print(f"[STRIKE MAPPER] ✅ {len(mapped)} strike(s) mapped for {symbol} {target_expiry} "
                   f"({label} {level_date.isoformat()}, {len(failed)} without data)"
-                  + (f" | Dhan vs Angel check: {checks.get('MATCH', 0)} match, {checks.get('MISMATCH', 0)} differ, "
+                  + (f" | cross-source check: {checks.get('MATCH', 0)} match, {checks.get('MISMATCH', 0)} differ, "
                      f"{checks.get('NOT CHECKED', 0)} not checked" if checks else ""))
             self.level_check_summary = dict(checks)
             return {t: existing[t] for t in tokens if t in existing}
@@ -5053,6 +5109,8 @@ class FeedEngine:
     def _schedule_reconnect(self, reason="", gen=None):
         if not self.running:
             return
+        if self.data_source == "NSE" and not self.nse_backup_on:
+            return   # NSE feeds the prices; the Angel socket is not in use
         lk = self.__dict__.setdefault("_sched_lock", threading.Lock())
         with lk:
             # An event from a socket that was already replaced (gen is stale) must not
@@ -5117,6 +5175,8 @@ class FeedEngine:
                 break
             if not self.token_list:
                 continue
+            if self.data_source == "NSE" and not self.nse_backup_on:
+                continue   # the NSE poll loop watches itself
             now = time.time()
             no_tick = now - self._last_tick_time
             last_pong = getattr(self.sws, "last_pong_timestamp", None) if self.sws else None
@@ -5133,20 +5193,175 @@ class FeedEngine:
                     self._schedule_reconnect(reason="watchdog heartbeat lost")
 
     def start_ws(self):
+        """Start the live prices: NSE's option chain (default, NFO only) or Angel's WebSocket."""
         self._last_tick_time = time.time()
         self._ws_fail_count = 0
         self._reconnect_pending = False
+        src = get_live_source()
+        if src == "NSE" and getattr(self, "exchange", "NFO") != "NFO":
+            print(f"[FEED] NSE has no {self.exchange} option chain: using the Angel WebSocket")
+            src = "ANGEL"
+        self.data_source = src
+        if src == "NSE":
+            self._start_nse_feed()
+        else:
+            self._start_angel_ws()
+
+    def _start_angel_ws(self):
         self.sws = self._new_ws()
         if not self._ws_watchdog_thread or not self._ws_watchdog_thread.is_alive():
             self._ws_watchdog_thread = threading.Thread(target=self._ws_watchdog_loop, daemon=True)
             self._ws_watchdog_thread.start()
 
-    def stop_ws(self):
-        self.running = False
-        self._ws_gen = getattr(self, "_ws_gen", 0) + 1
+    def _close_angel_ws(self):
+        self._ws_gen = getattr(self, "_ws_gen", 0) + 1   # late events of the old socket are ignored
         try:
             if self.sws: self.sws.close_connection()
         except Exception: pass
+
+    def stop_ws(self):
+        self.running = False
+        self._nse_gen += 1
+        self.nse_backup_on = False
+        self._close_angel_ws()
+
+    def restart_live_feed(self):
+        """Switch the running feed to the live source now selected (get_live_source)."""
+        if not self.running:
+            return
+        self._nse_gen += 1
+        self.nse_backup_on = False
+        self._close_angel_ws()
+        self.start_ws()
+
+    # ── NSE option chain feed ───────────────────────────────
+    def _start_nse_feed(self):
+        self._nse_gen += 1
+        self.nse_backup_on = False
+        gen = self._nse_gen
+        print(f"[NSE] Live prices from the NSE option chain (every {NSE_POLL_SECS:g}s in market hours)")
+        if self.status_cb:
+            try: self.status_cb("● Connecting to NSE option chain...", "#58a6ff")
+            except Exception: pass
+        threading.Thread(target=self._nse_poll_loop, args=(gen,), daemon=True).start()
+
+    def _nse_groups(self) -> dict:
+        """{(symbol, expiry date): {(CE/PE, strike): token}} of every subscribed option."""
+        import nse_feed
+        groups = {}
+        with self.lock:
+            metas = list(self.token_to_meta.items())
+        for tok, m in metas:
+            exp = nse_feed.parse_expiry(m.get("expiry"))
+            ot = str(m.get("opt_type") or "").upper().strip()
+            try:
+                stk = int(float(m.get("strike")))
+            except (TypeError, ValueError):
+                continue
+            if exp is None or ot not in ("CE", "PE"):
+                continue
+            groups.setdefault((str(m.get("symbol") or "").upper(), exp), {})[(ot, stk)] = tok
+        return groups
+
+    def _nse_poll_once(self, cli=None) -> int:
+        """Read the NSE option chain of every subscribed expiry (and the index) once and feed the
+        prices to on_data as ticks. Returns the number of ticks; raises when nothing came back."""
+        import nse_feed
+        cli = cli or nse_feed.client()
+        fed, errs, unders, missing = 0, [], {}, 0
+        for (sym, exp), want in self._nse_groups().items():
+            try:
+                ch = cli.option_chain(sym, exp)
+            except Exception as e:
+                errs.append(str(e))
+                continue
+            unders[sym] = ch.get("underlying") or 0
+            for (ot, stk), tok in want.items():
+                leg = ch["legs"].get((ot, stk, exp))
+                if leg and leg.get("ltp", 0) > 0:
+                    self.on_data(None, nse_feed.leg_to_tick(tok, leg, ch.get("timestamp") or 0))
+                    fed += 1
+                else:
+                    missing += 1
+        with self.lock:
+            spots = dict(self.spot_token)
+        idx = None
+        for sym, stok in spots.items():
+            if not stok:
+                continue
+            sp = None
+            if sym.upper() in nse_feed.INDEX_NAMES:
+                try:
+                    idx = idx if idx is not None else cli.indices()
+                    sp = idx.get(nse_feed.INDEX_NAMES[sym.upper()])
+                except Exception as e:
+                    errs.append(str(e))
+            p = lambda x: int(round(float(x or 0) * 100))
+            if sp and sp.get("ltp", 0) > 0:
+                tick = {"token": str(stok), "last_traded_price": p(sp["ltp"]), "closed_price": p(sp["prev_close"]),
+                        "open_price_of_the_day": p(sp["open"]), "high_price_of_the_day": p(sp["high"]),
+                        "low_price_of_the_day": p(sp["low"]), "source": "NSE"}
+            elif unders.get(sym, 0) > 0:
+                tick = {"token": str(stok), "last_traded_price": p(unders[sym]), "source": "NSE"}
+            else:
+                continue
+            if is_live_market_open():
+                tick["last_traded_timestamp"] = int(time.time())
+            self.on_data(None, tick)
+            fed += 1
+        if not fed:
+            raise RuntimeError("; ".join(errs) or "NSE sent no prices for the subscribed strikes")
+        self.nse_missing = missing
+        return fed
+
+    def _nse_poll_loop(self, gen):
+        fails, ok_streak, last_log, last_msg = 0, 0, 0.0, ""
+        while self.running and gen == self._nse_gen:
+            in_session = self._ws_session_open()
+            try:
+                n = self._nse_poll_once()
+                fails = 0
+                ok_streak += 1
+                self.nse_last_ok = time.time()
+                self.nse_error = ""
+                self._is_connected = True
+                if self.nse_backup_on and ok_streak >= 3:
+                    print("[NSE] NSE prices are back: closing the Angel backup WebSocket")
+                    self.nse_backup_on = False
+                    self._close_angel_ws()
+                msg = f"● LIVE (NSE option chain) | {n} prices" + (
+                    "" if in_session else " | market closed: last session's prices")
+                if msg != last_msg and self.status_cb:
+                    last_msg = msg
+                    try: self.status_cb(msg, "#3fb950")
+                    except Exception: pass
+            except Exception as e:
+                fails += 1
+                ok_streak = 0
+                self.nse_error = str(e)[:300]
+                if time.time() - last_log > 30 or fails == 1:
+                    last_log = time.time()
+                    print(f"[NSE] read failed ({fails} in a row): {self.nse_error}")
+                if self.status_cb and not self.nse_backup_on:
+                    try: self.status_cb(f"⚠ NSE option chain not answering ({fails}x): {self.nse_error[:90]}", "#f0883e")
+                    except Exception: pass
+                last_msg = ""
+                if in_session and fails >= NSE_FAILOVER_FAILS and not self.nse_backup_on:
+                    self.nse_backup_on = True
+                    print(f"[NSE] {fails} failed reads in market hours: Angel WebSocket takes over "
+                          "(NSE keeps being tried and takes back when it answers)")
+                    try:
+                        self._start_angel_ws()
+                        if self.status_cb:
+                            self.status_cb("⚠ NSE down: live prices from the Angel WebSocket backup", "#f0883e")
+                    except Exception as we:
+                        print(f"[NSE] Angel backup could not start: {we}")
+            delay = NSE_POLL_SECS if in_session else 60.0
+            if fails:
+                delay = max(delay, min(5.0 * fails, 30.0))
+            end = time.time() + delay
+            while time.time() < end and self.running and gen == self._nse_gen:
+                time.sleep(0.25)
 
 
     # ── Google Sheets ──────────────────────────────────────
@@ -7388,6 +7603,14 @@ class ControlPanel:
         _src_cb.pack(side="left", padx=(0, 6))
         _src_cb.bind("<<ComboboxSelected>>", lambda e: self._on_level_source_change())
 
+        tk.Label(tool_frame, text="Live prices:", bg="#0d1117", fg="#8b949e",
+                 font=(GUI_FONT, 9)).pack(side="left", padx=(6, 2))
+        self.live_source_var = tk.StringVar(value=LIVE_SOURCES[get_live_source()])
+        _live_cb = ttk.Combobox(tool_frame, textvariable=self.live_source_var, state="readonly",
+                                values=list(LIVE_SOURCES.values()), width=27)
+        _live_cb.pack(side="left", padx=(0, 6))
+        _live_cb.bind("<<ComboboxSelected>>", lambda e: self._on_live_source_change())
+
         DarkButton(tool_frame, text="⚡ Gap Check (09:16 AM)",
                    command=self._on_gap_check_click,
                    bg="#6e40c9", fg="#ffffff",
@@ -7490,6 +7713,16 @@ class ControlPanel:
     def _show_symbol_calculator_window(self, default_sym=None):
         """Symbol calculator window removed as requested."""
         pass
+
+    def _on_live_source_change(self):
+        label = self.live_source_var.get()
+        key = next((k for k, v in LIVE_SOURCES.items() if v == label), "NSE")
+        set_live_source(key)
+        if feed.running:
+            self._set_status(f"Live prices: {label}. Switching the running feed...", "#58a6ff")
+            threading.Thread(target=feed.restart_live_feed, daemon=True).start()
+        else:
+            self._set_status(f"Live prices: {label}. Used when the feed starts.", "#58a6ff")
 
     def _on_level_source_change(self):
         label = self.level_source_var.get()

@@ -442,6 +442,7 @@ $("dash-del-selected").addEventListener("click", async () => {
 $("dash-sel-clear").addEventListener("click", () => { dashSelectedKeys.clear(); if (S) renderDash(S); });
 function renderTools(s) {
   if (!held("source") && document.activeElement !== $("t-source")) setSelect($("t-source"), s.level_sources || [], s.level_source || "");
+  if (!held("live") && document.activeElement !== $("t-live")) setSelect($("t-live"), s.live_sources || [], s.live_source || "");
   $("b-sheet").href = s.sheet_url || "#";
   const opts = [["ALL", "ALL"], ["15M Intraday", "15M"], ["1H Structure", "1H"]];
   const cur = held("ft") ? hold.ftv : s.ft_filter;
@@ -521,6 +522,7 @@ $("b-kill").addEventListener("click", async () => {
 // ── tools ────────────────────────────────────────────────
 $("b-map").addEventListener("click", () => act("/api/map-levels", {}));
 $("t-source").addEventListener("change", (e) => { holdFor("source", 4000); act("/api/level-source", {label: e.target.value}); });
+$("t-live").addEventListener("change", (e) => { holdFor("live", 4000); act("/api/live-source", {label: e.target.value}); });
 $("b-gap").addEventListener("click", async () => { const r = await api("/api/gap-check", {}); message(r.title || "Gap Check", r.message || r.error || ""); });
 $("t-ft").addEventListener("click", (e) => {
   const b = e.target.closest("button"); if (!b) return;

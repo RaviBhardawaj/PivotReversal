@@ -298,8 +298,32 @@ class GlassDashboard:
                           str(sd.get("expiry") or "").upper())] = sd
             self._nsl = ((path, mt, sym), data, day)
         if not data or day <= datetime.now(IST).strftime("%Y-%m-%d"):
+            self._build_next_levels(sym)
             return {}, ""
         return data, day
+
+    def _build_next_levels(self, sym):
+        """When tomorrow's levels are missing after 15:45 on a weekday (the scanner was not running
+        at 15:45), build them once in the background, as the launcher's 15:45 job does."""
+        now = datetime.now(IST)
+        if now.weekday() >= 5 or now.time() < dtime(15, 45):
+            return
+        if time.time() - getattr(self, "_nsl_try", 0) < 600:
+            return
+        self._nsl_try = time.time()
+        feed = self.m.feed
+
+        def run():
+            try:
+                nd = datetime.now().date() + timedelta(days=1)
+                while nd.weekday() >= 5:
+                    nd += timedelta(days=1)
+                for exp in (feed.upcoming_expiries(sym, 1, from_day=nd) or [None])[:1]:
+                    got = feed.fetch_and_map_all_strikes(sym, exp, force_fetch=True, mode="next")
+                    print(f"[GLASS] Next-day strike levels {sym} {exp or ''}: {len(got or {})} strikes")
+            except Exception as e:
+                print(f"[GLASS] next-day levels not built: {e}")
+        threading.Thread(target=run, daemon=True).start()
 
     # ── live data read straight from the feed and order engine ──
     def live_state(self, show_today=False):

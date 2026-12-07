@@ -92,7 +92,7 @@ function renderHeader(s) {
   $("history-banner").hidden = !s.history_hideable;
   $("hb-text").textContent = s.history_hidden
     ? "Market closed. Today's trades, P&L and alerts are hidden (still saved in the files and the daily report). " +
-      (s.next_session ? `The watchlist shows the plan for ${s.next_session}.` : "Tomorrow's levels are not built yet: they are made at 15:45 while the scanner runs, or use 📋 Next-day plan → ↻ Regenerate.")
+      (s.next_session ? `The watchlist shows the plan for ${s.next_session}.` : "Building tomorrow's levels now; the watchlist switches to tomorrow's plan in a minute or two.")
     : "Showing today's trades after the close.";
   $("hb-toggle").textContent = s.history_hidden ? "Show today" : "Hide today";
   $("b-start").disabled = !s.start_enabled;

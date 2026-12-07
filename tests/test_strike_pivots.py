@@ -245,4 +245,39 @@ assert r and all(s["source"] == "Angel" and s["candle_date"] == "2026-10-08" for
 for t,s in r.items(): check(s,t,"2026-10-08")
 state["no_today_daily"] = False
 print("P holiday without Dhan (no Angel 1-minute bars): previous trading day's candle: OK")
+# Q) evening, Angel refuses the login and Dhan has no data plan: NSE's own day quote
+#    (no broker login) gives today's candle, so tomorrow's levels are still built
+import nse_feed
+from datetime import date as _date
+class FakeNSE:
+    n = 0
+    def daily_candles(s, *a, **k): raise nse_feed.NSEError("NSE has no daily candles yet")
+    def day_candles(s, sym, max_age=60.0):
+        FakeNSE.n += 1
+        legs = {}
+        for t,(exp,k,ot) in meta.items():
+            c = candle(t, "2026-10-09")
+            legs[(ot, k, nse_feed.parse_expiry(exp))] = (c[1], c[2], c[3], c[4])
+        return _date(2026,10,9), legs
+nse_feed._CLIENT = FakeNSE()
+class AngelRefused:
+    def getCandleData(s, p): return {"status": False, "message": "Invalid API Key", "errorcode": "AG8004", "data": None}
+_login = app.Session.login
+app.Session.login = classmethod(lambda cls: None)
+app.Session.obj = AngelRefused()
+app._DHAN_DATA["ad"] = FreeDhan(); app._SRC_DOWN.update(Dhan=0.0, Angel=0.0, NSE=0.0)
+FakeDT.v = datetime(2026,10,9,19,25); f.strike_pivots.clear()
+r = f.fetch_and_map_all_strikes("NIFTY","13OCT2026",force_fetch=True,mode="next")
+assert r and len(r) == len(m) and all(s["source"] == "NSE quote" and s["candle_date"] == "2026-10-09" for s in r.values()), r
+for t,s in r.items(): check(s,t,"2026-10-09")
+assert app._source_down("Angel") and app._SRC_WHY["Angel"].startswith("login refused")
+# a quote that is still of the day before (e.g. a holiday) is not used as today's candle
+class StaleNSE(FakeNSE):
+    def day_candles(s, sym, max_age=60.0): return _date(2026,10,8), FakeNSE.day_candles(s, sym)[1]
+nse_feed._CLIENT = StaleNSE(); app._SRC_DOWN.update(NSE=0.0); f.strike_pivots.clear()
+os.remove(app.STRIKE_PIVOT_NEXT_CACHE)
+r = f.fetch_and_map_all_strikes("NIFTY","13OCT2026",force_fetch=True,mode="next")
+assert not r or not any(s["candle_date"] == "2026-10-09" for s in r.values()), r
+nse_feed._CLIENT = None; app.Session.login = _login; app.Session.obj = Obj(); app._SRC_DOWN.update(Dhan=0.0, Angel=0.0, NSE=0.0)
+print("Q Angel refused + Dhan free plan: tomorrow's levels from NSE's day quote: OK")
 print("STRIKE PIVOT TESTS PASSED")

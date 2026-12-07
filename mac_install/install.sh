@@ -9,6 +9,8 @@
 # entries chased (step to the ask, then MARKET), and the S1 continuation BUY (17 Nov):
 # the S2 structure is also traded at S1 when price pulls back only to S1 and S2 is untouched.
 # Strike levels without a Dhan data plan (2 Dec): the day's candle is rebuilt from Angel One
+# Strike levels from NSE (7 Dec): after the close, NSE's own day quote builds tomorrow's levels when Angel
+# refuses and Dhan has no data plan; SmartApi no longer writes the API key / IP into the log.
 # 1-minute candles when the daily candle is not out yet; Dhan (DH-902, free plan) is skipped for 6 hours.
 # Live prices from the NSE option chain (5 Dec): Angel's WebSocket only as the backup when NSE
 # fails in market hours; NSE daily candles as the last backup for strike levels. Installs curl_cffi.

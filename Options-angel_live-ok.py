@@ -11,6 +11,10 @@ from tkinter import ttk, messagebox
 from dotenv import load_dotenv
 from SmartApi import SmartConnect
 from SmartApi.smartWebSocketV2 import SmartWebSocketV2
+import logging as _logging, logzero as _logzero
+# SmartApi logs every refused request with its full headers (API key, public IP, MAC address):
+# keep those out of the app's log. Angel's error message still reaches the app's own lines.
+_logzero.loglevel(_logging.CRITICAL)
 from datetime import datetime, date, timedelta
 from datetime import time as dt_time
 import gspread
@@ -3952,8 +3956,9 @@ def dhan_intraday_day(exch: str, token: str, day: date, instrument: str = "OPTID
 def official_strike_candle(exch: str, token: str, instrument: str, mode: str, now: datetime):
     """The candle a strike's levels are built from, always of the expected trading day:
     the official daily candle when the source has it, otherwise the same day rebuilt from
-    1-minute candles (the daily candle is often published late in the evening): Angel One's
-    first (free), Dhan's as the backup (Dhan's needs its paid Data APIs plan).
+    the live data (the daily candle is often published late in the evening): Angel One's
+    1-minute candles, NSE's own day quote (no broker login; first when NSE is the selected
+    level source), then Dhan's 1-minute candles (needs Dhan's paid Data APIs plan).
     A weekday with no trades at all (exchange holiday) is skipped back to the day before.
     Returns (candle, source, day) or (None, reason, day)."""
     day = expected_candle_day(mode, now)
@@ -3969,8 +3974,12 @@ def official_strike_candle(exch: str, token: str, instrument: str, mode: str, no
         if mode == "next" and now.weekday() < 5 and now.time() < dt_time(15, 30):
             return None, "today's candle is not complete yet", day
         c, src1, errs = None, "", []
-        for name, fn in (("Angel", lambda: angel_intraday_day(exch, token, day)),
-                         ("Dhan", lambda: dhan_intraday_day(exch, token, day, instrument))):
+        rebuild = [("NSE", "NSE quote", lambda: nse_quote_day(exch, token, day, now)),
+                   ("Angel", "Angel 1-min", lambda: angel_intraday_day(exch, token, day)),
+                   ("Dhan", "Dhan 1-min", lambda: dhan_intraday_day(exch, token, day, instrument))]
+        if get_level_source() != "NSE":           # NSE's quote after the selected broker's 1-minute data
+            rebuild.insert(1, rebuild.pop(0))
+        for name, label, fn in rebuild:
             if _source_down(name):
                 errs.append(f"{name}: skipped ({_SRC_WHY.get(name) or 'failed recently'})")
                 continue
@@ -3979,10 +3988,13 @@ def official_strike_candle(exch: str, token: str, instrument: str, mode: str, no
             except Exception as e:
                 _note_source_error(name, e)
                 errs.append(f"{name}: {e}")
+                c = None
                 continue
-            src1 = f"{name} 1-min"
             if c:
+                src1 = label
                 break
+            if name != "NSE":                     # a broker answered: the contract had no trades that day
+                src1 = label
         if c:
             return c, src1, day
         if not src1:                                  # neither source answered
@@ -4031,6 +4043,29 @@ def _scrip_meta(token: str) -> dict:
             "strike": float(r["strike"]) / 100.0, "opt_type": ot}
 
 
+def nse_quote_day(exch: str, token: str, day: date, now: datetime = None):
+    """The day's candle of one NSE option from NSE's live quote (day open/high/low, close = last
+    traded price): (YYYY-MM-DD, o, h, l, c). Only for today after the 15:30 close, so the strike
+    levels for the next session are ready before the official daily candle is published, with
+    no broker login. Raises when NSE cannot give that day's candle (never guesses a holiday)."""
+    now = now or datetime.now()
+    if exch != "NFO":
+        raise RuntimeError(f"NSE has no {exch} contracts")
+    if day != now.date() or now.time() < dt_time(15, 30):
+        raise RuntimeError(f"NSE quote has only today's completed day, not {day}")
+    m = _scrip_meta(token)
+    if not m or m["opt_type"] not in ("CE", "PE"):
+        raise RuntimeError(f"token {token} not in the instrument list")
+    import nse_feed
+    qday, legs = nse_feed.client().day_candles(m["symbol"])
+    if qday is not None and qday != day:
+        raise RuntimeError(f"NSE quote is of {qday}, not {day}")
+    c = legs.get((m["opt_type"], int(m["strike"]), nse_feed.parse_expiry(m["expiry"])))
+    if not c:
+        raise RuntimeError(f"NSE quote has no day prices for {m['symbol']} {m['expiry']} {m['strike']:g} {m['opt_type']}")
+    return (day.isoformat(),) + tuple(float(x) for x in c)
+
+
 def nse_daily_candles(exch: str, token: str, instrument: str = "OPTIDX", now: datetime = None) -> list:
     """Daily candles [(YYYY-MM-DD, o, h, l, c), ...] of one NSE option from NSE's own F&O history
     (no broker login). Only NFO contracts."""
@@ -4041,7 +4076,7 @@ def nse_daily_candles(exch: str, token: str, instrument: str = "OPTIDX", now: da
         raise RuntimeError(f"token {token} not in the instrument list")
     import nse_feed
     return nse_feed.client().daily_candles(m["symbol"], m["expiry"], m["strike"], m["opt_type"], now=now)
-ONE_MIN_SOURCES = ("Angel 1-min", "Dhan 1-min")   # levels rebuilt from 1-minute candles (provisional)
+ONE_MIN_SOURCES = ("Angel 1-min", "Dhan 1-min", "NSE quote")   # provisional same-day candles
 # Dhan answers DH-902 when the account has no Data APIs plan: that will not change during
 # the day, so Dhan data is skipped for 6 hours instead of being asked again for every strike.
 _PLAN_ERRORS = ("DH-902", "DATA APIS PLAN")
@@ -4060,7 +4095,9 @@ def _note_source_error(name: str, e) -> None:
             print(f"[STRIKE MAPPER] {name} historical data needs a paid data plan — using the other broker for the next 6 hours")
         _SRC_DOWN[name] = time.time() + _PLAN_SKIP_SECS - 120
         _SRC_WHY[name] = "no data plan"
-    elif any(k in up for k in ("INVALID API KEY", "AG8004", "AG8001", "DH-901", "401", "UNAUTHORIZED")):
+    elif name != "NSE" and any(k in up for k in ("INVALID API KEY", "AG8004", "AG8001", "DH-901", "401", "UNAUTHORIZED")):
+        if not _source_down(name):
+            print(f"[STRIKE MAPPER] {name} refused the login: {str(e)[:200]} — skipping {name} for 2 minutes")
         _SRC_DOWN[name] = time.time()
         _SRC_WHY[name] = "login refused in the last 2 minutes"
 
@@ -4916,7 +4953,7 @@ class FeedEngine:
                     else:
                         c_date, _o, h, l, c = cndl
                         chk, chk_note = (cross_check_candle(exch, tok, m.get('itype', 'OPTIDX'), src, cndl, mode, _now)
-                                         if src in ("Dhan", "Angel", "NSE") else ("NOT CHECKED", "rebuilt from 1-minute candles"))
+                                         if src in ("Dhan", "Angel", "NSE") else ("NOT CHECKED", "rebuilt from the day's live data"))
                         if chk == "MISMATCH":
                             print(f"[STRIKE MAPPER] ⚠️ {m['strike']} {m['opt_type']} {target_expiry} candle {c_date}: "
                                   f"sources differ ({chk_note}) — levels use {src}")

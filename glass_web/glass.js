@@ -91,7 +91,8 @@ function renderHeader(s) {
   if (!s.history_hideable && showToday) { showToday = false; sessionStorage.removeItem("show_today"); }
   $("history-banner").hidden = !s.history_hideable;
   $("hb-text").textContent = s.history_hidden
-    ? "Market closed. Today's trades, P&L and alerts are hidden so the dashboard is clean for the next session. They are still saved in the files and the daily report."
+    ? "Market closed. Today's trades, P&L and alerts are hidden (still saved in the files and the daily report). " +
+      (s.next_session ? `The watchlist shows the plan for ${s.next_session}.` : "Tomorrow's levels are not built yet: they are made at 15:45 while the scanner runs, or use 📋 Next-day plan → ↻ Regenerate.")
     : "Showing today's trades after the close.";
   $("hb-toggle").textContent = s.history_hidden ? "Show today" : "Hide today";
   $("b-start").disabled = !s.start_enabled;

@@ -43,6 +43,36 @@ class HistoryCutoff(unittest.TestCase):
         ready = {"v": {"Side": "BUY", "Status": "⚪ Pending"}, "tag": "ready_buy"}
         self.assertIs(gd._clean_row(ready), ready)
 
+    def test_closed_status_on_plain_row_is_cleared(self):
+        r = {"v": {"Side": "🟢 BUY", "Status": "EOD 3PM Square-off @ CMP Closed", "Order": "123"}, "tag": "buy_row"}
+        c = gd._clean_row(r)
+        self.assertEqual((c["v"]["Status"], c["v"]["Order"], c["tag"]), ("-", "-", "buy_row"))
+
+    def test_plan_row_uses_next_session_levels(self):
+        sd = {"S3": 40, "S2": 60, "S1": 75, "P": 100, "R1": 125, "R2": 140, "R3": 165}
+        cols = ("Expiry", "Type", "Strike", "Side", "LTP", "SL", "Entry", "T1", "T2", "T3", "T4", "T5", "Status",
+                "Trading Zone", "S3", "S2", "S1", "P", "R1", "R2", "R3", "5M State", "LL", "HH", "Signal", "Order")
+        v = {c: "x" for c in cols}
+        v.update({"Type": "CE", "Strike": "🔷25800", "Side": "🟢 BUY", "Status": "EOD 3PM Square-off @ CMP Closed",
+                  "Trading Zone": "[🔷P] [⭐15M & ⏳1H] Buy Zone Above S1 (77.3)"})
+        r = {"v": v, "tag": "p_ready_buy"}
+        # CE entry at S1: SL S2, targets P, R1, R2, R3, R3 x 1.05
+        c = gd.plan_row(r, sd, {"CE": "S1"}, "08 Dec")["v"]
+        self.assertEqual((c["Entry"], c["SL"], c["T1"], c["T2"], c["T5"]), ("75.00", "60.00", "100.00", "125.00", "173.25"))
+        self.assertEqual(c["Status"], "📋 Plan 08 Dec")
+        self.assertEqual(c["Order"], "-")
+        self.assertEqual(c["S1"], "75.00")
+        self.assertEqual(c["Trading Zone"], "[🔷P] [⭐15M & ⏳1H] Buy Zone Above S1 (75.0)")
+        self.assertEqual(gd.plan_row(r, sd, {"CE": "S1"})["tag"], "p_buy_row")
+        # PE entry at S2: SL S3, targets S1, P, R1, R2, R3
+        v2 = dict(v, Type="PE")
+        c2 = gd.plan_row({"v": v2, "tag": "target"}, sd, {"PE": "S2"})["v"]
+        self.assertEqual((c2["Entry"], c2["SL"], c2["T1"], c2["T5"]), ("60.00", "40.00", "75.00", "165.00"))
+        # SELL at R2: SL R3, targets R1, P, S1, S2, S3
+        v3 = dict(v, Side="🔴 SELL")
+        c3 = gd.plan_row({"v": v3, "tag": "sell_row"}, sd, {"SELL": "R2"})["v"]
+        self.assertEqual((c3["Entry"], c3["SL"], c3["T1"], c3["T5"]), ("140.00", "165.00", "125.00", "40.00"))
+
 
 if __name__ == "__main__":
     unittest.main()

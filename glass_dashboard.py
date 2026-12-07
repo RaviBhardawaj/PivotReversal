@@ -13,6 +13,7 @@ The existing web_server.py dashboard and the Tk launcher are separate and are no
 
 import json
 import os
+import re
 import subprocess
 import threading
 import time
@@ -51,14 +52,66 @@ def history_hidden(now=None):
 def _clean_row(r):
     """A watchlist row without today's trade on it: levels and the plan stay, the trade status goes."""
     tag = r.get("tag") or ""
-    if tag not in TRADE_TAGS:
-        return r
     v = dict(r.get("v") or {})
-    base = TRADE_TAGS[tag] or ("buy_row" if "BUY" in str(v.get("Side", "")).upper() else "sell_row")
+    if tag not in TRADE_TAGS:
+        if str(v.get("Status") or "-").strip() in ("-", "", "⚪ Pending", "Pending"):
+            return r
+        base = tag                        # e.g. "EOD 3PM Square-off @ CMP Closed" on a plain row
+    else:
+        base = TRADE_TAGS[tag] or ("buy_row" if "BUY" in str(v.get("Side", "")).upper() else "sell_row")
     for c in ("Status", "Order"):
         if c in v:
             v[c] = "-"
     return {**r, "v": v, "tag": base}
+
+
+def _num(x):
+    mt = re.search(r"\d+(?:\.\d+)?", str(x or ""))
+    return float(mt.group()) if mt else 0.0
+
+
+def _p2(x):
+    return f"{x:.2f}" if x and x > 0 else "-"
+
+
+def plan_row(r, sd, levels, session=""):
+    """A watchlist row turned into tomorrow's plan: the next session's S3-R3 for the strike, the
+    entry at the chosen entry level, the SL one level beyond and the same target ladder the
+    launcher uses. Today's trade status, order and 5M state are cleared."""
+    v = dict(r.get("v") or {})
+    ot = str(v.get("Type") or "").upper()
+    buy = "BUY" in str(v.get("Side", "")).upper()
+    L = {k: _f(sd.get(k)) for k in ("S3", "S2", "S1", "P", "R1", "R2", "R3")}
+    if buy:
+        s1_entry = levels.get(ot) == "S1" or L["S2"] <= 0.05
+        lvl = "S1" if s1_entry else "S2"
+        entry = L[lvl]
+        below = L["S2"] if s1_entry else L["S3"]
+        sl = below if 0.05 < below < entry else round(entry * 0.90, 2)
+        if s1_entry:
+            tg = [L["P"], L["R1"], L["R2"], L["R3"] or round(L["R2"] * 1.25, 2), round(L["R3"] * 1.05, 2) if L["R3"] else 0]
+        else:
+            tg = [L["S1"], L["P"], L["R1"], L["R2"] or round(L["R1"] * 1.25, 2), L["R3"]]
+        zone, sig = f"Buy Zone Above {lvl} ({entry:.1f})", f"★ Plan BUY @ {lvl}:{entry:.1f} | LL SL (Watch {lvl} Sweep)"
+    else:
+        lvl = "R1" if levels.get("SELL") == "R1" else "R2"
+        entry = L[lvl] if L[lvl] > 1.0 else L["R1"]
+        above = L["R3"] if lvl == "R2" else L["R2"]
+        sl = above if above > entry else round(entry * 1.10, 2)
+        tg = [L["R1"], L["P"], L["S1"], L["S2"] or round(L["S1"] * 0.80, 2), L["S3"]]
+        zone, sig = f"Sell Area Below {lvl} ({entry:.1f})", f"▼ Plan SELL @ {lvl}:{entry:.1f} | HH SL (Watch {lvl} Sweep)"
+    old_zone = str(v.get("Trading Zone") or "")
+    tags = re.match(r"^((?:\[[^\]]*\]\s*)*)", old_zone).group(1).strip()   # [🔷P] [⭐15M Focus] ...
+    upd = {"Entry": _p2(entry), "SL": _p2(sl), "Status": f"📋 Plan {session}".strip(), "Order": "-",
+           "Signal": sig, "5M State": "⏳ Waiting", "LL": "-", "HH": "-", "Trading Zone": f"{tags} {zone}".strip()}
+    upd.update({f"T{i + 1}": _p2(t) for i, t in enumerate(tg)})
+    upd.update({k: f"{x:.2f}" for k, x in L.items()})
+    for k, x in upd.items():
+        if k in v:
+            v[k] = x
+    base = r.get("tag") or ""
+    p_row = base.startswith("p_") or "🔷" in str(v.get("Strike", ""))
+    return {**r, "v": v, "tag": ("p_" if p_row else "") + ("buy_row" if buy else "sell_row")}
 
 
 NEXT_DAY_MODES = [
@@ -225,6 +278,29 @@ class GlassDashboard:
             "taken_at": time.time(),
         }
 
+    def next_session_levels(self, sym):
+        """Tomorrow's strike levels (strike_pivot_cache_next.json, built at 15:45), keyed by
+        (type, strike, expiry); ({}, "") when they are not built for a later day yet."""
+        m = self.m
+        path = getattr(m, "STRIKE_PIVOT_NEXT_CACHE", "")
+        try:
+            mt = os.path.getmtime(path)
+        except (OSError, TypeError):
+            return {}, ""
+        if getattr(self, "_nsl", None) and self._nsl[0] == (path, mt, sym):
+            data, day = self._nsl[1], self._nsl[2]
+        else:
+            c = m.read_json_file(path) or {}
+            data, day = {}, str(c.get("date") or "")
+            if c.get("symbol", sym) == sym:
+                for sd in (c.get("strikes") or {}).values():
+                    data[(str(sd.get("opt_type", "")).upper(), int(_f(sd.get("strike"))),
+                          str(sd.get("expiry") or "").upper())] = sd
+            self._nsl = ((path, mt, sym), data, day)
+        if not data or day <= datetime.now(IST).strftime("%Y-%m-%d"):
+            return {}, ""
+        return data, day
+
     # ── live data read straight from the feed and order engine ──
     def live_state(self, show_today=False):
         m = self.m
@@ -278,6 +354,12 @@ class GlassDashboard:
         view = getattr(self, "expiry_view", "CURRENT")
         only = cur_exp if view == "CURRENT" else (nxt_exp if view == "NEXT" else "")
         dkeys = deleted_strikes.active_keys()
+        nxt, nxt_day = self.next_session_levels(sym) if hide else ({}, "")
+        try:
+            elv = m.get_entry_levels() if nxt else {}
+        except Exception:
+            elv = {}
+        sess = datetime.strptime(nxt_day, "%Y-%m-%d").strftime("%d %b") if nxt_day else ""
         rows = []
         for r in snap.get("rows") or []:
             v = r.get("v") or {}
@@ -286,7 +368,10 @@ class GlassDashboard:
                 continue
             k = deleted_strikes.key(sym, v.get("Expiry"), v.get("Strike"), v.get("Type"))
             if k not in dkeys:
-                rows.append({**(_clean_row(r) if hide else r), "k": f"{k}|{v.get('Side', '')}"})
+                if hide:
+                    sd = nxt.get((str(v.get("Type") or "").upper(), int(_num(v.get("Strike"))), r_exp))
+                    r = plan_row(r, sd, elv, sess) if sd else _clean_row(r)
+                rows.append({**r, "k": f"{k}|{v.get('Side', '')}"})
         snap["rows"] = rows
         snap["current_expiry"] = cur_exp
         snap["next_expiry"] = nxt_exp
@@ -296,6 +381,7 @@ class GlassDashboard:
             "market_open": bool(m.is_live_market_open()),
             "history_hidden": hide,
             "history_hideable": history_hidden(),
+            "next_session": nxt_day,
             "feed_running": bool(getattr(feed, "running", False)),
             "launcher_running": bool(launcher_pids()),
             "spot": {"symbol": sym, "price": spot, "zone": zone, "direction": mkt_dir.get("direction", ""),

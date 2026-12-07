@@ -391,6 +391,29 @@ class NSEClient:
         cache[sym] = (time.time(), out)
         return out
 
+    def day_candles(self, symbol: str, max_age: float = 60.0) -> tuple:
+        """(day, {(CE/PE, strike, expiry): (open, high, low, close)}) of every traded contract of a
+        symbol for the day NSE's quote is of, from GetQuoteApi getSymbolDerivativesData (close =
+        last traded price). day is None when NSE gives no timestamp. Raises NSEError when NSE
+        does not answer. Used to build strike levels right after the close, before the official
+        daily candle is published and without any broker login."""
+        sym = symbol.upper()
+        cache = self.__dict__.setdefault("_candle_cache", {})
+        hit = cache.get(sym)
+        if hit and time.time() - hit[0] < max_age:
+            return hit[1]
+        ch = parse_chain(self.get_json("/api/NextApi/apiClient/GetQuoteApi",
+                                       {"functionName": "getSymbolDerivativesData", "symbol": sym}))
+        out = {}
+        for k, leg in ch["legs"].items():
+            if leg["open"] > 0 and leg["high"] > 0 and leg["low"] > 0 and leg["ltp"] > 0:
+                out[k] = (leg["open"], leg["high"], leg["low"], leg["ltp"])
+        if not out:
+            raise NSEError(f"NSE quote for {sym} has no day open/high/low")
+        day = datetime.fromtimestamp(ch["timestamp"]).date() if ch["timestamp"] else None
+        cache[sym] = (time.time(), (day, out))
+        return day, out
+
     def indices(self) -> dict:
         return parse_all_indices(self.get_json("/api/allIndices"))
 

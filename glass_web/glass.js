@@ -8,7 +8,10 @@ const hold = {};              // control -> time until which server values must 
 const held = (k) => (hold[k] || 0) > Date.now();
 const holdFor = (k, ms = 2500) => { hold[k] = Date.now() + ms; };
 
+// After 16:00 IST the server leaves today's trades off the page; "Show today" asks for them back.
+let showToday = sessionStorage.getItem("show_today") === "1";
 async function api(path, body) {
+  if (body === undefined && showToday) path += (path.includes("?") ? "&" : "?") + "today=1";
   const opt = body === undefined ? {} : {method: "POST", headers: {"Content-Type": "application/json"}, body: JSON.stringify(body)};
   const r = await fetch(path, opt);
   let j = {};
@@ -85,6 +88,12 @@ function renderHeader(s) {
   $("status-text").textContent = String(st.text || "Ready").replace(/^\s*[●•]\s*/, "");
   $("statusbar").style.color = st.color || "";
   $("launcher-banner").hidden = !s.launcher_running;
+  if (!s.history_hideable && showToday) { showToday = false; sessionStorage.removeItem("show_today"); }
+  $("history-banner").hidden = !s.history_hideable;
+  $("hb-text").textContent = s.history_hidden
+    ? "Market closed. Today's trades, P&L and alerts are hidden so the dashboard is clean for the next session. They are still saved in the files and the daily report."
+    : "Showing today's trades after the close.";
+  $("hb-toggle").textContent = s.history_hidden ? "Show today" : "Hide today";
   $("b-start").disabled = !s.start_enabled;
   $("b-stop").disabled = !s.stop_enabled;
   $("b-stop").classList.toggle("live", !!s.stop_enabled);
@@ -115,7 +124,7 @@ function renderOrders(o) {
   $("o-title").textContent = (o.auto ? "Auto-trade ON · " : "Auto-trade off · ") + (o.broker || "-");
   $("o-trades").textContent = o.trades !== undefined ? `${o.trades} / ${o.max_trades ?? "-"}` : "--";
   const pnl = Number(o.pnl_rs || 0);
-  $("o-pnl").textContent = o.pnl_rs !== undefined ? "₹" + pnl.toLocaleString("en-IN", {maximumFractionDigits: 0}) : "--";
+  $("o-pnl").textContent = o.history_hidden ? "--" : o.pnl_rs !== undefined ? "₹" + pnl.toLocaleString("en-IN", {maximumFractionDigits: 0}) : "--";
   $("o-pnl").className = "mono " + (pnl > 0 ? "up" : pnl < 0 ? "dn" : "");
   $("o-open").textContent = o.open ?? "--";
   $("o-limit").textContent = o.max_loss_rs ? "₹" + Number(o.max_loss_rs).toLocaleString("en-IN") : "--";
@@ -308,7 +317,7 @@ function renderLive(s, infos) {
       ]};
   });
   syncRows($("lt-body"), items, "lt",
-    `<tr class="empty"><td colspan="10">${s.feed_running ? "No live trades yet. Entries appear here the moment a setup triggers." : "Start the live scanner to see live trades"}</td></tr>`);
+    `<tr class="empty"><td colspan="10">${s.history_hidden ? "Market closed. Today's trades are hidden (Show today brings them back)." : s.feed_running ? "No live trades yet. Entries appear here the moment a setup triggers." : "Start the live scanner to see live trades"}</td></tr>`);
 }
 
 let dashSelectedKeys = new Map();    // row key -> {strike, type, expiry}
@@ -510,6 +519,12 @@ $("el-body").addEventListener("click", (e) => {
   localEL = {...(S.entry_levels || {}), ...(localEL || {}), [side]: v}; holdFor("el", 4000);
   renderEntryLevels(S);
   act("/api/entry-levels", {[side]: v});
+});
+
+$("hb-toggle").addEventListener("click", () => {
+  showToday = !(S && !S.history_hidden);
+  if (showToday) sessionStorage.setItem("show_today", "1"); else sessionStorage.removeItem("show_today");
+  pollLoop(); api("/api/ai").then(renderAI, () => {});
 });
 
 function render(s) {

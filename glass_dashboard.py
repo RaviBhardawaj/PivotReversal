@@ -17,7 +17,7 @@ import subprocess
 import threading
 import time
 import traceback
-from datetime import datetime
+from datetime import datetime, time as dtime, timedelta, timezone
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs, urlparse
 
@@ -30,6 +30,36 @@ DEFAULT_PORT = 8780
 STATIC_TYPES = {".html": "text/html; charset=utf-8", ".css": "text/css; charset=utf-8",
                 ".js": "application/javascript; charset=utf-8", ".svg": "image/svg+xml",
                 ".png": "image/png", ".ico": "image/x-icon"}
+
+# After the market closes the dashboard starts clean for the next session: from 16:00 IST until
+# 09:00 IST the next morning (and all of Saturday and Sunday) today's trades, P&L, order status
+# and AI suggestions are left off the page. Nothing is deleted: the CSV files, logs, Google Sheet
+# and the daily report keep everything, and "Show today" on the page brings it back.
+IST = timezone(timedelta(hours=5, minutes=30))
+HISTORY_HIDE_FROM = dtime(16, 0)
+HISTORY_SHOW_FROM = dtime(9, 0)
+TRADE_TAGS = {"active_buy": "buy_row", "active_sell": "sell_row", "target": "", "sl": ""}
+
+
+def history_hidden(now=None):
+    """True after 16:00 IST, before 09:00 IST, and on Saturday and Sunday."""
+    now = (now or datetime.now(IST)).astimezone(IST)
+    t = now.time()
+    return now.weekday() >= 5 or t >= HISTORY_HIDE_FROM or t < HISTORY_SHOW_FROM
+
+
+def _clean_row(r):
+    """A watchlist row without today's trade on it: levels and the plan stay, the trade status goes."""
+    tag = r.get("tag") or ""
+    if tag not in TRADE_TAGS:
+        return r
+    v = dict(r.get("v") or {})
+    base = TRADE_TAGS[tag] or ("buy_row" if "BUY" in str(v.get("Side", "")).upper() else "sell_row")
+    for c in ("Status", "Order"):
+        if c in v:
+            v[c] = "-"
+    return {**r, "v": v, "tag": base}
+
 
 NEXT_DAY_MODES = [
     ("PLAN", "📋 Next-day plan setups"),
@@ -196,8 +226,9 @@ class GlassDashboard:
         }
 
     # ── live data read straight from the feed and order engine ──
-    def live_state(self):
+    def live_state(self, show_today=False):
         m = self.m
+        hide = history_hidden() and not show_today
         feed = m.feed
         with self.snap_lock:
             snap = dict(self.snap)
@@ -233,10 +264,12 @@ class GlassDashboard:
             orders["max_trades"] = eng.settings.get("max_trades")
             orders["max_loss_rs"] = eng.settings.get("max_loss_rs")
             orders["lots"] = eng.settings.get("lots")
+            if hide:
+                orders.update(trades=0, pnl_rs=0, history_hidden=True)
         except Exception as e:
             orders = {"error": str(e)}
         with self.notes_lock:
-            notes = list(self.notes)
+            notes = [] if hide else list(self.notes)
         # Deleted strikes are hidden here (and get no new entries in ForwardTestTracker.log_entry)
         # Current expiry only (no next / far expiry rows); deleted strikes stay hidden. Each row
         # carries its contract key "k" so the page can update rows in place.
@@ -253,7 +286,7 @@ class GlassDashboard:
                 continue
             k = deleted_strikes.key(sym, v.get("Expiry"), v.get("Strike"), v.get("Type"))
             if k not in dkeys:
-                rows.append({**r, "k": f"{k}|{v.get('Side', '')}"})
+                rows.append({**(_clean_row(r) if hide else r), "k": f"{k}|{v.get('Side', '')}"})
         snap["rows"] = rows
         snap["current_expiry"] = cur_exp
         snap["next_expiry"] = nxt_exp
@@ -261,6 +294,8 @@ class GlassDashboard:
         snap.update({
             "now": datetime.now().strftime("%H:%M:%S"),
             "market_open": bool(m.is_live_market_open()),
+            "history_hidden": hide,
+            "history_hideable": history_hidden(),
             "feed_running": bool(getattr(feed, "running", False)),
             "launcher_running": bool(launcher_pids()),
             "spot": {"symbol": sym, "price": spot, "zone": zone, "direction": mkt_dir.get("direction", ""),
@@ -278,16 +313,18 @@ class GlassDashboard:
             "excluded_strikes": self._excluded_list(),
             "deleted_strikes": deleted_strikes.active(),
             "notes": notes,
-            "highlights": self.insights.get_highlights() if getattr(self, "insights", None) else {},
+            "highlights": {} if hide else (self.insights.get_highlights() if getattr(self, "insights", None) else {}),
         })
         return snap
 
     # ── setup insights: daily report and AI analyst ──
-    def ai_state(self):
+    def ai_state(self, show_today=False):
         ins = self.insights
         st = ins.status()
         rep = ins.latest_report()
-        st["report"] = rep
+        st["report"] = rep      # the daily report stays: it is the end-of-day review
+        if history_hidden() and not show_today:
+            st.update(items=[], sweeps_today=[], market_read="", history_hidden=True)
         return st
 
     def ai_ask(self, body):
@@ -694,8 +731,10 @@ class GlassDashboard:
             out.append({"tf": tf, "items": items})
         return {"ok": True, "groups": out}
 
-    def recent_orders(self):
+    def recent_orders(self, show_today=False):
         eng = self.m.live_order_manager.engine
+        if history_hidden() and not show_today:
+            return {"ok": True, "orders": [], "history_hidden": True}
         return {"ok": True, "orders": list(reversed(list(eng.recent)[-20:]))}
 
     # ── mapped strikes management with expiry selection and single/multiple delete ──
@@ -923,9 +962,10 @@ def _make_handler(dash):
         def do_GET(self):
             u = urlparse(self.path)
             q = {k: v[-1] for k, v in parse_qs(u.query).items()}
+            show = q.get("today") == "1"      # "Show today" on the page after 16:00
             try:
                 if u.path == "/api/state":
-                    return self._send(200, dash.live_state())
+                    return self._send(200, dash.live_state(show))
                 if u.path == "/api/next-day-plan":
                     return self._send(200, dash.next_day_plan(q.get("mode", ""), q.get("s3", "1") == "1",
                                                               q.get("refresh") == "1"))
@@ -934,9 +974,9 @@ def _make_handler(dash):
                 if u.path == "/api/mapped-strikes":
                     return self._send(200, dash.mapped_strikes_get())
                 if u.path == "/api/orders/recent":
-                    return self._send(200, dash.recent_orders())
+                    return self._send(200, dash.recent_orders(show))
                 if u.path == "/api/ai":
-                    return self._send(200, dash.ai_state())
+                    return self._send(200, dash.ai_state(show))
                 if u.path == "/api/health":
                     return self._send(200, {"ok": True})
                 return self._static(u.path)

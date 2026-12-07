@@ -26,6 +26,7 @@ background:radial-gradient(1100px 600px at 0% -10%,rgba(133,206,209,.15),transpa
 .on .dot,.dot.on{background:var(--g);box-shadow:0 0 8px var(--g)}
 .off .dot,.dot.off{background:var(--r);box-shadow:0 0 8px var(--r)}
 .banner{padding:10px 16px;margin-bottom:10px;font-size:13px;border-color:rgba(251,191,36,.5);color:#fde68a;border-radius:12px}
+.banner.calm{border-color:rgba(147,197,253,.45);color:#bfdbfe;align-items:center;gap:12px}
 [hidden]{display:none!important}
 code{font-family:var(--mono);font-size:11px}
 .statusbar{display:flex;gap:8px;align-items:center;padding:2px 6px 10px;font-size:12px}

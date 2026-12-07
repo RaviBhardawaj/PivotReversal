@@ -13,11 +13,12 @@ The existing web_server.py dashboard and the Tk launcher are separate and are no
 
 import json
 import os
+import re
 import subprocess
 import threading
 import time
 import traceback
-from datetime import datetime
+from datetime import datetime, time as dtime, timedelta, timezone
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs, urlparse
 
@@ -30,6 +31,88 @@ DEFAULT_PORT = 8780
 STATIC_TYPES = {".html": "text/html; charset=utf-8", ".css": "text/css; charset=utf-8",
                 ".js": "application/javascript; charset=utf-8", ".svg": "image/svg+xml",
                 ".png": "image/png", ".ico": "image/x-icon"}
+
+# After the market closes the dashboard starts clean for the next session: from 16:00 IST until
+# 09:00 IST the next morning (and all of Saturday and Sunday) today's trades, P&L, order status
+# and AI suggestions are left off the page. Nothing is deleted: the CSV files, logs, Google Sheet
+# and the daily report keep everything, and "Show today" on the page brings it back.
+IST = timezone(timedelta(hours=5, minutes=30))
+HISTORY_HIDE_FROM = dtime(16, 0)
+HISTORY_SHOW_FROM = dtime(9, 0)
+TRADE_TAGS = {"active_buy": "buy_row", "active_sell": "sell_row", "target": "", "sl": ""}
+
+
+def history_hidden(now=None):
+    """True after 16:00 IST, before 09:00 IST, and on Saturday and Sunday."""
+    now = (now or datetime.now(IST)).astimezone(IST)
+    t = now.time()
+    return now.weekday() >= 5 or t >= HISTORY_HIDE_FROM or t < HISTORY_SHOW_FROM
+
+
+def _clean_row(r):
+    """A watchlist row without today's trade on it: levels and the plan stay, the trade status goes."""
+    tag = r.get("tag") or ""
+    v = dict(r.get("v") or {})
+    if tag not in TRADE_TAGS:
+        if str(v.get("Status") or "-").strip() in ("-", "", "⚪ Pending", "Pending"):
+            return r
+        base = tag                        # e.g. "EOD 3PM Square-off @ CMP Closed" on a plain row
+    else:
+        base = TRADE_TAGS[tag] or ("buy_row" if "BUY" in str(v.get("Side", "")).upper() else "sell_row")
+    for c in ("Status", "Order"):
+        if c in v:
+            v[c] = "-"
+    return {**r, "v": v, "tag": base}
+
+
+def _num(x):
+    mt = re.search(r"\d+(?:\.\d+)?", str(x or ""))
+    return float(mt.group()) if mt else 0.0
+
+
+def _p2(x):
+    return f"{x:.2f}" if x and x > 0 else "-"
+
+
+def plan_row(r, sd, levels, session=""):
+    """A watchlist row turned into tomorrow's plan: the next session's S3-R3 for the strike, the
+    entry at the chosen entry level, the SL one level beyond and the same target ladder the
+    launcher uses. Today's trade status, order and 5M state are cleared."""
+    v = dict(r.get("v") or {})
+    ot = str(v.get("Type") or "").upper()
+    buy = "BUY" in str(v.get("Side", "")).upper()
+    L = {k: _f(sd.get(k)) for k in ("S3", "S2", "S1", "P", "R1", "R2", "R3")}
+    if buy:
+        s1_entry = levels.get(ot) == "S1" or L["S2"] <= 0.05
+        lvl = "S1" if s1_entry else "S2"
+        entry = L[lvl]
+        below = L["S2"] if s1_entry else L["S3"]
+        sl = below if 0.05 < below < entry else round(entry * 0.90, 2)
+        if s1_entry:
+            tg = [L["P"], L["R1"], L["R2"], L["R3"] or round(L["R2"] * 1.25, 2), round(L["R3"] * 1.05, 2) if L["R3"] else 0]
+        else:
+            tg = [L["S1"], L["P"], L["R1"], L["R2"] or round(L["R1"] * 1.25, 2), L["R3"]]
+        zone, sig = f"Buy Zone Above {lvl} ({entry:.1f})", f"★ Plan BUY @ {lvl}:{entry:.1f} | LL SL (Watch {lvl} Sweep)"
+    else:
+        lvl = "R1" if levels.get("SELL") == "R1" else "R2"
+        entry = L[lvl] if L[lvl] > 1.0 else L["R1"]
+        above = L["R3"] if lvl == "R2" else L["R2"]
+        sl = above if above > entry else round(entry * 1.10, 2)
+        tg = [L["R1"], L["P"], L["S1"], L["S2"] or round(L["S1"] * 0.80, 2), L["S3"]]
+        zone, sig = f"Sell Area Below {lvl} ({entry:.1f})", f"▼ Plan SELL @ {lvl}:{entry:.1f} | HH SL (Watch {lvl} Sweep)"
+    old_zone = str(v.get("Trading Zone") or "")
+    tags = re.match(r"^((?:\[[^\]]*\]\s*)*)", old_zone).group(1).strip()   # [🔷P] [⭐15M Focus] ...
+    upd = {"Entry": _p2(entry), "SL": _p2(sl), "Status": f"📋 Plan {session}".strip(), "Order": "-",
+           "Signal": sig, "5M State": "⏳ Waiting", "LL": "-", "HH": "-", "Trading Zone": f"{tags} {zone}".strip()}
+    upd.update({f"T{i + 1}": _p2(t) for i, t in enumerate(tg)})
+    upd.update({k: f"{x:.2f}" for k, x in L.items()})
+    for k, x in upd.items():
+        if k in v:
+            v[k] = x
+    base = r.get("tag") or ""
+    p_row = base.startswith("p_") or "🔷" in str(v.get("Strike", ""))
+    return {**r, "v": v, "tag": ("p_" if p_row else "") + ("buy_row" if buy else "sell_row")}
+
 
 NEXT_DAY_MODES = [
     ("PLAN", "📋 Next-day plan setups"),
@@ -195,9 +278,57 @@ class GlassDashboard:
             "taken_at": time.time(),
         }
 
-    # ── live data read straight from the feed and order engine ──
-    def live_state(self):
+    def next_session_levels(self, sym):
+        """Tomorrow's strike levels (strike_pivot_cache_next.json, built at 15:45), keyed by
+        (type, strike, expiry); ({}, "") when they are not built for a later day yet."""
         m = self.m
+        path = getattr(m, "STRIKE_PIVOT_NEXT_CACHE", "")
+        try:
+            mt = os.path.getmtime(path)
+        except (OSError, TypeError):
+            return {}, ""
+        if getattr(self, "_nsl", None) and self._nsl[0] == (path, mt, sym):
+            data, day = self._nsl[1], self._nsl[2]
+        else:
+            c = m.read_json_file(path) or {}
+            data, day = {}, str(c.get("date") or "")
+            if c.get("symbol", sym) == sym:
+                for sd in (c.get("strikes") or {}).values():
+                    data[(str(sd.get("opt_type", "")).upper(), int(_f(sd.get("strike"))),
+                          str(sd.get("expiry") or "").upper())] = sd
+            self._nsl = ((path, mt, sym), data, day)
+        if not data or day <= datetime.now(IST).strftime("%Y-%m-%d"):
+            self._build_next_levels(sym)
+            return {}, ""
+        return data, day
+
+    def _build_next_levels(self, sym):
+        """When tomorrow's levels are missing after 15:45 on a weekday (the scanner was not running
+        at 15:45), build them once in the background, as the launcher's 15:45 job does."""
+        now = datetime.now(IST)
+        if now.weekday() >= 5 or now.time() < dtime(15, 45):
+            return
+        if time.time() - getattr(self, "_nsl_try", 0) < 600:
+            return
+        self._nsl_try = time.time()
+        feed = self.m.feed
+
+        def run():
+            try:
+                nd = datetime.now().date() + timedelta(days=1)
+                while nd.weekday() >= 5:
+                    nd += timedelta(days=1)
+                for exp in (feed.upcoming_expiries(sym, 1, from_day=nd) or [None])[:1]:
+                    got = feed.fetch_and_map_all_strikes(sym, exp, force_fetch=True, mode="next")
+                    print(f"[GLASS] Next-day strike levels {sym} {exp or ''}: {len(got or {})} strikes")
+            except Exception as e:
+                print(f"[GLASS] next-day levels not built: {e}")
+        threading.Thread(target=run, daemon=True).start()
+
+    # ── live data read straight from the feed and order engine ──
+    def live_state(self, show_today=False):
+        m = self.m
+        hide = history_hidden() and not show_today
         feed = m.feed
         with self.snap_lock:
             snap = dict(self.snap)
@@ -233,10 +364,12 @@ class GlassDashboard:
             orders["max_trades"] = eng.settings.get("max_trades")
             orders["max_loss_rs"] = eng.settings.get("max_loss_rs")
             orders["lots"] = eng.settings.get("lots")
+            if hide:
+                orders.update(trades=0, pnl_rs=0, history_hidden=True)
         except Exception as e:
             orders = {"error": str(e)}
         with self.notes_lock:
-            notes = list(self.notes)
+            notes = [] if hide else list(self.notes)
         # Deleted strikes are hidden here (and get no new entries in ForwardTestTracker.log_entry)
         # Current expiry only (no next / far expiry rows); deleted strikes stay hidden. Each row
         # carries its contract key "k" so the page can update rows in place.
@@ -245,6 +378,12 @@ class GlassDashboard:
         view = getattr(self, "expiry_view", "CURRENT")
         only = cur_exp if view == "CURRENT" else (nxt_exp if view == "NEXT" else "")
         dkeys = deleted_strikes.active_keys()
+        nxt, nxt_day = self.next_session_levels(sym) if hide else ({}, "")
+        try:
+            elv = m.get_entry_levels() if nxt else {}
+        except Exception:
+            elv = {}
+        sess = datetime.strptime(nxt_day, "%Y-%m-%d").strftime("%d %b") if nxt_day else ""
         rows = []
         for r in snap.get("rows") or []:
             v = r.get("v") or {}
@@ -253,6 +392,9 @@ class GlassDashboard:
                 continue
             k = deleted_strikes.key(sym, v.get("Expiry"), v.get("Strike"), v.get("Type"))
             if k not in dkeys:
+                if hide:
+                    sd = nxt.get((str(v.get("Type") or "").upper(), int(_num(v.get("Strike"))), r_exp))
+                    r = plan_row(r, sd, elv, sess) if sd else _clean_row(r)
                 rows.append({**r, "k": f"{k}|{v.get('Side', '')}"})
         snap["rows"] = rows
         snap["current_expiry"] = cur_exp
@@ -261,6 +403,9 @@ class GlassDashboard:
         snap.update({
             "now": datetime.now().strftime("%H:%M:%S"),
             "market_open": bool(m.is_live_market_open()),
+            "history_hidden": hide,
+            "history_hideable": history_hidden(),
+            "next_session": nxt_day,
             "feed_running": bool(getattr(feed, "running", False)),
             "launcher_running": bool(launcher_pids()),
             "spot": {"symbol": sym, "price": spot, "zone": zone, "direction": mkt_dir.get("direction", ""),
@@ -278,16 +423,18 @@ class GlassDashboard:
             "excluded_strikes": self._excluded_list(),
             "deleted_strikes": deleted_strikes.active(),
             "notes": notes,
-            "highlights": self.insights.get_highlights() if getattr(self, "insights", None) else {},
+            "highlights": {} if hide else (self.insights.get_highlights() if getattr(self, "insights", None) else {}),
         })
         return snap
 
     # ── setup insights: daily report and AI analyst ──
-    def ai_state(self):
+    def ai_state(self, show_today=False):
         ins = self.insights
         st = ins.status()
         rep = ins.latest_report()
-        st["report"] = rep
+        st["report"] = rep      # the daily report stays: it is the end-of-day review
+        if history_hidden() and not show_today:
+            st.update(items=[], sweeps_today=[], market_read="", history_hidden=True)
         return st
 
     def ai_ask(self, body):
@@ -694,8 +841,10 @@ class GlassDashboard:
             out.append({"tf": tf, "items": items})
         return {"ok": True, "groups": out}
 
-    def recent_orders(self):
+    def recent_orders(self, show_today=False):
         eng = self.m.live_order_manager.engine
+        if history_hidden() and not show_today:
+            return {"ok": True, "orders": [], "history_hidden": True}
         return {"ok": True, "orders": list(reversed(list(eng.recent)[-20:]))}
 
     # ── mapped strikes management with expiry selection and single/multiple delete ──
@@ -923,9 +1072,10 @@ def _make_handler(dash):
         def do_GET(self):
             u = urlparse(self.path)
             q = {k: v[-1] for k, v in parse_qs(u.query).items()}
+            show = q.get("today") == "1"      # "Show today" on the page after 16:00
             try:
                 if u.path == "/api/state":
-                    return self._send(200, dash.live_state())
+                    return self._send(200, dash.live_state(show))
                 if u.path == "/api/next-day-plan":
                     return self._send(200, dash.next_day_plan(q.get("mode", ""), q.get("s3", "1") == "1",
                                                               q.get("refresh") == "1"))
@@ -934,9 +1084,9 @@ def _make_handler(dash):
                 if u.path == "/api/mapped-strikes":
                     return self._send(200, dash.mapped_strikes_get())
                 if u.path == "/api/orders/recent":
-                    return self._send(200, dash.recent_orders())
+                    return self._send(200, dash.recent_orders(show))
                 if u.path == "/api/ai":
-                    return self._send(200, dash.ai_state())
+                    return self._send(200, dash.ai_state(show))
                 if u.path == "/api/health":
                     return self._send(200, {"ok": True})
                 return self._static(u.path)

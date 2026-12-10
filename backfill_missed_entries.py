@@ -1,5 +1,7 @@
 """
-Backfill classic-scanner BUY entries that the live scanner missed on a given day.
+Backfill classic-scanner BUY entries that the live scanner missed on a given day (e.g. a late start).
+
+Candles: NSE's intraday chart (today only, no login), then Angel One 1-minute, then Dhan 1-minute.
 
 It replays the day's real 1-minute option candles (Dhan) through the SAME state machine the live
 scanner uses (StrategyStrikeState, BUY mode, locked strike pivots from strike_pivot_cache.json), and when
@@ -51,8 +53,63 @@ class FakeClock(_real_dt):
         return cls._now or _real_dt.now(tz)
 
 
-if not hasattr(m, "option_minute_bars"):
-    # an older app file without the Angel fallback: same logic here, so this script works on its own
+def nse_ticks_to_bars(points, day):
+    """NSE intraday chart points [[epoch_ms, price], ...] -> 1-minute candles of `day`, 09:15-15:29.
+    NSE stamps IST wall-clock time as if it were UTC; real UTC epochs are moved to IST."""
+    from datetime import timezone, timedelta as _td
+    ist = timezone(_td(hours=5, minutes=30))
+    raw = []
+    for p in points or []:
+        try:
+            ms, px = float(p[0]), float(p[1])
+        except (TypeError, ValueError, IndexError):
+            continue
+        if px > 0:
+            raw.append((ms, px))
+    if not raw:
+        return []
+    as_utc = [_real_dt.fromtimestamp(ms / 1000, timezone.utc).replace(tzinfo=None) for ms, _ in raw]
+    in_session = sum(1 for t in as_utc if "09:15" <= t.strftime("%H:%M") <= "15:30")
+    if in_session < len(as_utc) / 2:       # real UTC epochs: show them in IST
+        as_utc = [_real_dt.fromtimestamp(ms / 1000, ist).replace(tzinfo=None) for ms, _ in raw]
+    buckets = {}
+    for t, (_, px) in sorted(zip(as_utc, raw)):
+        if t.strftime("%Y-%m-%d") != day or not ("09:15" <= t.strftime("%H:%M") <= "15:29"):
+            continue
+        k = t.replace(second=0, microsecond=0)
+        b = buckets.get(k)
+        buckets[k] = [px, px, px, px] if b is None else [b[0], max(b[1], px), min(b[2], px), px]
+    return [(k,) + tuple(v) for k, v in sorted(buckets.items())]
+
+
+def nse_minute_bars(symbol, expiry, strike, opt_type, day):
+    """Today's 1-minute candles of one option rebuilt from NSE's intraday chart (no broker login)."""
+    import nse_feed
+    exp = nse_feed.parse_expiry(expiry)
+    sym = str(symbol).upper()
+    ident = f"{'OPTIDX' if sym in getattr(nse_feed, 'INDEX_SYMBOLS', ('NIFTY', 'BANKNIFTY', 'FINNIFTY', 'MIDCPNIFTY')) else 'OPTSTK'}" \
+            f"{sym}{exp:%d-%m-%Y}{opt_type.upper()}{float(strike):.2f}"
+    c, last = nse_feed.client(), ""
+    for path, params in (("/api/chart-databyindex", {"index": ident}),
+                         ("/api/NextApi/apiClient/GetQuoteApi",
+                          {"functionName": "getSymbolChartData", "symbol": ident, "days": "1D"})):
+        try:
+            d = c.get_json(path, params)
+        except Exception as e:
+            last = str(e)
+            continue
+        if isinstance(d, dict) and isinstance(d.get("data"), dict):
+            d = d["data"]
+        pts = (d.get("grapthData") or d.get("graphData") or []) if isinstance(d, dict) else d
+        bars = nse_ticks_to_bars(pts, day)
+        if bars:
+            return bars
+        last = f"{path}: no points for {day}"
+    raise RuntimeError(f"{ident}: {last}")
+
+
+if True:
+    # own candle chain, so the script works with any app file: NSE chart (today), Angel, Dhan
     def _angel_bars(exch, token, day):
         rows = m._angel_candle_rows({"exchange": exch, "symboltoken": str(token), "interval": "ONE_MINUTE",
                                      "fromdate": f"{day} 09:15", "todate": f"{day} 15:30"})
@@ -69,6 +126,14 @@ if not hasattr(m, "option_minute_bars"):
     def _option_minute_bars(symbol, expiry, strike, opt_type, day, token=None):
         exch = "BFO" if str(symbol).upper() in ("SENSEX", "BANKEX") else "NFO"
         why = []
+        if day == _real_dt.now().strftime("%Y-%m-%d"):
+            try:
+                b = nse_minute_bars(symbol, expiry, strike, opt_type, day)
+                if b:
+                    return b
+                why.append("NSE: no chart data")
+            except Exception as e:
+                why.append(f"NSE: {e}")
         if token and hasattr(m, "_angel_candle_rows"):
             try:
                 b = _angel_bars(exch, token, day)

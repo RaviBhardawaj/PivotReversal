@@ -51,6 +51,42 @@ class FakeClock(_real_dt):
         return cls._now or _real_dt.now(tz)
 
 
+if not hasattr(m, "option_minute_bars"):
+    # an older app file without the Angel fallback: same logic here, so this script works on its own
+    def _angel_bars(exch, token, day):
+        rows = m._angel_candle_rows({"exchange": exch, "symboltoken": str(token), "interval": "ONE_MINUTE",
+                                     "fromdate": f"{day} 09:15", "todate": f"{day} 15:30"})
+        out = []
+        for r in rows:
+            try:
+                t = _real_dt.fromisoformat(str(r[0])).replace(tzinfo=None)
+            except ValueError:
+                continue
+            if t.strftime("%Y-%m-%d") == day and "09:15" <= t.strftime("%H:%M") <= "15:29" and min(r[2:5]) > 0:
+                out.append((t,) + tuple(r[1:5]))
+        return sorted(out)
+
+    def _option_minute_bars(symbol, expiry, strike, opt_type, day, token=None):
+        exch = "BFO" if str(symbol).upper() in ("SENSEX", "BANKEX") else "NFO"
+        why = []
+        if token and hasattr(m, "_angel_candle_rows"):
+            try:
+                b = _angel_bars(exch, token, day)
+                if b:
+                    return b
+                why.append("Angel: no candles")
+            except Exception as e:
+                why.append(f"Angel: {e}")
+        try:
+            b = m.dhan_minute_bars(symbol, expiry, strike, opt_type, day)
+            if b:
+                return b
+            why.append("Dhan: no candles")
+        except Exception as e:
+            why.append(f"Dhan: {e}")
+        raise RuntimeError("; ".join(why))
+    m.option_minute_bars = _option_minute_bars
+
 m.datetime = FakeClock                     # the tracker stamps entry / exit times from this clock
 
 if APPLY:

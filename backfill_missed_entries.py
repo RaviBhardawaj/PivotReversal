@@ -136,9 +136,11 @@ for OPT, stk, EXPIRY in jobs:
     if not piv:
         print(f"{stk} {OPT}: no strike levels in strike_pivot_cache.json - skipped")
         continue
-    bars = m.dhan_minute_bars(SYMBOL, EXPIRY, stk, OPT, DAY)
-    if not bars:
-        print(f"{stk} {OPT}: no 1-min candles from Dhan - skipped")
+    tok = str(piv.get("token") or next((k for k, s in cache.items() if s is piv), ""))
+    try:
+        bars = m.option_minute_bars(SYMBOL, EXPIRY, stk, OPT, DAY, token=tok)
+    except Exception as e:
+        print(f"{stk} {OPT}: no 1-min candles ({e}) - skipped")
         continue
 
     st = m.StrategyStrikeState(OPT, stk, expiry=EXPIRY, mode="BUY")

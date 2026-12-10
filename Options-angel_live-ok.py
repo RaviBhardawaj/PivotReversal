@@ -3942,6 +3942,46 @@ def dhan_minute_bars(symbol, expiry, strike, opt_type, day):
         raise
 
 
+def angel_minute_bars(exch: str, token: str, day: str):
+    """1-minute candles of one contract for one day from Angel One (no paid data plan needed):
+    [(datetime IST-naive, open, high, low, close), ...], 09:15-15:29 trades, oldest first."""
+    params = {"exchange": exch, "symboltoken": str(token), "interval": "ONE_MINUTE",
+              "fromdate": f"{day} 09:15", "todate": f"{day} 15:30"}
+    out = []
+    for r in _angel_candle_rows(params):
+        try:
+            t = datetime.fromisoformat(str(r[0])).replace(tzinfo=None)
+        except ValueError:
+            continue
+        if t.strftime("%Y-%m-%d") == day and dt_time(9, 15) <= t.time() <= dt_time(15, 29) \
+                and r[2] > 0 and r[3] > 0 and r[4] > 0:
+            out.append((t,) + tuple(r[1:5]))
+    return sorted(out)
+
+
+def option_minute_bars(symbol, expiry, strike, opt_type, day, token=None):
+    """1-minute candles of one option for one day: Angel One first (when the contract's exchange
+    token is known), Dhan as the backup. Raises with both reasons when neither has data."""
+    exch = "BFO" if str(symbol).upper() in ("SENSEX", "BANKEX") else "NFO"
+    why = []
+    if token:
+        try:
+            bars = angel_minute_bars(exch, token, day)
+            if bars:
+                return bars
+            why.append("Angel: no candles")
+        except Exception as e:
+            why.append(f"Angel: {e}")
+    try:
+        bars = dhan_minute_bars(symbol, expiry, strike, opt_type, day)
+        if bars:
+            return bars
+        why.append("Dhan: no candles")
+    except Exception as e:
+        why.append(f"Dhan: {e}")
+    raise RuntimeError("; ".join(why))
+
+
 def dhan_intraday_day(exch: str, token: str, day: date, instrument: str = "OPTIDX"):
     """One trading day's candle rebuilt from Dhan's 1-minute candles (09:15-15:30 trades):
     (YYYY-MM-DD, o, h, l, c), or None when the contract did not trade that day."""

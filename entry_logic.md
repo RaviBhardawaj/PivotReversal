@@ -4,9 +4,9 @@ Source: `Options-angel_live-ok.py`. `StrategyStrikeState` runs the state machine
 
 ## 1. Which strikes can trade
 - Only strikes from the **15M** and **1H** pivots of the index:
-  - 15M: CALL at the index S2 strike, PUT at the index R2 strike.
-  - 1H: CALL at the index S1 strike, PUT at the index R1 strike.
-  - That is 4 strikes in all (from 20 Dec). No P-zone, R3/S3 or other strikes.
+  - The strikes come from the index zones ticked in the **Strike zones** card, per timeframe and side
+    (S3, S2, S1, P, R1, R2, R3). Default: 15M CALL at S2 / PUT at R2, 1H CALL at S1 / PUT at R1.
+  - Only ticked zones' strikes are subscribed and traded; a change applies to the running scanner at once.
 - A strike that isn't in a 15M or 1H set gets an empty `trade_tf`. It is never entered, recorded or alerted.
 - Entries happen only in the live market (09:15–15:30).
 - Setups, entries and exits only use **real trades from today** (exchange trade time 09:15 or later) with today's traded high/low. Before the first trade of the day the feed still shows yesterday's close and high/low; those are ignored.

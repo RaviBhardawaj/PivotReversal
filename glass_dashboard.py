@@ -271,6 +271,7 @@ class GlassDashboard:
             "orders": orders,
             "sheet_url": f"https://docs.google.com/spreadsheets/d/{m.SPREADSHEET_ID}/edit",
             "entry_levels": getattr(m, "get_entry_levels", dict)(),
+            "strike_zones": self._strike_zones_state(sym, mtf),
             "level_sources": list(m.LEVEL_SOURCES.values()),
             "live_sources": list(getattr(m, "LIVE_SOURCES", {}).values()),
             "filter_groups": [{"group": g, "options": [{"key": k, "label": t} for k, t in opts]}
@@ -355,6 +356,35 @@ class GlassDashboard:
             a.start_feed()
             return {"ok": True}
         return self.on_tk(run)
+
+    def _strike_zones_state(self, sym, mtf):
+        """Ticked zones and every zone's strike (S3 … R3) for 15M and 1H, for the Strike zones card."""
+        m = self.m
+        if not hasattr(m, "get_strike_zones"):
+            return {}
+        try:
+            step = m.get_symbol_step(sym or "NIFTY", m.get_symbol_exchange(sym or "NIFTY")) or 50
+        except Exception:
+            step = 50
+        out = {"zones": m.get_strike_zones(), "choices": list(m.STRIKE_ZONE_CHOICES), "strikes": {}}
+        for tf, key in (("15M", "15-Min"), ("1H", "1-Hour")):
+            piv = (mtf or {}).get(key) or {}
+            out["strikes"][tf] = {z: int(round(float(piv[z]) / step) * step) for z in m.STRIKE_ZONE_CHOICES
+                                  if piv.get(z)}
+        return out
+
+    def strike_zones(self, body):
+        """Which index zones give the traded strikes: {"15M": {"CE": ["S2"], "PE": ["R2"]}, "1H": {...}}.
+        The running feed re-picks and re-subscribes the strikes within seconds."""
+        m = self.m
+        want = {}
+        for tf, sides in (body or {}).items():
+            if tf in ("15M", "1H") and isinstance(sides, dict):
+                want[tf] = {k: [str(z).upper() for z in v if str(z).upper() in m.STRIKE_ZONE_CHOICES]
+                            for k, v in sides.items() if k in ("CE", "PE") and isinstance(v, list)}
+        new = m.set_strike_zones(want)
+        msg = " · ".join(f"{tf} CE {'+'.join(v['CE']) or 'none'} / PE {'+'.join(v['PE']) or 'none'}" for tf, v in new.items())
+        return {"ok": True, "strike_zones": new, "message": f"Strike zones saved: {msg}. The running scanner picks the new strikes within seconds."}
 
     def entry_levels(self, body):
         """Entry level per side (CE / PE BUY: S1, S2, S1S2, OFF; SELL: R2, R1, OFF). Applies to the next setup."""
@@ -958,6 +988,7 @@ def _make_handler(dash):
                 "/api/stop": dash.stop,
                 "/api/filters": lambda: dash.set_filters(body),
                 "/api/entry-levels": lambda: dash.entry_levels(body),
+                "/api/strike-zones": lambda: dash.strike_zones(body),
                 "/api/auto-trade": lambda: dash.auto_trade(body),
                 "/api/kill": lambda: dash.kill(body),
                 "/api/level-source": lambda: dash.level_source(body),

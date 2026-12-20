@@ -58,10 +58,10 @@ all checks should pass (on a weekend the WebSocket connects but sends no prices)
 
 ## Strikes traded
 
-- **4 strikes in all**, BUY only, from the index's **15M** and **1H** pivots:
-  - 15M: **CALL at the S2 strike**, **PUT at the R2 strike**
-  - 1H: **CALL at the S1 strike**, **PUT at the R1 strike**
-  Only these 4 contracts (plus the index) are subscribed.
+- **Strike zones card** (glass dashboard): for 15M and 1H, CALL and PUT separately, tick which index
+  zones (S3, S2, S1, P, R1, R2, R3) give the strikes you BUY. Every zone's strike is shown; only the
+  ticked ones are subscribed and traded, and the running scanner switches within seconds.
+  Default: 15M CALL at S2 / PUT at R2, 1H CALL at S1 / PUT at R1 (4 strikes). Saved in `strike_zones.json`.
 - **SELL is Off** and every SELL strike is hidden until you switch SELL on (R2 or R1) in the
   **Entry levels** card. Switching it Off hides them again.
 

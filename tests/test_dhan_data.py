@@ -132,6 +132,48 @@ assert fe.data_source == "ANGEL" and fe.dhan_backup_on and made == ["ANGEL"] and
 fe._dhan_ok = True; made.clear(); fe.start_ws(); fe._ws_fail_count = 0
 fe._reconnect_ws("error: Dhan feed disconnected (code 806)")      # plan error: straight to Angel
 assert fe.data_source == "ANGEL" and made[-1] == "ANGEL"
+# Dhan accepts the socket and drops it (no Data APIs plan): Angel after 3 drops with no price,
+# even though every connect resets the reconnect counter
+fe._dhan_ok = True; made.clear(); fe.start_ws()
+for i in range(3):
+    if fe.data_source != "DHAN": break
+    fe._ws_fail_count = 0                                          # each connect succeeded
+    fe._reconnect_ws("error: Connection to remote host was lost.")
+assert fe.data_source == "ANGEL" and made[-1] == "ANGEL", (fe.data_source, made)
+# a Dhan price resets the drop count
+fe._dhan_ok = True; made.clear(); fe.start_ws(); fe._dhan_drops = 2
+fe._on_data_impl(None, {"token": "", "source": "DHAN"})
+assert fe._dhan_drops == 0 and fe._dhan_got_tick
+# REST pre-check: a plan error sends the feed to Angel before any socket opens
+class PlanR: status_code = 401; text = '{"data": {"806": "Data APIs not Subscribed"}, "status": "failed"}'
+class PlanAd:
+    class _http:
+        @staticmethod
+        def post(*a, **k): return PlanR()
+    def _headers(s): return {}
+app._DHAN_DATA["ad"] = PlanAd(); made.clear(); fe.start_ws()
+assert fe.data_source == "ANGEL" and made == ["ANGEL"], made
 fe.running = False; fe._close_ws()
 print("6 live feed: Dhan first, Angel takes over when Dhan fails: OK")
+
+# 7. index pivots as TradingView "Pivots Auto": 15M = previous session (daily), 1H = previous
+#    completed calendar week (weekly) — not a rolling 5 days
+import json as _json
+days = [datetime(2026, 12, d) for d in (14, 15, 16, 17, 18, 21, 22, 23)]
+HLC = {14: (100, 90, 95), 15: (110, 92, 105), 16: (108, 96, 100), 17: (104, 85, 90), 18: (99, 88, 97),
+       21: (120, 98, 118), 22: (125, 115, 121), 23: (130, 119, 128)}
+app.underlying_bars = lambda sym, iv, days=10, now=None: ([(d, 0, *HLC[d.day]) for d in days_list], "Dhan") if iv == "D" else ([], "Dhan")
+days_list = days
+app.BASE_DIR = W
+for fdt in (datetime(2026, 12, 23, 10, 0),):
+    FakeDT2 = type("FakeDT2", (datetime,), {"now": classmethod(lambda cls, tz=None: fdt)})
+    app.datetime = FakeDT2
+    r = app.get_tv_multi_timeframe_pivots("NIFTY", force_refresh=True)
+    app.datetime = datetime
+exp15 = app.calc_fib_pivots(125, 115, 121)              # Tue 22 Dec (today 23 Dec is excluded in session)
+exp1h = app.calc_fib_pivots(110, 85, 97)                 # week 14-18 Dec: H 110, L 85, C (Fri) 97
+for k in ("P", "R1", "R2", "S1", "S2"):
+    assert abs(r["15-Min"][k] - exp15[k]) < 0.011, (k, r["15-Min"], exp15)
+    assert abs(r["1-Hour"][k] - exp1h[k]) < 0.011, (k, r["1-Hour"], exp1h)
+print("7 index pivots: 15M = previous session, 1H = previous calendar week (TradingView Auto): OK")
 print("DHAN DATA TESTS PASSED")

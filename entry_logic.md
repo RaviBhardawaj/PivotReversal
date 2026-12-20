@@ -3,6 +3,9 @@
 Source: `Options-angel_live-ok.py`. `StrategyStrikeState` runs the state machine, the main feed loop handles entry and alerts, and `ForwardTestTracker` handles exits.
 
 ## 1. Which strikes can trade
+- Index pivots as TradingView "Pivots Auto" (Fibonacci): **15M = the previous session's** H/L/C (daily pivot),
+  **1H = the previous completed calendar week's** H/L/C (weekly pivot), from the index's daily candles (20 Dec;
+  before that 1H used a rolling 5 days of hourly bars).
 - Only strikes from the **15M** and **1H** pivots of the index:
   - The strikes come from the index zones ticked in the **Strike zones** card, per timeframe and side
     (S3, S2, S1, P, R1, R2, R3). Default: 15M CALL at S2 / PUT at R2, 1H CALL at S1 / PUT at R1.

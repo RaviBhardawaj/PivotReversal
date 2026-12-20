@@ -101,6 +101,17 @@ tmp = os.path.join(tempfile.mkdtemp(), "entry_levels.json")
 app.ENTRY_LEVELS_FILE = tmp
 app.set_entry_levels({"CE": "s1s2", "PE": "S2", "SELL": "R9"})
 app._entry_levels = dict(app.ENTRY_LEVELS_DEFAULT); app._entry_levels_mtime = None
-assert app.get_entry_levels() == {"CE": "S1S2", "PE": "S2", "SELL": "R2"}, app.get_entry_levels()
+assert app.get_entry_levels() == {"CE": "S1S2", "PE": "S2", "SELL": "OFF"}, app.get_entry_levels()
 print("10 saved and read back:", app.get_entry_levels(), ": OK")
+# 11. SELL is Off (hidden) by default; a file from before v2 with SELL R2 starts with SELL Off;
+#     switching SELL on is saved and kept
+assert app.ENTRY_LEVELS_DEFAULT["SELL"] == "OFF"
+import json as _j
+with open(tmp, "w") as fh: _j.dump({"CE": "S1", "PE": "S1", "SELL": "R2"}, fh)
+app._entry_levels_mtime = None
+assert app.get_entry_levels()["SELL"] == "OFF" and not app.sell_enabled(), app.get_entry_levels()
+app.set_entry_levels({"SELL": "R2"})
+app._entry_levels = dict(app.ENTRY_LEVELS_DEFAULT); app._entry_levels_mtime = None
+assert app.get_entry_levels()["SELL"] == "R2" and app.sell_enabled(), app.get_entry_levels()
+print("11 SELL off by default, old files start off, switching on is kept: OK")
 print("ALL OK")

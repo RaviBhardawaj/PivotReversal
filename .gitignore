@@ -46,3 +46,4 @@ service_account.json
 # Daily reports and insight state written by the glass dashboard
 reports/
 entry_levels.json
+dhan_api_check_result.json

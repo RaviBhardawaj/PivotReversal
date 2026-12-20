@@ -15,7 +15,10 @@ from datetime import datetime, date, timedelta
 
 SYMBOL    = "NIFTY"
 STEP      = 50
-YAHOO_MAP = {"NIFTY": "^NSEI", "BANKNIFTY": "^NSEBANK", "SENSEX": "^BSESN"}
+# Index daily candles: Dhan (IDX_I security ID) first, Angel One (index token) as the backup
+DHAN_INDEX_IDS = {"NIFTY": "13", "BANKNIFTY": "25", "FINNIFTY": "27", "MIDCPNIFTY": "442", "SENSEX": "51", "BANKEX": "69"}
+ANGEL_INDEX = {"NIFTY": ("NSE", "99926000"), "BANKNIFTY": ("NSE", "99926009"), "FINNIFTY": ("NSE", "99926037"),
+               "MIDCPNIFTY": ("NSE", "99926074"), "SENSEX": ("BSE", "99919000"), "BANKEX": ("BSE", "99919012")}
 GAP_THRESH= 0.5
 PLAN_DIR  = os.path.dirname(os.path.abspath(__file__))
 
@@ -35,26 +38,56 @@ def calc_fib_pivots(high, low, close):
 
 def snap(v): return int(round(v / STEP) * STEP) if v else 0
 
+def _load_env():
+    try:
+        from dotenv import load_dotenv
+        load_dotenv(os.path.join(PLAN_DIR, ".env"))
+    except Exception:
+        pass
+
+
+def _dhan_daily(symbol, days):
+    import sys
+    sys.path.insert(0, PLAN_DIR)
+    from brokers.dhan import DhanAdapter
+    creds = {k: (os.getenv(k, "") or "").strip() for k in DhanAdapter.env_keys}
+    ad = DhanAdapter(creds, log=lambda *a: None, cache_dir=PLAN_DIR)
+    ad.login()
+    rows = ad.daily_candles(DHAN_INDEX_IDS[symbol], "IDX_I", "INDEX", days=days + 5)
+    return [{"date": datetime.strptime(r[0], "%Y-%m-%d").date(), "open": r[1], "high": r[2], "low": r[3], "close": r[4]}
+            for r in rows if r[2] > 0]
+
+
+def _angel_daily(symbol, days):
+    import pyotp
+    from SmartApi import SmartConnect
+    exch, tok = ANGEL_INDEX[symbol]
+    sc = SmartConnect(api_key=os.getenv("ANGEL_API_KEY") or os.getenv("API_KEY"))
+    sess = sc.generateSession(os.getenv("ANGEL_CLIENT_ID") or os.getenv("CLIENT_ID"),
+                              os.getenv("ANGEL_MPIN") or os.getenv("MPIN"),
+                              pyotp.TOTP(os.getenv("ANGEL_TOTP_SECRET") or os.getenv("TOTP_SECRET")).now())
+    if not sess.get("status"):
+        raise RuntimeError(f"Angel login failed: {sess.get('message')}")
+    now = datetime.now()
+    r = sc.getCandleData({"exchange": exch, "symboltoken": tok, "interval": "ONE_DAY",
+                          "fromdate": (now - timedelta(days=days + 5)).strftime("%Y-%m-%d 09:15"),
+                          "todate": now.strftime("%Y-%m-%d %H:%M")})
+    if not (r and r.get("status") and isinstance(r.get("data"), list)):
+        raise RuntimeError(f"Angel candles: {(r or {}).get('message')}")
+    return [{"date": datetime.strptime(str(x[0])[:10], "%Y-%m-%d").date(), "open": float(x[1]), "high": float(x[2]),
+             "low": float(x[3]), "close": float(x[4])} for x in r["data"] if float(x[2]) > 0]
+
+
 def fetch_candles(symbol=SYMBOL, days=10):
-    y = YAHOO_MAP.get(symbol, f"{symbol}.NS")
-    s = requests.Session(); s.headers.update({"User-Agent": "Mozilla/5.0"})
-    try: s.get("https://fc.yahoo.com", timeout=3)
-    except: pass
-    for base in ["https://query2.finance.yahoo.com", "https://query1.finance.yahoo.com"]:
+    """Daily candles of the index, oldest first: Dhan first, Angel One as the backup."""
+    _load_env()
+    for name, fn in (("Dhan", _dhan_daily), ("Angel", _angel_daily)):
         try:
-            r = s.get(f"{base}/v8/finance/chart/{y}?range={days}d&interval=1d", timeout=10)
-            r.raise_for_status()
-            d = r.json()["chart"]["result"][0]
-            q = d["indicators"]["quote"][0]
-            out = []
-            for i, t in enumerate(d.get("timestamp", [])):
-                try:
-                    o,h,l,c = q["open"][i],q["high"][i],q["low"][i],q["close"][i]
-                    if None in (o,h,l,c) or h<=0: continue
-                    out.append({"date": datetime.fromtimestamp(t).date(), "open":o,"high":h,"low":l,"close":c})
-                except: continue
-            if out: return out
-        except: continue
+            out = fn(symbol, days)
+            if out:
+                return sorted(out, key=lambda x: x["date"])
+        except Exception as e:
+            print(f"[EOD] {name} index candles unavailable: {str(e)[:200]}")
     return []
 
 
@@ -68,7 +101,7 @@ def generate_plan(symbol=SYMBOL):
     closed  = now.weekday() >= 5 or now.hour * 60 + now.minute >= 15 * 60 + 30
     past    = [c for c in candles if (c["date"] <= today if closed else c["date"] < today)]
     if not past:
-        print("[EOD] No historical data — check internet / Yahoo Finance"); return {}
+        print("[EOD] No historical data — check the Dhan / Angel One logins in .env"); return {}
 
     prev = past[-1]
     pv   = calc_fib_pivots(prev["high"], prev["low"], prev["close"])

@@ -20,6 +20,7 @@ class FakeDT(datetime):
     @classmethod
     def now(cls,tz=None): return cls.v
 app.datetime=FakeDT
+app.ENTRY_LEVELS_FILE = "/nonexistent/entry_levels.json"; app.set_entry_levels({"SELL": "R2"}, save=False)   # SELL is Off by default
 os.environ.pop("FORCE_MARKET_OPEN",None)
 
 PIV={"S3":157.3,"S2":198.71,"S1":224.29,"P":265.7,"R1":307.11,"R2":332.69,"R3":374.1}

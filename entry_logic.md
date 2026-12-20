@@ -6,7 +6,7 @@ Source: `Options-angel_live-ok.py`. `StrategyStrikeState` runs the state machine
 - Only strikes from the **15M** and **1H** pivots of the index:
   - CE: R1 and R2 strikes.
   - PE: S1 and S2 strikes.
-  - P zone: the strike below and above P, traded on both CE and PE.
+  - That is 4 BUY strikes per timeframe (2 CE + 2 PE). No P-zone or R3/S3 strikes (from 20 Dec).
 - A strike that isn't in a 15M or 1H set gets an empty `trade_tf`. It is never entered, recorded or alerted.
 - Entries happen only in the live market (09:15–15:30).
 - Setups, entries and exits only use **real trades from today** (exchange trade time 09:15 or later) with today's traded high/low. Before the first trade of the day the feed still shows yesterday's close and high/low; those are ignored.
@@ -26,7 +26,7 @@ Source: `Options-angel_live-ok.py`. `StrategyStrikeState` runs the state machine
 - **CE BUY / PE BUY** (each on its own): **S1** (default), **S2**, **S1 → S2** (S1 first, S2 second try, below), or **Off**.
   - S1: every BUY at S1 with the structure below (read "the level" as S1). S2 and S3 are not buy levels; if price falls through S2 the S1 setup stays open and keeps lowering the LL, and the entry still needs price back above S1 (SL = that deep LL). Targets P, R1, R2, R3, R3 + 5%.
   - S2: every BUY at S2 (S1 only when S2 ≤ 0.05; S3 takes over when S2 doesn't hold). Targets S1, P, R1, R2, R3.
-- **SELL** (CE and PE): **R2** (default; R3 takes over above R2), **R1** (targets P, S1, S2, S3, S3 − 5%), or **Off**.
+- **SELL** (CE and PE): **Off** (default: every SELL strike is hidden and nothing is sold), **R2** (R3 takes over above R2), or **R1** (targets P, S1, S2, S3, S3 − 5%).
 - A change applies from the next setup: a setup still forming restarts on the new level; an open trade keeps its entry, SL and targets. After an SL the one re-entry uses the side's level.
 - The app prints `[START] Entry levels: CE BUY … | PE BUY … | SELL …` when it starts, and `[ENTRY LEVELS] …` on each change.
 

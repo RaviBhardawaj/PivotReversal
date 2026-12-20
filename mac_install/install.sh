@@ -12,8 +12,9 @@
 # Strike levels from NSE (7 Dec): after the close, NSE's own day quote builds tomorrow's levels when Angel
 # refuses and Dhan has no data plan; SmartApi no longer writes the API key / IP into the log.
 # 1-minute candles when the daily candle is not out yet; Dhan (DH-902, free plan) is skipped for 6 hours.
-# Live prices from the NSE option chain (5 Dec): Angel's WebSocket only as the backup when NSE
-# fails in market hours; NSE daily candles as the last backup for strike levels. Installs curl_cffi.
+# Dhan + Angel only (20 Dec): NSE and Yahoo removed. Live prices, strike levels and the 15M/1H index
+# pivots come from Dhan first and Angel One as the backup; 4 BUY strikes per timeframe (2 CE + 2 PE);
+# SELL strikes hidden until SELL is switched on in Entry levels. Installs requirements.txt.
 # Setup insights (5 Dec): ATM/near-ITM strike highlights (rising, rejected at P, held P), index liquidity
 # sweeps of prior highs/lows, a daily report at 15:35 (reports/daily_DATE.json + .md) and the AI reversal
 # analyst (Claude Opus 5.5, suggestions only; add the Anthropic API key on the dashboard). Installs anthropic.
@@ -25,7 +26,7 @@ set -e
 APP="${APP:-$HOME/Downloads/Pivot Reversal Strategy}"
 BRANCH="${BRANCH:-main}"
 BASE="https://raw.githubusercontent.com/RaviBhardawaj/PivotReversal/$BRANCH"
-FILES="Options-angel_live-ok.py setup_insights.py insights_runner.py ai_analyst.py tests/test_setup_insights.py tests/run_insights_demo.py entry_logic.md nse_feed.py tests/test_nse_feed.py replay_s1_continuation.py tests/test_s1_continuation.py tests/test_entry_levels.py tests/test_strategy_rules.py tests/test_buy_chase.py brokers/engine.py brokers/smart_execution.py backfill_missed_entries.py deleted_strikes.py glass_dashboard.py web_server.py web/app.js glass_web/glass.js glass_web/glass_sort.js glass_web/glass.css glass_web/index.html tests/test_backfill_expiries.py tests/test_eod_plan_expiries.py tests/test_next_day_levels.py tests/test_next_expiry_gate.py tests/test_glass_current_expiry.py tests/test_engine.py tests/test_adapters.py tests/test_strike_pivots.py"
+FILES="Options-angel_live-ok.py setup_insights.py insights_runner.py ai_analyst.py tests/test_setup_insights.py tests/run_insights_demo.py entry_logic.md dhan_data.py dhan_api_check.py dhan_api_check.command setup_mac.command requirements.txt eod_planner.py README.md .env.example tests/test_dhan_data.py tests/test_live_entries.py replay_s1_continuation.py tests/test_s1_continuation.py tests/test_entry_levels.py tests/test_strategy_rules.py tests/test_buy_chase.py brokers/engine.py brokers/smart_execution.py backfill_missed_entries.py deleted_strikes.py glass_dashboard.py web_server.py web/app.js glass_web/glass.js glass_web/glass_sort.js glass_web/glass.css glass_web/index.html tests/test_backfill_expiries.py tests/test_eod_plan_expiries.py tests/test_next_day_levels.py tests/test_next_expiry_gate.py tests/test_glass_current_expiry.py tests/test_engine.py tests/test_adapters.py tests/test_strike_pivots.py"
 
 cd "$APP" || { echo "Folder not found: $APP"; exit 1; }
 echo "Updating: $APP"
@@ -46,9 +47,9 @@ for f in $FILES; do
   case "$f" in *.py) "$PY" -m py_compile "$TMP/$f" || { echo "Check failed: $f. Nothing was changed."; exit 1; };; esac
 done
 
-# NSE answers only clients with a browser fingerprint: curl_cffi gives the Python app one.
-"$PY" -c "import curl_cffi" 2>/dev/null || "$PY" -m pip install --quiet curl_cffi || "$PY" -m pip install --quiet --user curl_cffi \
-  || echo "Note: could not install curl_cffi; NSE may refuse the app (Angel WebSocket then takes over)."
+# Packages for the Dhan + Angel data (websocket-client and certifi for the Dhan live feed).
+"$PY" -m pip install --quiet -r "$TMP/requirements.txt" || "$PY" -m pip install --quiet --user -r "$TMP/requirements.txt" \
+  || echo "Note: some packages did not install; run: $PY -m pip install -r requirements.txt"
 
 # The AI reversal analyst calls Claude through the anthropic package (the rest works without it).
 "$PY" -c "import anthropic" 2>/dev/null || "$PY" -m pip install --quiet anthropic || "$PY" -m pip install --quiet --user anthropic \
@@ -62,7 +63,7 @@ for f in $FILES; do
   mkdir -p "$(dirname "$f")"; cp "$TMP/$f" "$f"
 done
 # tests/test_feed_failover.py tested a Dhan backup feed that is not in this app: it can only fail.
-for f in advanced_strategy advanced_strategy_* tests/test_advanced_strategy.py tests/test_feed_failover.py tests/test_buy_at_s1_only.py; do
+for f in nse_feed.py tests/test_nse_feed.py advanced_strategy advanced_strategy_* tests/test_advanced_strategy.py tests/test_feed_failover.py tests/test_buy_at_s1_only.py; do
   [ -e "$f" ] && mv "$f" "$BK/" && echo "Moved $f to $BK/"
 done
 rm -rf "$TMP"

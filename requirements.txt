@@ -1,0 +1,15 @@
+# Pivot Reversal app — Python 3.11 or 3.12.  Install:  python3 -m pip install -r requirements.txt
+# Market data: Dhan (first) and Angel One (backup) only.
+pandas
+requests
+pyotp
+python-dotenv
+websocket-client      # Dhan live feed
+certifi               # SSL certificates for the Dhan WebSocket on macOS
+smartapi-python       # Angel One (instrument list, backup feed and candles, orders)
+logzero
+gspread               # Google Sheet log
+google-auth-oauthlib
+anthropic             # optional: AI reversal analyst on the glass dashboard
+fastapi               # optional: web_server.py (port 8055)
+uvicorn

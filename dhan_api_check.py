@@ -204,7 +204,13 @@ def main():
             got["err"] = str(e)[:200]
 
         app = websocket.WebSocketApp(url, on_open=on_open, on_message=on_msg, on_error=on_err)
-        th = threading.Thread(target=app.run_forever, kwargs={"ping_interval": 10}, daemon=True)
+        kw = {"ping_interval": 10}
+        try:                       # python.org builds on macOS have no CA certificates of their own
+            import certifi, ssl
+            kw["sslopt"] = {"cert_reqs": ssl.CERT_REQUIRED, "ca_certs": certifi.where()}
+        except Exception:
+            pass
+        th = threading.Thread(target=app.run_forever, kwargs=kw, daemon=True)
         th.start()
         time.sleep(8)
         app.close()

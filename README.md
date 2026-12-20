@@ -8,7 +8,10 @@ placement through Angel One, Dhan or Jainam XTS.
 
 | Path | What it is |
 |---|---|
-| `Options-angel_live-ok.py` | Main app: Angel One feed, pivot levels, setups, forward test, Tk dashboard, order bar |
+| `Options-angel_live-ok.py` | Main app: Dhan / Angel One feed, pivot levels, setups, forward test, Tk dashboard, order bar |
+| `dhan_data.py` | Dhan market data: live WebSocket feed and index candles |
+| `dhan_api_check.py`, `dhan_api_check.command` | Read-only check of every Dhan data call the app needs |
+| `setup_mac.command`, `requirements.txt` | First-time setup on any Mac (packages, SSL certificates, `.env`) |
 | `brokers/` | Order engine and broker adapters (`angel.py`, `dhan.py`, `xts.py`) |
 | `eod_planner.py` | End-of-day planner that builds the next day's pivot plan |
 | `web_server.py`, `web/` | Local web dashboard (bound to localhost; it never places orders) |
@@ -20,13 +23,45 @@ placement through Angel One, Dhan or Jainam XTS.
 | `Fibonacci_Pivot_Reversal_Strategy.pdf` | Strategy spec |
 | `PIVOT PROJECT FINAL BACKUP/` | Older snapshot uploaded on 2026-10-06 |
 
-## Setup
+## Run it on any Mac (from GitHub)
 
-1. Python 3.11 or 3.12 with `smartapi-python`, `pyotp`, `requests`, `pandas`, `gspread`, `google-auth-oauthlib`.
-2. Copy `.env.example` to `.env` and fill in your keys.
-3. For the Google Sheet log, put your own `credentials.json` (Google OAuth client) next to the app;
-   `token.pickle` is created on first login.
-4. Start with `run_option_chain.command` (macOS) or `python3 Options-angel_live-ok.py`.
+```bash
+git clone https://github.com/RaviBhardawaj/pivotreversal.git "Pivot Reversal Strategy"
+cd "Pivot Reversal Strategy"
+bash setup_mac.command          # installs packages, SSL certificates, creates .env
+open -e .env                    # fill in your Dhan and Angel One keys
+bash setup_mac.command          # again: runs the Dhan API check with your keys
+./run_glass_dashboard.command   # or ./run_option_chain.command
+```
+
+To update later: `git pull`, then start the app again. Secrets (`.env`, `credentials.json`,
+`token.pickle`, Dhan token files) stay on the Mac; `.gitignore` keeps them out of GitHub.
+For the Google Sheet log, put your own `credentials.json` (Google OAuth client) next to the app;
+`token.pickle` is created on first login.
+
+## Market data: Dhan first, Angel One as backup (nothing else)
+
+| Data | Dhan (first) | Angel One (backup) |
+|---|---|---|
+| Live prices | Dhan WebSocket (full packets: LTP, OHLC, OI, 5-level depth) | Angel WebSocket, takes over when Dhan fails 3 times or has no data plan |
+| 15M / 1H index pivots | Dhan 15- and 60-minute index candles | Angel 15-minute / 1-hour candles |
+| Option strike levels | Dhan daily candle (1-minute rebuild when it is late) | Angel daily / 1-minute candles |
+| Instrument list | — | Angel ScripMaster (tokens are the exchange tokens Dhan uses too) |
+
+NSE's website and Yahoo Finance are no longer used. Which broker goes first is set in the dashboard
+(Levels: Dhan / Angel; Live prices: Dhan WebSocket / Angel WebSocket).
+
+**Dhan needs its Data APIs plan.** On the Free Plan every Dhan data call answers DH-902 / 806
+"Data APIs not Subscribed"; the app then uses Angel One for everything and says so in the log.
+After subscribing in Dhan web (DhanHQ Trading APIs → Data APIs), double-click `dhan_api_check.command`:
+all checks should pass (on a weekend the WebSocket connects but sends no prices).
+
+## Strikes traded
+
+- Only the **15M** and **1H** index pivots pick strikes: per timeframe **2 CE** (R1, R2 strikes) and
+  **2 PE** (S1, S2 strikes), BUY only. No P-zone or R3/S3 strikes; only these contracts are subscribed.
+- **SELL is Off** and every SELL strike is hidden until you switch SELL on (R2 or R1) in the
+  **Entry levels** card. Switching it Off hides them again.
 
 ## Live orders
 
@@ -46,7 +81,7 @@ Secrets (`.env`, `credentials.json`, `token.pickle`, `config.json`, Dhan files) 
 ## Option strike levels (match TradingView)
 
 Each focus strike's Fibonacci pivots (P, R1–R3, S1–S3) come only from that contract's official
-daily candle from Angel One's historical API, the same H/L/C TradingView uses for
+daily candle from Dhan's historical API (Angel One as the backup), the same H/L/C TradingView uses for
 **Pivot Points Standard → Type: Fibonacci, Pivots Timeframe: Daily**.
 
 - During a session (and all evening after it) the app shows that session's levels, built from the
@@ -67,7 +102,7 @@ A glass-style web dashboard for the whole project, run **on its own** with
 `run_glass_dashboard.command` (or `python3 glass_server.py`). It opens **http://127.0.0.1:8780/**
 and does not open or need the Tk launcher window.
 
-- It loads the same strategy engine (`Options-angel_live-ok.py`) and logs in to Angel One itself.
+- It loads the same strategy engine (`Options-angel_live-ok.py`) and logs in to Dhan and Angel One itself.
   The launcher's control logic runs without a window (`headless_tk.py`), so the scanner, the
   reversal rows and their colours, the filters, the next-day plan, Map Strike Levels, Gap Check,
   AUTO-TRADE, ■ STOP and ⚙ Settings (Broker, Orders, Strikes, Today's orders) work exactly as in the

@@ -51,6 +51,8 @@ if BASE_DIR not in sys.path:
     sys.path.insert(0, BASE_DIR)
 from brokers import (OrderEngine, ADAPTERS, BROKER_LABELS, ALL_LEVELS, LEVEL_LABELS,   # live orders
                      TIMEFRAMES, tf_levels, strike_selection_reason)
+from dhan_data import (DhanFeed, is_plan_error as is_dhan_plan_error,          # Dhan market data
+                       intraday_candles as dhan_intraday_candles, INDEX_IDS as DHAN_INDEX_IDS)
 
 # ── Exchange config ───────────────────────────────────────
 EXCHANGE_CONFIG = {
@@ -526,7 +528,9 @@ S1_CONTINUATION_BUY = True
 # trade keeps its entry, SL and targets. After an SL the one re-entry uses the same level.
 ENTRY_LEVEL_CHOICES = {"CE": ("S1", "S2", "S1S2", "OFF"), "PE": ("S1", "S2", "S1S2", "OFF"),
                        "SELL": ("R2", "R1", "OFF")}
-ENTRY_LEVELS_DEFAULT = {"CE": "S1", "PE": "S1", "SELL": "R2"}
+# SELL is Off (and every SELL strike hidden) until it is switched on in Entry levels (AJ, 20 Dec).
+ENTRY_LEVELS_DEFAULT = {"CE": "S1", "PE": "S1", "SELL": "OFF"}
+ENTRY_LEVELS_VERSION = 2      # files written before v2 had SELL on by default: they start with SELL Off
 ENTRY_LEVELS_FILE = os.path.join(BASE_DIR, "entry_levels.json")
 _entry_levels = dict(ENTRY_LEVELS_DEFAULT)
 _entry_levels_mtime = None
@@ -551,7 +555,10 @@ def get_entry_levels() -> dict:
     if mt is not None and mt != _entry_levels_mtime:
         try:
             with open(ENTRY_LEVELS_FILE) as fh:
-                _entry_levels = _clean_entry_levels(json.load(fh))
+                raw = json.load(fh)
+            _entry_levels = _clean_entry_levels(raw)
+            if not (isinstance(raw, dict) and raw.get("v") == ENTRY_LEVELS_VERSION):
+                _entry_levels["SELL"] = "OFF"
             _entry_levels_mtime = mt
         except Exception as e:
             print(f"[ENTRY LEVELS] could not read {ENTRY_LEVELS_FILE}: {e}")
@@ -563,6 +570,11 @@ def entry_level(side) -> str:
     return get_entry_levels().get(str(side).upper(), ENTRY_LEVELS_DEFAULT.get(str(side).upper(), ""))
 
 
+def sell_enabled() -> bool:
+    """SELL strikes are shown and traded only once SELL is switched on in Entry levels."""
+    return entry_level("SELL") != "OFF"
+
+
 def set_entry_levels(d, save: bool = True) -> dict:
     """Change one or more sides ({"CE": "S2"} ...). Unknown values are ignored."""
     global _entry_levels, _entry_levels_mtime
@@ -571,7 +583,7 @@ def set_entry_levels(d, save: bool = True) -> dict:
     if save:
         tmp = ENTRY_LEVELS_FILE + ".tmp"
         with open(tmp, "w") as fh:
-            json.dump(new, fh, indent=1)
+            json.dump({**new, "v": ENTRY_LEVELS_VERSION}, fh, indent=1)
         os.replace(tmp, ENTRY_LEVELS_FILE)
         try:
             _entry_levels_mtime = os.path.getmtime(ENTRY_LEVELS_FILE)
@@ -1459,9 +1471,10 @@ class StrategyStrikeState:
 
 def select_focus_strikes_from_pivots(pivots: dict, step: int = 50, tf_label: str = "15-Min") -> dict:
     """
-    Selects 4 to 6 focus strikes from given Fibonacci Pivots (PDF Section 3 & 4):
-      - 2 or 3 CE strikes: nearest strikes to R1 and R2 (and R3 for extreme expansion)
-      - 2 or 3 PE strikes: nearest strikes to S1 and S2 (and S3 for extreme expansion)
+    Selects the 4 BUY strikes of one timeframe from its Fibonacci pivots:
+      - 2 CE strikes: nearest strikes to R1 and R2
+      - 2 PE strikes: nearest strikes to S1 and S2
+    CE3/PE3 (R3/S3) are kept for display only; they are not traded.
     """
     if not pivots:
         return {}
@@ -1485,22 +1498,16 @@ def select_focus_strikes_from_pivots(pivots: dict, step: int = 50, tf_label: str
     if ce3 == ce2 and ce2 > 0: ce3 = ce2 + step
     if pe3 == pe2 and pe2 > 0: pe3 = max(pe2 - step, step)
 
-    # Pivot (P) strike — traded on BOTH CE and PE alongside the R1/R2 (CE) and S1/S2 (PE) strikes
-    p_stk = snap(p)
-    # Strikes either side of P (e.g. P=22622 → 22600 / 22650). If P sits exactly on a strike,
-    # use one strike below and one above. Both are traded on CE and PE like P_STRIKE.
-    if p:
-        p_lo = int(math.floor(p / step) * step)
-        p_hi = int(math.ceil(p / step) * step)
-        if p_lo == p_hi:
-            p_lo, p_hi = p_lo - step, p_hi + step
-    else:
-        p_lo = p_hi = 0
-    p_strikes = sorted({x for x in (p_lo, p_stk, p_hi) if x > 0})
+    # Only 4 BUY strikes per timeframe: 2 CE (R1, R2 strikes) and 2 PE (S1, S2 strikes).
+    # The P zone and the R3/S3 strikes are not traded (AJ, 20 Dec).
+    p_stk = p_lo = p_hi = 0
+    p_strikes = []
 
-    # "all_4" = the traded/subscribed set: R1, R2, P zone, S1, S2 strikes (name kept for compatibility)
-    all_4 = sorted(list({s for s in (ce1, ce2, pe1, pe2, *p_strikes) if s > 0}))
-    all_6 = sorted(list({s for s in (ce1, ce2, ce3, pe1, pe2, pe3, *p_strikes) if s > 0}))
+    # "all_4" = the traded/subscribed set: R1, R2 (CE) and S1, S2 (PE) strikes
+    all_4 = sorted(list({s for s in (ce1, ce2, pe1, pe2) if s > 0}))
+    all_6 = list(all_4)
+    # (type, strike) of each traded contract: CE only on R1/R2 strikes, PE only on S1/S2 strikes
+    buy_pairs = sorted({("CE", s) for s in (ce1, ce2) if s > 0} | {("PE", s) for s in (pe1, pe2) if s > 0})
 
     return {
         "timeframe": tf_label,
@@ -1513,6 +1520,7 @@ def select_focus_strikes_from_pivots(pivots: dict, step: int = 50, tf_label: str
         "pe_strikes": [s for s in (pe1, pe2, pe3) if s > 0],
         "all_4": all_4,
         "all_6": all_6,
+        "buy_pairs": buy_pairs,
         "P": p, "R1": r1, "R2": r2, "R3": r3, "S1": s1, "S2": s2, "S3": s3
     }
 
@@ -1578,6 +1586,7 @@ def select_daily_4_focus_strikes(mtf_pivots: dict, step: int = 50) -> dict:
     res["all_15m_6"] = f15.get("all_6", f15.get("all_4", []))
     res["all_1h_6"]  = f1h.get("all_6", f1h.get("all_4", []))
     res["all_focus"] = sorted(list(set(f15.get("all_4", []) + f1h.get("all_4", []))))
+    res["focus_pairs"] = sorted(set(f15.get("buy_pairs", [])) | set(f1h.get("buy_pairs", [])))
     res["all_focus_6"] = sorted(list(set(res["all_15m_6"] + res["all_1h_6"])))
     return res
 
@@ -2954,6 +2963,76 @@ class ForwardTestTracker:
 
 
 
+def underlying_instrument(symbol: str):
+    """The underlying whose pivots pick the strikes, as
+    (app token, Angel exchange, Dhan security id, Dhan segment, Dhan instrument):
+    the index for index options, the stock for stock options, the near-month future for MCX."""
+    sym = (symbol or "").strip().upper()
+    exch = get_symbol_exchange(sym)
+    df = Session.scrip_df
+    if exch == "MCX":
+        if df is None:
+            raise RuntimeError("instrument list not loaded")
+        fut = df[(df["name"] == sym) & (df["exch_seg"] == "MCX") & (df["instrumenttype"] == "FUTCOM")].copy()
+        if fut.empty:
+            raise RuntimeError(f"no {sym} future in the instrument list")
+        fut["_e"] = pd.to_datetime(fut["expiry"], format="%d%b%Y", errors="coerce")
+        fut = fut[fut["_e"] >= pd.Timestamp(datetime.now().date())].sort_values("_e")
+        tok = str(fut.iloc[0]["token"])
+        return tok, "MCX", tok, "MCX_COMM", "FUTCOM"
+    tok, et = get_symbol_spot_token(sym, exch)
+    if not tok:
+        raise RuntimeError(f"no spot token for {sym}")
+    angel_exch = "BSE" if et == 3 else "NSE"
+    if sym in DHAN_INDEX_IDS:
+        return tok, angel_exch, DHAN_INDEX_IDS[sym], "IDX_I", "INDEX"
+    return tok, angel_exch, tok, ("BSE_EQ" if et == 3 else "NSE_EQ"), "EQUITY"
+
+
+_ANGEL_INTERVAL = {"15": "FIFTEEN_MINUTE", "60": "ONE_HOUR", "D": "ONE_DAY"}
+
+
+def underlying_bars(symbol: str, interval: str, days: int = 10, now: datetime = None):
+    """Candles [(datetime, open, high, low, close), ...] of a symbol's underlying from Dhan first,
+    Angel One as the backup (Dhan only when the level source is Dhan). interval: "15", "60" or
+    "D". Returns (bars, "Dhan" | "Angel"). Raises with both reasons."""
+    now = now or datetime.now()
+    tok, aex, did, dseg, dinst = underlying_instrument(symbol)
+    errs = []
+    for name in _source_order():
+        if _source_down(name):
+            errs.append(f"{name}: skipped ({_SRC_WHY.get(name) or 'failed recently'})")
+            continue
+        try:
+            if name == "Dhan":
+                ad = _dhan_data_login()
+                if interval == "D":
+                    rows = ad.daily_candles(did, dseg, dinst, days=days, now=now)
+                    bars = [(datetime.strptime(r[0], "%Y-%m-%d"),) + tuple(r[1:5]) for r in rows]
+                else:
+                    bars = dhan_intraday_candles(ad, did, dseg, dinst, interval,
+                                                 (now - timedelta(days=days)).replace(hour=9, minute=0, second=0, microsecond=0),
+                                                 now.replace(hour=15, minute=35, second=0, microsecond=0))
+            else:
+                params = {"exchange": aex, "symboltoken": str(tok), "interval": _ANGEL_INTERVAL[interval],
+                          "fromdate": (now - timedelta(days=days)).strftime("%Y-%m-%d 09:15"),
+                          "todate": now.strftime("%Y-%m-%d %H:%M")}
+                bars = []
+                for r in _angel_candle_rows(params):
+                    try:
+                        bars.append((datetime.strptime(r[0][:19], "%Y-%m-%dT%H:%M:%S"),) + tuple(r[1:5]))
+                    except ValueError:
+                        continue
+            bars = sorted(b for b in bars if b[2] > 0 and b[3] > 0 and b[4] > 0)
+            if bars:
+                return bars, name
+            errs.append(f"{name}: no candles")
+        except Exception as e:
+            _note_source_error(name, e)
+            errs.append(f"{name}: {str(e)[:200]}")
+    raise RuntimeError("; ".join(errs))
+
+
 def get_tv_multi_timeframe_pivots(symbol: str = "NIFTY", force_refresh: bool = False) -> dict:
     """
     Calculates Fibonacci Pivot levels matching TradingView's built-in
@@ -2998,29 +3077,6 @@ def get_tv_multi_timeframe_pivots(symbol: str = "NIFTY", force_refresh: bool = F
         except Exception:
             pass
 
-    y_sym = {
-        'NIFTY':      '%5ENSEI',
-        'BANKNIFTY':  '%5ENSEBANK',
-        'FINNIFTY':   'NIFTY_FIN_SERVICE.NS',
-        'MIDCPNIFTY': 'NIFTY_MID_SELECT.NS',
-        'SENSEX':     '%5EBSESN',
-        'BANKEX':     '%5EBSEBK',
-        'CRUDEOIL':   'CL=F',
-        'GOLD':       'GC=F',
-        'SILVER':     'SI=F',
-        'NATURALGAS': 'NG=F',
-    }.get(symbol, f"{symbol}.NS")
-
-    session = requests.Session()
-    session.headers.update({
-        'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/122.0.0.0 Safari/537.36',
-        'Accept': 'application/json',
-    })
-    try:
-        session.get('https://fc.yahoo.com', timeout=5)
-    except Exception:
-        pass
-
     def _calc_fib(h, l, c):
         p = (h + l + c) / 3.0
         rng = h - l
@@ -3039,19 +3095,13 @@ def get_tv_multi_timeframe_pivots(symbol: str = "NIFTY", force_refresh: bool = F
             "S3": round(s3, 2),
         }
 
-    def _completed_bars(chart):
-        """Aligned H/L/C lists of bars from completed sessions only (see basis rule above)."""
-        ts = chart.get('timestamp', []) or []
-        q  = chart['indicators']['quote'][0]
-        hs, ls, cs = q.get('high', []), q.get('low', []), q.get('close', [])
+    def _completed(bars):
+        """H/L/C lists of bars from completed sessions only (see basis rule above)."""
         H, L, C = [], [], []
-        for i, t in enumerate(ts):
-            if i >= len(hs) or i >= len(ls) or i >= len(cs):
-                break
-            h, l, c = hs[i], ls[i], cs[i]
-            if not t or h is None or l is None or c is None or h <= 0 or l <= 0 or c <= 0:
+        for t, o, h, l, c in bars:
+            if h <= 0 or l <= 0 or c <= 0:
                 continue
-            if not _after_close and datetime.fromtimestamp(t).date() >= _now.date():
+            if not _after_close and t.date() >= _now.date():
                 continue   # bar belongs to today's live session — excluded
             H.append(h); L.append(l); C.append(c)
         return H, L, C
@@ -3060,73 +3110,53 @@ def get_tv_multi_timeframe_pivots(symbol: str = "NIFTY", force_refresh: bool = F
     piv_1h  = {}
     piv_daily = {}
     piv_weekly = {}
+    src_used = []
 
-    for base_url in [
-        'https://query2.finance.yahoo.com/v8/finance/chart',
-        'https://query1.finance.yahoo.com/v8/finance/chart',
-    ]:
-        # 1. 15-Minute Data -> strictly 15-minute candles
-        try:
-            url15 = f'{base_url}/{y_sym}?range=5d&interval=15m&includePrePost=false'
-            r15 = session.get(url15, timeout=8)
-            if r15.ok:
-                d15 = r15.json()['chart']['result'][0]
-                h15, l15, c15 = _completed_bars(d15)
-                if h15 and l15 and c15:
-                    n15 = min(25, len(h15))
-                    piv_15m = _calc_fib(max(h15[-n15:]), min(l15[-n15:]), c15[-1])
-        except Exception:
-            pass
+    # 1. 15-Minute candles -> 15M pivot (last 25 completed bars = the last full session)
+    try:
+        bars, src = underlying_bars(symbol, "15", days=7)
+        h15, l15, c15 = _completed(bars)
+        if h15:
+            n15 = min(25, len(h15))
+            piv_15m = _calc_fib(max(h15[-n15:]), min(l15[-n15:]), c15[-1])
+            src_used.append(f"15M {src}")
+    except Exception as e:
+        print(f"[PIVOTS] {symbol} 15-minute candles unavailable: {e}")
 
-        # 2. 1-Hour Data -> strictly 1-hour candles
-        try:
-            url60 = f'{base_url}/{y_sym}?range=1mo&interval=60m&includePrePost=false'
-            r60 = session.get(url60, timeout=8)
-            if r60.ok:
-                d60 = r60.json()['chart']['result'][0]
-                h60, l60, c60 = _completed_bars(d60)
-                if h60 and l60 and c60:
-                    n60 = min(35, len(h60))
-                    piv_1h = _calc_fib(max(h60[-n60:]), min(l60[-n60:]), c60[-1])
-        except Exception:
-            pass
+    # 2. 1-Hour candles -> 1H pivot (last 35 completed bars = the last 5 sessions)
+    try:
+        bars, src = underlying_bars(symbol, "60", days=14)
+        h60, l60, c60 = _completed(bars)
+        if h60:
+            n60 = min(35, len(h60))
+            piv_1h = _calc_fib(max(h60[-n60:]), min(l60[-n60:]), c60[-1])
+            src_used.append(f"1H {src}")
+    except Exception as e:
+        print(f"[PIVOTS] {symbol} 1-hour candles unavailable: {e}")
 
-        # 3. Daily & Weekly Data -> daily candles
-        try:
-            urld = f'{base_url}/{y_sym}?range=2y&interval=1d&includePrePost=false'
-            rd = session.get(urld, timeout=10)
-            if rd.ok:
-                dd = rd.json()['chart']['result'][0]
-                qd = dd['indicators']['quote'][0]
-                ts = dd.get('timestamp', [])
-                hd = qd.get('high', [])
-                ld = qd.get('low', [])
-                cd = qd.get('close', [])
-                daily_c = []
-                for i, t in enumerate(ts):
-                    if t and i < len(hd) and hd[i] and ld[i] and cd[i]:
-                        daily_c.append({"date": datetime.fromtimestamp(t).date(), "high": hd[i], "low": ld[i], "close": cd[i]})
-                if daily_c:
-                    today_date = datetime.now().date()
-                    comp_d = [x for x in daily_c if x["date"] < today_date or _after_close]
-                    if comp_d:
-                        piv_daily = _calc_fib(comp_d[-1]["high"], comp_d[-1]["low"], comp_d[-1]["close"])
-                        # Weekly from completed week
-                        by_wk = {}
-                        for x in comp_d:
-                            by_wk.setdefault(x['date'].isocalendar()[:2], []).append(x)
-                        wk_keys = sorted(by_wk.keys())
-                        cur_wk = today_date.isocalendar()[:2]
-                        week_done = today_date.weekday() >= 5 or (today_date.weekday() == 4 and _after_close)
-                        done_keys = [k for k in wk_keys if k < cur_wk or (k == cur_wk and week_done)]
-                        use_w = done_keys[-1] if done_keys else wk_keys[-1]
-                        wkc = by_wk[use_w]
-                        piv_weekly = _calc_fib(max(x["high"] for x in wkc), min(x["low"] for x in wkc), wkc[-1]["close"])
-        except Exception:
-            pass
-
-        if piv_15m and piv_1h:
-            break
+    # 3. Daily candles -> Daily and Weekly pivots (context only)
+    try:
+        bars, src = underlying_bars(symbol, "D", days=40)
+        daily_c = [{"date": t.date(), "high": h, "low": l, "close": c} for t, o, h, l, c in bars if h > 0 and l > 0 and c > 0]
+        if daily_c:
+            today_date = _now.date()
+            comp_d = [x for x in daily_c if x["date"] < today_date or _after_close]
+            if comp_d:
+                piv_daily = _calc_fib(comp_d[-1]["high"], comp_d[-1]["low"], comp_d[-1]["close"])
+                by_wk = {}
+                for x in comp_d:
+                    by_wk.setdefault(x['date'].isocalendar()[:2], []).append(x)
+                wk_keys = sorted(by_wk.keys())
+                cur_wk = today_date.isocalendar()[:2]
+                week_done = today_date.weekday() >= 5 or (today_date.weekday() == 4 and _after_close)
+                done_keys = [k for k in wk_keys if k < cur_wk or (k == cur_wk and week_done)]
+                use_w = done_keys[-1] if done_keys else wk_keys[-1]
+                wkc = by_wk[use_w]
+                piv_weekly = _calc_fib(max(x["high"] for x in wkc), min(x["low"] for x in wkc), wkc[-1]["close"])
+    except Exception as e:
+        print(f"[PIVOTS] {symbol} daily candles unavailable: {e}")
+    if src_used:
+        print(f"[PIVOTS] {symbol} 15M/1H pivots from {', '.join(src_used)}")
 
     # If fetch failed or partial, fallback to cached pivots for this symbol
     if not piv_15m and cached_pivots and "15-Min" in cached_pivots:
@@ -3185,7 +3215,7 @@ def calculate_symbol_option_pipeline(symbol: str, exchange: str = None) -> dict:
     step = get_symbol_step(sym, exch)
     lot = get_symbol_lot_size(sym, exch)
 
-    # 1. MTF Pivots from Yahoo Finance or Cache (strictly separated per timeframe)
+    # 1. MTF Pivots from Dhan / Angel candles or Cache (strictly separated per timeframe)
     mtf = get_tv_multi_timeframe_pivots(sym)
     piv_15m = mtf.get("15-Min", {})
     piv_1h  = mtf.get("1-Hour", {})
@@ -3955,10 +3985,9 @@ def dhan_intraday_day(exch: str, token: str, day: date, instrument: str = "OPTID
 
 def official_strike_candle(exch: str, token: str, instrument: str, mode: str, now: datetime):
     """The candle a strike's levels are built from, always of the expected trading day:
-    the official daily candle when the source has it, otherwise the same day rebuilt from
-    the live data (the daily candle is often published late in the evening): Angel One's
-    1-minute candles, NSE's own day quote (no broker login; first when NSE is the selected
-    level source), then Dhan's 1-minute candles (needs Dhan's paid Data APIs plan).
+    the official daily candle when the source has it, otherwise the same day rebuilt from the
+    1-minute candles (the daily candle is often published late in the evening). Sources are
+    Dhan and Angel One only, the selected one first (get_level_source).
     A weekday with no trades at all (exchange holiday) is skipped back to the day before.
     Returns (candle, source, day) or (None, reason, day)."""
     day = expected_candle_day(mode, now)
@@ -3974,12 +4003,10 @@ def official_strike_candle(exch: str, token: str, instrument: str, mode: str, no
         if mode == "next" and now.weekday() < 5 and now.time() < dt_time(15, 30):
             return None, "today's candle is not complete yet", day
         c, src1, errs = None, "", []
-        rebuild = [("NSE", "NSE quote", lambda: nse_quote_day(exch, token, day, now)),
-                   ("Angel", "Angel 1-min", lambda: angel_intraday_day(exch, token, day)),
-                   ("Dhan", "Dhan 1-min", lambda: dhan_intraday_day(exch, token, day, instrument))]
-        if get_level_source() != "NSE":           # NSE's quote after the selected broker's 1-minute data
-            rebuild.insert(1, rebuild.pop(0))
-        for name, label, fn in rebuild:
+        fns = {"Dhan": ("Dhan 1-min", lambda: dhan_intraday_day(exch, token, day, instrument)),
+               "Angel": ("Angel 1-min", lambda: angel_intraday_day(exch, token, day))}
+        for name in _source_order():
+            label, fn = fns[name]
             if _source_down(name):
                 errs.append(f"{name}: skipped ({_SRC_WHY.get(name) or 'failed recently'})")
                 continue
@@ -3990,11 +4017,9 @@ def official_strike_candle(exch: str, token: str, instrument: str, mode: str, no
                 errs.append(f"{name}: {e}")
                 c = None
                 continue
+            src1 = label                              # a broker answered
             if c:
-                src1 = label
                 break
-            if name != "NSE":                     # a broker answered: the contract had no trades that day
-                src1 = label
         if c:
             return c, src1, day
         if not src1:                                  # neither source answered
@@ -4003,83 +4028,32 @@ def official_strike_candle(exch: str, token: str, instrument: str, mode: str, no
     return None, "no candle found", day
 
 
-LEVEL_SOURCES = {"DHAN": "Dhan (Angel, NSE backup)", "ANGEL": "Angel (Dhan, NSE backup)",
-                 "NSE": "NSE (Angel, Dhan backup)"}
+# Market data comes from Dhan and Angel One only: the selected one first, the other as backup.
+LEVEL_SOURCES = {"DHAN": "Dhan (Angel backup)", "ANGEL": "Angel (Dhan backup)"}
 _DATA_SETTINGS_FILE = os.path.join(BASE_DIR, "data_settings.json")
-_SRC_DOWN = {"Dhan": 0.0, "Angel": 0.0, "NSE": 0.0}   # when a source last failed (skip it for 2 minutes)
-_SRC_WHY = {"Dhan": "", "Angel": "", "NSE": ""}
+_SRC_DOWN = {"Dhan": 0.0, "Angel": 0.0}   # when a source last failed (skip it for 2 minutes)
+_SRC_WHY = {"Dhan": "", "Angel": ""}
 
-# Live prices: NSE's public option chain (polled) or Angel One's WebSocket.
-# NSE needs no broker login or data plan; Angel's WebSocket takes over when NSE fails in session.
-LIVE_SOURCES = {"NSE": "NSE option chain (Angel backup)", "ANGEL": "Angel WebSocket"}
-NSE_POLL_SECS = float(os.getenv("NSE_POLL_SECS", "3"))         # seconds between NSE reads in session
-NSE_FAILOVER_FAILS = int(os.getenv("NSE_FAILOVER_FAILS", "3"))  # failed reads in a row before Angel takes over
+# Live prices: Dhan's WebSocket (Angel One's WebSocket takes over when Dhan fails) or Angel's.
+LIVE_SOURCES = {"DHAN": "Dhan WebSocket (Angel backup)", "ANGEL": "Angel WebSocket"}
+DHAN_FAILOVER_FAILS = int(os.getenv("DHAN_FAILOVER_FAILS", "3"))  # failed Dhan connects before Angel takes over
 
 
 def get_live_source() -> str:
-    v = str(read_json_file(_DATA_SETTINGS_FILE).get("live_source") or os.getenv("LIVE_SOURCE") or "NSE").upper()
-    return v if v in LIVE_SOURCES else "NSE"
+    v = str(read_json_file(_DATA_SETTINGS_FILE).get("live_source") or os.getenv("LIVE_SOURCE") or "DHAN").upper()
+    return v if v in LIVE_SOURCES else "DHAN"
 
 
 def set_live_source(v: str):
     d = read_json_file(_DATA_SETTINGS_FILE)
-    d["live_source"] = v if v in LIVE_SOURCES else "NSE"
+    d["live_source"] = v if v in LIVE_SOURCES else "DHAN"
     write_json_file(_DATA_SETTINGS_FILE, d)
 
 
-def _scrip_meta(token: str) -> dict:
-    """symbol / expiry / strike / CE-PE of one option token, from the instrument list."""
-    df = Session.scrip_df
-    if df is None:
-        return {}
-    r = df[df["token"].astype(str) == str(token)]
-    if r.empty:
-        return {}
-    r = r.iloc[0]
-    ot = str(r.get("symbol", "")).strip().upper()[-2:]
-    if ot not in ("CE", "PE"):
-        ot = str(r.get("optiontype", "")).strip().upper()[-2:]
-    return {"symbol": str(r["name"]).upper(), "expiry": str(r["expiry"]),
-            "strike": float(r["strike"]) / 100.0, "opt_type": ot}
-
-
-def nse_quote_day(exch: str, token: str, day: date, now: datetime = None):
-    """The day's candle of one NSE option from NSE's live quote (day open/high/low, close = last
-    traded price): (YYYY-MM-DD, o, h, l, c). Only for today after the 15:30 close, so the strike
-    levels for the next session are ready before the official daily candle is published, with
-    no broker login. Raises when NSE cannot give that day's candle (never guesses a holiday)."""
-    now = now or datetime.now()
-    if exch != "NFO":
-        raise RuntimeError(f"NSE has no {exch} contracts")
-    if day != now.date() or now.time() < dt_time(15, 30):
-        raise RuntimeError(f"NSE quote has only today's completed day, not {day}")
-    m = _scrip_meta(token)
-    if not m or m["opt_type"] not in ("CE", "PE"):
-        raise RuntimeError(f"token {token} not in the instrument list")
-    import nse_feed
-    qday, legs = nse_feed.client().day_candles(m["symbol"])
-    if qday is not None and qday != day:
-        raise RuntimeError(f"NSE quote is of {qday}, not {day}")
-    c = legs.get((m["opt_type"], int(m["strike"]), nse_feed.parse_expiry(m["expiry"])))
-    if not c:
-        raise RuntimeError(f"NSE quote has no day prices for {m['symbol']} {m['expiry']} {m['strike']:g} {m['opt_type']}")
-    return (day.isoformat(),) + tuple(float(x) for x in c)
-
-
-def nse_daily_candles(exch: str, token: str, instrument: str = "OPTIDX", now: datetime = None) -> list:
-    """Daily candles [(YYYY-MM-DD, o, h, l, c), ...] of one NSE option from NSE's own F&O history
-    (no broker login). Only NFO contracts."""
-    if exch != "NFO":
-        raise RuntimeError(f"NSE has no {exch} contracts")
-    m = _scrip_meta(token)
-    if not m or m["opt_type"] not in ("CE", "PE"):
-        raise RuntimeError(f"token {token} not in the instrument list")
-    import nse_feed
-    return nse_feed.client().daily_candles(m["symbol"], m["expiry"], m["strike"], m["opt_type"], now=now)
-ONE_MIN_SOURCES = ("Angel 1-min", "Dhan 1-min", "NSE quote")   # provisional same-day candles
+ONE_MIN_SOURCES = ("Angel 1-min", "Dhan 1-min")   # provisional same-day candles
 # Dhan answers DH-902 when the account has no Data APIs plan: that will not change during
 # the day, so Dhan data is skipped for 6 hours instead of being asked again for every strike.
-_PLAN_ERRORS = ("DH-902", "DATA APIS PLAN")
+_PLAN_ERRORS = ("DH-902", "DATA APIS PLAN", "NOT SUBSCRIBED")
 _PLAN_SKIP_SECS = 6 * 3600
 
 
@@ -4095,7 +4069,7 @@ def _note_source_error(name: str, e) -> None:
             print(f"[STRIKE MAPPER] {name} historical data needs a paid data plan — using the other broker for the next 6 hours")
         _SRC_DOWN[name] = time.time() + _PLAN_SKIP_SECS - 120
         _SRC_WHY[name] = "no data plan"
-    elif name != "NSE" and any(k in up for k in ("INVALID API KEY", "AG8004", "AG8001", "DH-901", "401", "UNAUTHORIZED")):
+    elif any(k in up for k in ("INVALID API KEY", "AG8004", "AG8001", "DH-901", "401", "UNAUTHORIZED")):
         if not _source_down(name):
             print(f"[STRIKE MAPPER] {name} refused the login: {str(e)[:200]} — skipping {name} for 2 minutes")
         _SRC_DOWN[name] = time.time()
@@ -4103,7 +4077,7 @@ def _note_source_error(name: str, e) -> None:
 
 
 def get_level_source() -> str:
-    """Which source's daily candles the strike levels come from first: DHAN (default), ANGEL or NSE."""
+    """Which broker's candles the levels come from first: DHAN (default) or ANGEL."""
     v = str(read_json_file(_DATA_SETTINGS_FILE).get("level_source") or os.getenv("LEVELS_SOURCE") or "DHAN").upper()
     return v if v in LEVEL_SOURCES else "DHAN"
 
@@ -4114,22 +4088,21 @@ def set_level_source(v: str):
     write_json_file(_DATA_SETTINGS_FILE, d)
 
 
+def _source_order() -> list:
+    return ["Angel", "Dhan"] if get_level_source() == "ANGEL" else ["Dhan", "Angel"]
+
+
 def _source_fns(exch, token, instrument, now):
     return {"Dhan": lambda: dhan_daily_candles(exch, token, instrument, now=now),
-            "Angel": lambda: angel_daily_candles(exch, token, now=now),
-            "NSE": lambda: nse_daily_candles(exch, token, instrument, now=now)}
+            "Angel": lambda: angel_daily_candles(exch, token, now=now)}
 
 
 def strike_daily_candles(exch: str, token: str, instrument: str = "OPTIDX", now: datetime = None):
-    """Official daily candles of one option from the selected source first (get_level_source),
-    the other sources as the backup (NSE last unless it is selected). Returns (rows, source).
-    Raises with every reason."""
-    first = {"DHAN": "Dhan", "ANGEL": "Angel", "NSE": "NSE"}[get_level_source()]
-    order = {"Dhan": ["Dhan", "Angel", "NSE"], "Angel": ["Angel", "Dhan", "NSE"],
-             "NSE": ["NSE", "Angel", "Dhan"]}[first]
+    """Official daily candles of one option from the selected broker first (get_level_source),
+    the other broker as the backup. Returns (rows, source). Raises with every reason."""
     fns = _source_fns(exch, token, instrument, now)
     errs = []
-    for i, name in enumerate(order):
+    for name in _source_order():
         if _source_down(name):
             errs.append(f"{name}: skipped ({_SRC_WHY.get(name) or 'failed recently'})")
             continue
@@ -4150,8 +4123,6 @@ def cross_check_candle(exch: str, token: str, instrument: str, used: str, cndl, 
     """Compare the candle the levels were built from with the other broker's candle for the same
     day. Returns ("MATCH" | "MISMATCH" | "NOT CHECKED", detail)."""
     other = "Angel" if used != "Angel" else "Dhan"
-    if _source_down(other) and used != "Angel":
-        other = "Dhan" if used == "NSE" else "NSE"
     if _source_down(other):
         return "NOT CHECKED", f"{other} unavailable"
     try:
@@ -4281,11 +4252,9 @@ class FeedEngine:
         self._ws_watchdog_thread = None            # background health monitor thread
         self._last_reconnect_time = 0.0            # rate-limit reconnects
         self._ws_reconnect_lock = threading.Lock() # lock for clean reconnects
-        self.data_source        = "ANGEL"          # live prices now: "NSE" (option chain) or "ANGEL" (WebSocket)
-        self.nse_backup_on      = False            # Angel WebSocket running because NSE failed
-        self._nse_gen           = 0                # bumps to stop an NSE poll thread
-        self.nse_last_ok        = 0.0              # last successful NSE read
-        self.nse_error          = ""
+        self.data_source        = "DHAN"           # live prices now: "DHAN" or "ANGEL" WebSocket
+        self.dhan_backup_on     = False            # Angel WebSocket running because Dhan failed
+        self.dhan_error         = ""               # why Dhan's feed failed last
 
     def prepare(self, exchange, symbol, expiries, n_strikes):
         """
@@ -4370,6 +4339,7 @@ class FeedEngine:
             # (15M R1/R2 + S1/S2 and 1H R1/R2 + S1/S2 snapped to the strike step).
             # No ATM band, no Daily/Weekly/plan "nearby" strikes.
             targets = set()
+            pairs = set()          # (CE/PE, strike): CE only on R1/R2 strikes, PE only on S1/S2 strikes
             mtf_for_focus = get_tv_multi_timeframe_pivots(symbol)
             if mtf_for_focus:
                 self.mtf_pivots = mtf_for_focus
@@ -4386,6 +4356,7 @@ class FeedEngine:
                 self._focus_symbol = symbol
                 for _s in f_calc.get("all_focus", []):
                     if _s > 0: targets.add(_s)
+                pairs = {(str(t), int(k)) for t, k in (f_calc.get("focus_pairs") or []) if k}
             if not targets:
                 print(f"[WARN] No 15M/1H pivots for {symbol} — falling back to ATM ±{n_strikes} strikes")
                 targets = set(atm + i * step for i in range(-n_strikes, n_strikes + 1))
@@ -4400,6 +4371,9 @@ class FeedEngine:
                 base["strike_int"].isin(targets) &
                 base["opt_type"].isin(["CE", "PE"])
             ].copy()
+            if pairs:
+                keep = [(ot, int(k)) in pairs for ot, k in zip(filter_df["opt_type"], filter_df["strike_int"])]
+                filter_df = filter_df[keep].copy()
             filter_df["expiry_tag"] = expiry   # carry expiry through
 
             if not filter_df.empty:
@@ -4953,7 +4927,7 @@ class FeedEngine:
                     else:
                         c_date, _o, h, l, c = cndl
                         chk, chk_note = (cross_check_candle(exch, tok, m.get('itype', 'OPTIDX'), src, cndl, mode, _now)
-                                         if src in ("Dhan", "Angel", "NSE") else ("NOT CHECKED", "rebuilt from the day's live data"))
+                                         if src in ("Dhan", "Angel") else ("NOT CHECKED", "rebuilt from the day's live data"))
                         if chk == "MISMATCH":
                             print(f"[STRIKE MAPPER] ⚠️ {m['strike']} {m['opt_type']} {target_expiry} candle {c_date}: "
                                   f"sources differ ({chk_note}) — levels use {src}")
@@ -5219,17 +5193,31 @@ class FeedEngine:
             return dt_time(9, 0) <= dt.time() <= dt_time(23, 30)
         return dt_time(9, 15) <= dt.time() <= dt_time(15, 30)
 
+    def _make_socket(self, src):
+        """A Dhan or Angel One WebSocket (same callbacks either way)."""
+        if src == "DHAN":
+            ad = _dhan_data_login()
+            h = ad._headers()
+            return DhanFeed(ad.creds.get("DHAN_CLIENT_ID", ""), h.get("access-token", ""))
+        if Session.obj is None or not Session.feed_token:
+            Session.login()
+        return SmartWebSocketV2(Session.auth_token, API_KEY, CLIENT_ID, Session.feed_token, max_retry_attempt=0)
+
     def _new_ws(self):
         """
-        Build a SmartWebSocketV2 whose callbacks only act while it is the CURRENT socket.
-        Late close/error events from a socket we already replaced are ignored, so they can
-        no longer tear down the healthy replacement (the old reconnect storm).
+        Build the live-price socket of the current source (Dhan or Angel) whose callbacks only
+        act while it is the CURRENT socket. Late close/error events from a socket we already
+        replaced are ignored, so they can no longer tear down the healthy replacement.
         """
         self._ws_gen = getattr(self, "_ws_gen", 0) + 1
         gen = self._ws_gen
-        sws = SmartWebSocketV2(
-            Session.auth_token, API_KEY, CLIENT_ID, Session.feed_token, max_retry_attempt=0
-        )
+        try:
+            sws = self._make_socket(self.data_source)
+        except Exception as e:
+            if self.data_source != "DHAN":
+                raise
+            self._dhan_failed(f"login: {e}")
+            sws = self._make_socket(self.data_source)
 
         def _cur():
             return gen == self._ws_gen and self.running
@@ -5266,11 +5254,22 @@ class FeedEngine:
         threading.Thread(target=_run, daemon=True).start()
         return sws
 
+    def _dhan_failed(self, why):
+        """Dhan's feed cannot be used (no Data APIs plan, login refused, or it kept failing):
+        Angel One's WebSocket takes over until the feed is restarted."""
+        self.dhan_error = str(why)[:300]
+        if self.data_source == "DHAN":
+            print(f"[FEED] Dhan live feed unavailable ({self.dhan_error}) — Angel One WebSocket takes over")
+            self.data_source = "ANGEL"
+            self.dhan_backup_on = True
+            self._ws_fail_count = 0
+            if self.status_cb:
+                try: self.status_cb("⚠ Dhan feed unavailable: using Angel One (backup)", "#f0883e")
+                except Exception: pass
+
     def _schedule_reconnect(self, reason="", gen=None):
         if not self.running:
             return
-        if self.data_source == "NSE" and not self.nse_backup_on:
-            return   # NSE feeds the prices; the Angel socket is not in use
         lk = self.__dict__.setdefault("_sched_lock", threading.Lock())
         with lk:
             # An event from a socket that was already replaced (gen is stale) must not
@@ -5287,8 +5286,11 @@ class FeedEngine:
             with self._ws_reconnect_lock:
                 if not self.running:
                     return
-                # Back-off: 2s, 4s, 8s ... capped at 30s
                 fails = getattr(self, "_ws_fail_count", 0)
+                if self.data_source == "DHAN" and (fails + 1 >= DHAN_FAILOVER_FAILS or is_dhan_plan_error(reason)):
+                    self._dhan_failed(reason)
+                    fails = 0
+                # Back-off: 2s, 4s, 8s ... capped at 30s
                 delay = min(2 ** (fails + 1), 30)
                 since = time.time() - self._last_reconnect_time
                 if since < delay:
@@ -5297,7 +5299,7 @@ class FeedEngine:
                     return
                 self._last_reconnect_time = time.time()
                 self._ws_fail_count = fails + 1
-                print(f"[WS] 🔄 Auto-reconnecting WebSocket ({reason}) — attempt {self._ws_fail_count}...")
+                print(f"[WS] 🔄 Auto-reconnecting {self.data_source} WebSocket ({reason}) — attempt {self._ws_fail_count}...")
                 if self.status_cb:
                     try: self.status_cb(f"🔄 Reconnecting WS ({reason})...", "#f0883e")
                     except Exception: pass
@@ -5310,12 +5312,16 @@ class FeedEngine:
                 except Exception:
                     pass
 
-                # Every 3rd failed attempt, refresh the login: an expired JWT/feed token
-                # makes every reconnect fail until the session is renewed.
+                # Every 3rd failed attempt, refresh the login: an expired token makes every
+                # reconnect fail until the session is renewed.
                 if self._ws_fail_count % 3 == 0:
                     try:
-                        print("[WS] 🔑 Refreshing Angel One session before reconnect...")
-                        Session.login()
+                        if self.data_source == "DHAN":
+                            print("[WS] 🔑 Refreshing the Dhan session before reconnect...")
+                            _DHAN_DATA["ad"] = None
+                        else:
+                            print("[WS] 🔑 Refreshing Angel One session before reconnect...")
+                            Session.login()
                     except Exception as le:
                         print(f"[WS] Session refresh failed: {le}")
 
@@ -5335,8 +5341,6 @@ class FeedEngine:
                 break
             if not self.token_list:
                 continue
-            if self.data_source == "NSE" and not self.nse_backup_on:
-                continue   # the NSE poll loop watches itself
             now = time.time()
             no_tick = now - self._last_tick_time
             last_pong = getattr(self.sws, "last_pong_timestamp", None) if self.sws else None
@@ -5353,27 +5357,20 @@ class FeedEngine:
                     self._schedule_reconnect(reason="watchdog heartbeat lost")
 
     def start_ws(self):
-        """Start the live prices: NSE's option chain (default, NFO only) or Angel's WebSocket."""
+        """Start the live prices: Dhan's WebSocket (default; Angel One's takes over when Dhan
+        fails) or Angel One's WebSocket."""
         self._last_tick_time = time.time()
         self._ws_fail_count = 0
         self._reconnect_pending = False
-        src = get_live_source()
-        if src == "NSE" and getattr(self, "exchange", "NFO") != "NFO":
-            print(f"[FEED] NSE has no {self.exchange} option chain: using the Angel WebSocket")
-            src = "ANGEL"
-        self.data_source = src
-        if src == "NSE":
-            self._start_nse_feed()
-        else:
-            self._start_angel_ws()
-
-    def _start_angel_ws(self):
+        self.dhan_backup_on = False
+        self.data_source = get_live_source()
+        print(f"[FEED] Live prices from the {self.data_source.title()} WebSocket")
         self.sws = self._new_ws()
         if not self._ws_watchdog_thread or not self._ws_watchdog_thread.is_alive():
             self._ws_watchdog_thread = threading.Thread(target=self._ws_watchdog_loop, daemon=True)
             self._ws_watchdog_thread.start()
 
-    def _close_angel_ws(self):
+    def _close_ws(self):
         self._ws_gen = getattr(self, "_ws_gen", 0) + 1   # late events of the old socket are ignored
         try:
             if self.sws: self.sws.close_connection()
@@ -5381,156 +5378,15 @@ class FeedEngine:
 
     def stop_ws(self):
         self.running = False
-        self._nse_gen += 1
-        self.nse_backup_on = False
-        self._close_angel_ws()
+        self._close_ws()
 
     def restart_live_feed(self):
         """Switch the running feed to the live source now selected (get_live_source)."""
         if not self.running:
             return
-        self._nse_gen += 1
-        self.nse_backup_on = False
-        self._close_angel_ws()
+        self._close_ws()
         self.start_ws()
 
-    # ── NSE option chain feed ───────────────────────────────
-    def _start_nse_feed(self):
-        self._nse_gen += 1
-        self.nse_backup_on = False
-        gen = self._nse_gen
-        print(f"[NSE] Live prices from the NSE option chain (every {NSE_POLL_SECS:g}s in market hours)")
-        if self.status_cb:
-            try: self.status_cb("● Connecting to NSE option chain...", "#58a6ff")
-            except Exception: pass
-        threading.Thread(target=self._nse_poll_loop, args=(gen,), daemon=True).start()
-
-    def _nse_groups(self) -> dict:
-        """{(symbol, expiry date): {(CE/PE, strike): token}} of every subscribed option."""
-        import nse_feed
-        groups = {}
-        with self.lock:
-            metas = list(self.token_to_meta.items())
-        for tok, m in metas:
-            exp = nse_feed.parse_expiry(m.get("expiry"))
-            ot = str(m.get("opt_type") or "").upper().strip()
-            try:
-                stk = int(float(m.get("strike")))
-            except (TypeError, ValueError):
-                continue
-            if exp is None or ot not in ("CE", "PE"):
-                continue
-            groups.setdefault((str(m.get("symbol") or "").upper(), exp), {})[(ot, stk)] = tok
-        return groups
-
-    def _nse_poll_once(self, cli=None) -> int:
-        """Read the NSE option chain of every subscribed expiry (and the index) once and feed the
-        prices to on_data as ticks. Returns the number of ticks; raises when nothing came back."""
-        import nse_feed
-        cli = cli or nse_feed.client()
-        fed, errs, unders, missing = 0, [], {}, 0
-        for (sym, exp), want in self._nse_groups().items():
-            try:
-                ch = cli.option_chain(sym, exp)
-            except Exception as e:
-                errs.append(str(e))
-                continue
-            unders[sym] = ch.get("underlying") or 0
-            # The v3 chain has no day open/high/low per strike: take them from NSE's contract quotes
-            day = cli.day_ohlc(sym) if hasattr(cli, "day_ohlc") else {}
-            for (ot, stk), tok in want.items():
-                leg = ch["legs"].get((ot, stk, exp))
-                d = day.get((ot, stk, exp))
-                if leg and d and not leg.get("high"):
-                    leg = dict(leg, open=d["open"], high=d["high"], low=d["low"],
-                               prev_close=leg.get("prev_close") or d["prev_close"])
-                if leg and leg.get("ltp", 0) > 0:
-                    self.on_data(None, nse_feed.leg_to_tick(tok, leg, ch.get("timestamp") or 0))
-                    fed += 1
-                else:
-                    missing += 1
-        with self.lock:
-            spots = dict(self.spot_token)
-        idx = None
-        for sym, stok in spots.items():
-            if not stok:
-                continue
-            sp = None
-            if sym.upper() in nse_feed.INDEX_NAMES:
-                try:
-                    idx = idx if idx is not None else cli.indices()
-                    sp = idx.get(nse_feed.INDEX_NAMES[sym.upper()])
-                except Exception as e:
-                    errs.append(str(e))
-            p = lambda x: int(round(float(x or 0) * 100))
-            if sp and sp.get("ltp", 0) > 0:
-                tick = {"token": str(stok), "last_traded_price": p(sp["ltp"]), "closed_price": p(sp["prev_close"]),
-                        "open_price_of_the_day": p(sp["open"]), "high_price_of_the_day": p(sp["high"]),
-                        "low_price_of_the_day": p(sp["low"]), "source": "NSE"}
-            elif unders.get(sym, 0) > 0:
-                tick = {"token": str(stok), "last_traded_price": p(unders[sym]), "source": "NSE"}
-            else:
-                continue
-            if is_live_market_open():
-                tick["last_traded_timestamp"] = int(time.time())
-            self.on_data(None, tick)
-            fed += 1
-        if not fed:
-            raise RuntimeError("; ".join(errs) or "NSE sent no prices for the subscribed strikes")
-        self.nse_missing = missing
-        return fed
-
-    def _nse_poll_loop(self, gen):
-        fails, ok_streak, last_log, last_msg = 0, 0, 0.0, ""
-        while self.running and gen == self._nse_gen:
-            in_session = self._ws_session_open()
-            try:
-                n = self._nse_poll_once()
-                fails = 0
-                ok_streak += 1
-                self.nse_last_ok = time.time()
-                self.nse_error = ""
-                self._is_connected = True
-                if self.nse_backup_on and ok_streak >= 3:
-                    print("[NSE] NSE prices are back: closing the Angel backup WebSocket")
-                    self.nse_backup_on = False
-                    self._close_angel_ws()
-                msg = f"● LIVE (NSE option chain) | {n} prices" + (
-                    "" if in_session else " | market closed: last session's prices")
-                if msg != last_msg and self.status_cb:
-                    last_msg = msg
-                    try: self.status_cb(msg, "#3fb950")
-                    except Exception: pass
-            except Exception as e:
-                fails += 1
-                ok_streak = 0
-                self.nse_error = str(e)[:300]
-                if time.time() - last_log > 30 or fails == 1:
-                    last_log = time.time()
-                    print(f"[NSE] read failed ({fails} in a row): {self.nse_error}")
-                if self.status_cb and not self.nse_backup_on:
-                    try: self.status_cb(f"⚠ NSE option chain not answering ({fails}x): {self.nse_error[:90]}", "#f0883e")
-                    except Exception: pass
-                last_msg = ""
-                if in_session and fails >= NSE_FAILOVER_FAILS and not self.nse_backup_on:
-                    self.nse_backup_on = True
-                    print(f"[NSE] {fails} failed reads in market hours: Angel WebSocket takes over "
-                          "(NSE keeps being tried and takes back when it answers)")
-                    try:
-                        self._start_angel_ws()
-                        if self.status_cb:
-                            self.status_cb("⚠ NSE down: live prices from the Angel WebSocket backup", "#f0883e")
-                    except Exception as we:
-                        print(f"[NSE] Angel backup could not start: {we}")
-            delay = NSE_POLL_SECS if in_session else 60.0
-            if fails:
-                delay = max(delay, min(5.0 * fails, 30.0))
-            end = time.time() + delay
-            while time.time() < end and self.running and gen == self._nse_gen:
-                time.sleep(0.25)
-
-
-    # ── Google Sheets ──────────────────────────────────────
     def setup_sheet(self, symbol, strikes):
         """Set up Google Sheet with 21 columns including all Fibonacci Pivots on both CE and PE."""
         gc          = get_gspread_client()
@@ -6587,7 +6443,7 @@ class FeedEngine:
 
                     # ── Evaluate SELL Entry ──
                     fp_sell = getattr(st_sell, "frozen_pivots", None) or opt_piv
-                    if (sell_entry["entry"] and mkt_open and is_focus_strike and live_tick
+                    if (sell_entry["entry"] and mkt_open and is_focus_strike and live_tick and sell_enabled()
                             and at_entry_price(ltp, st_sell.entry_price, "SELL")):
                         in_sell_zone = (fp_sell["S2"] * 0.95 <= ltp <= fp_sell["R2"] * 1.05)
                         if in_sell_zone:
@@ -6920,8 +6776,9 @@ class FeedEngine:
                         }
 
                         all_watch.append(watch_buy)
-                        all_watch.append(watch_sell)
-                        pe_res_watch.append(watch_sell)
+                        if sell_enabled():           # SELL strikes stay hidden until SELL is on
+                            all_watch.append(watch_sell)
+                            pe_res_watch.append(watch_sell)
 
                 # Update live watchlist for UI
                 with self.lock:
@@ -7883,7 +7740,7 @@ class ControlPanel:
 
     def _on_live_source_change(self):
         label = self.live_source_var.get()
-        key = next((k for k, v in LIVE_SOURCES.items() if v == label), "NSE")
+        key = next((k for k, v in LIVE_SOURCES.items() if v == label), "DHAN")
         set_live_source(key)
         if feed.running:
             self._set_status(f"Live prices: {label}. Switching the running feed...", "#58a6ff")
@@ -8736,7 +8593,10 @@ class ControlPanel:
         if _want_cur != _want_nxt:          # exactly one ticked
             _e = curr_exp if _want_cur else next_exp
             _allowed_exp = {_e} if _e else None
+        _sell_on = sell_enabled()
         for w in watch:
+            if w.get("side") == "SELL" and not _sell_on:
+                continue                      # SELL strikes stay hidden until SELL is switched on
             key = (w.get("type", "CE"), w.get("strike", 0), w.get("expiry", "-"), w.get("side", "BUY"))
             if key in seen:
                 continue

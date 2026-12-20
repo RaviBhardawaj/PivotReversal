@@ -57,18 +57,30 @@ app = importlib.util.module_from_spec(_spec); _spec.loader.exec_module(app)
 W = tempfile.mkdtemp(); app.BASE_DIR = W; app._DATA_SETTINGS_FILE = os.path.join(W, "data_settings.json")
 app.time.sleep = lambda s: None
 
-# 3. 4 BUY strikes in all: 15M CE at the S2 strike + PE at the R2 strike; 1H CE at S1 + PE at R1
+# 3. strike zones: default 15M CALL@S2 / PUT@R2, 1H CALL@S1 / PUT@R1; any zones can be ticked
+app.STRIKE_ZONES_FILE = os.path.join(W, "strike_zones.json"); app._strike_zones = None
 piv15 = {"P": 25700, "R1": 25780, "R2": 25830, "R3": 25910, "S1": 25620, "S2": 25570, "S3": 25490}
+piv1h = {"P": 25500, "R1": 25700, "R2": 25900, "R3": 26100, "S1": 25300, "S2": 25100, "S3": 24900}
 f = app.select_focus_strikes_from_pivots(piv15, 50, "15-Min")
 assert f["buy_pairs"] == [("CE", 25550), ("PE", 25850)] and f["all_4"] == [25550, 25850], f["buy_pairs"]
+assert f["zone_strikes"] == {"S3": 25500, "S2": 25550, "S1": 25600, "P": 25700, "R1": 25800, "R2": 25850, "R3": 25900}
 assert app.strike_levels(25550, f) == {"S2"} and app.strike_levels(25850, f) == {"R2"} and app.strike_levels(25700, f) == set()
-f1 = app.select_focus_strikes_from_pivots({"P": 25500, "R1": 25700, "R2": 25900, "S1": 25300, "S2": 25100}, 50, "1-Hour")
+f1 = app.select_focus_strikes_from_pivots(piv1h, 50, "1-Hour")
 assert f1["buy_pairs"] == [("CE", 25300), ("PE", 25700)], f1["buy_pairs"]
-mtf = {"15-Min": piv15, "1-Hour": {"P": 25500, "R1": 25700, "R2": 25900, "S1": 25300, "S2": 25100}}
-fo = app.select_daily_4_focus_strikes(mtf, 50)
+fo = app.select_daily_4_focus_strikes({"15-Min": piv15, "1-Hour": piv1h}, 50)
 assert fo["focus_pairs"] == [("CE", 25300), ("CE", 25550), ("PE", 25700), ("PE", 25850)], fo["focus_pairs"]
-assert sorted(fo["all_focus"]) == [25300, 25550, 25700, 25850]
-print("3 four BUY strikes: 15M CE@S2 PE@R2, 1H CE@S1 PE@R1: OK")
+sig0 = app.strike_zones_sig()
+# tick more zones on 15M, none on 1H PUT; saved, read back, signature changes
+app.set_strike_zones({"15M": {"CE": ["S1", "S2", "X9"], "PE": ["R1", "R2"]}, "1H": {"PE": []}})
+app._strike_zones = None
+z = app.get_strike_zones()
+assert z == {"15M": {"CE": ["S2", "S1"], "PE": ["R1", "R2"]}, "1H": {"CE": ["S1"], "PE": []}}, z
+assert app.strike_zones_sig() != sig0
+fo = app.select_daily_4_focus_strikes({"15-Min": piv15, "1-Hour": piv1h}, 50)
+assert fo["focus_pairs"] == [("CE", 25300), ("CE", 25550), ("CE", 25600), ("PE", 25800), ("PE", 25850)], fo["focus_pairs"]
+assert app.strike_levels(25600, fo["15M"]) == {"S1"}
+app.set_strike_zones(app.STRIKE_ZONES_DEFAULT)
+print("3 strike zones: default 4 strikes, ticked zones add / remove strikes: OK")
 
 # 4. sources: Dhan and Angel only, Dhan first
 assert set(app.LEVEL_SOURCES) == {"DHAN", "ANGEL"} and set(app.LIVE_SOURCES) == {"DHAN", "ANGEL"}

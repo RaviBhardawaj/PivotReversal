@@ -512,10 +512,49 @@ $("el-body").addEventListener("click", (e) => {
   act("/api/entry-levels", {[side]: v});
 });
 
+// ── strike zones (which index zones give the traded strikes, per timeframe and side) ──
+let localSZ = null;
+function renderStrikeZones(s) {
+  const sz = s.strike_zones || {};
+  if (!sz.zones) return;
+  const cur = (localSZ && held("sz")) ? localSZ : sz.zones;
+  if (!(localSZ && held("sz"))) localSZ = null;
+  const choices = sz.choices || ["S3", "S2", "S1", "P", "R1", "R2", "R3"];
+  let h = "";
+  for (const tf of ["15M", "1H"]) {
+    const st = (sz.strikes || {})[tf] || {};
+    h += `<div class="el-side"><div><b>${tf}</b></div>`;
+    for (const side of ["CE", "PE"]) {
+      const on = new Set((cur[tf] || {})[side] || []);
+      h += `<div><span class="tag buy">${side === "CE" ? "CALL" : "PUT"} BUY</span></div><div class="el-opts">` +
+        choices.map((z) => `<button class="chip${on.has(z) ? " a" : ""}" data-sz-tf="${tf}" data-sz-side="${side}" data-v="${z}" aria-pressed="${on.has(z)}">${esc(z)}<small>${st[z] ? esc(String(st[z])) : "--"}</small></button>`).join("") +
+        `</div>`;
+    }
+    h += `</div>`;
+  }
+  const el = $("sz-body");
+  if (el.dataset.k !== h) { el.dataset.k = h; el.innerHTML = h; }
+  const now = ["15M", "1H"].map((tf) => `${tf} CE <b>${esc(((cur[tf] || {}).CE || []).join("+") || "none")}</b> PE <b>${esc(((cur[tf] || {}).PE || []).join("+") || "none")}</b>`).join(" · ");
+  if ($("sz-now").innerHTML !== now) $("sz-now").innerHTML = now;
+}
+if (pref("sz_open", "0") === "1") $("sz-card").open = true;
+$("sz-card").addEventListener("toggle", () => setPref("sz_open", $("sz-card").open ? "1" : "0"));
+$("sz-body").addEventListener("click", (e) => {
+  const b = e.target.closest("button[data-sz-tf]"); if (!b || !S || !S.strike_zones) return;
+  const tf = b.dataset.szTf, side = b.dataset.szSide, z = b.dataset.v;
+  const base = JSON.parse(JSON.stringify(localSZ || S.strike_zones.zones));
+  const set = new Set((base[tf] || {})[side] || []);
+  if (set.has(z)) set.delete(z); else set.add(z);
+  base[tf][side] = (S.strike_zones.choices || []).filter((x) => set.has(x));
+  localSZ = base; holdFor("sz", 4000);
+  renderStrikeZones(S);
+  act("/api/strike-zones", {[tf]: {[side]: base[tf][side]}});
+});
+
 function render(s) {
   S = s;
   renderHeader(s); renderControls(s.controls); renderUnderlying(s); renderOrders(s.orders);
-  renderPivots(s.pivots); renderEntryLevels(s); renderFilters(s); renderDash(s); renderTools(s); renderNotes(s);
+  renderPivots(s.pivots); renderEntryLevels(s); renderStrikeZones(s); renderFilters(s); renderDash(s); renderTools(s); renderNotes(s);
 }
 
 let failures = 0;

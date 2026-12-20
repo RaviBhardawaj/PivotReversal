@@ -593,6 +593,73 @@ def set_entry_levels(d, save: bool = True) -> dict:
     return dict(new)
 
 
+# ── Strike zones: which index pivot zones give the traded strikes, per timeframe and side ──
+# Every zone's strike (S3 … R3, snapped to the strike step) is shown on the dashboard; only the
+# ticked ones are subscribed and traded. Default: 15M CALL at S2 / PUT at R2, 1H CALL at S1 / PUT at R1.
+STRIKE_ZONE_CHOICES = ("S3", "S2", "S1", "P", "R1", "R2", "R3")
+STRIKE_ZONES_DEFAULT = {"15M": {"CE": ["S2"], "PE": ["R2"]}, "1H": {"CE": ["S1"], "PE": ["R1"]}}
+STRIKE_ZONES_FILE = os.path.join(BASE_DIR, "strike_zones.json")
+_strike_zones = None
+_strike_zones_mtime = None
+
+
+def _clean_strike_zones(d) -> dict:
+    out = {tf: {side: list(v) for side, v in sides.items()} for tf, sides in STRIKE_ZONES_DEFAULT.items()}
+    for tf in out:
+        for side in ("CE", "PE"):
+            v = ((d or {}).get(tf) or {}).get(side)
+            if isinstance(v, (list, tuple)):
+                out[tf][side] = [z for z in STRIKE_ZONE_CHOICES if z in {str(x).upper() for x in v}]
+    return out
+
+
+def get_strike_zones() -> dict:
+    """{"15M": {"CE": [...], "PE": [...]}, "1H": {...}}, re-read from strike_zones.json when it changes."""
+    global _strike_zones, _strike_zones_mtime
+    try:
+        mt = os.path.getmtime(STRIKE_ZONES_FILE)
+    except OSError:
+        mt = None
+    if _strike_zones is None or (mt is not None and mt != _strike_zones_mtime):
+        raw = {}
+        if mt is not None:
+            try:
+                with open(STRIKE_ZONES_FILE) as fh:
+                    raw = json.load(fh)
+            except Exception as e:
+                print(f"[STRIKE ZONES] could not read {STRIKE_ZONES_FILE}: {e}")
+        _strike_zones, _strike_zones_mtime = _clean_strike_zones(raw), mt
+    return {tf: {k: list(v) for k, v in sides.items()} for tf, sides in _strike_zones.items()}
+
+
+def set_strike_zones(d, save: bool = True) -> dict:
+    """Change the zones of one or more timeframes/sides ({"15M": {"CE": ["S1", "S2"]}}).
+    Unknown zones are ignored. The running feed picks the new strikes up within seconds."""
+    global _strike_zones, _strike_zones_mtime
+    cur = get_strike_zones()
+    for tf, sides in (d or {}).items():
+        if tf in cur and isinstance(sides, dict):
+            cur[tf].update({k: v for k, v in sides.items() if k in ("CE", "PE")})
+    new = _clean_strike_zones(cur)
+    _strike_zones = new
+    if save:
+        tmp = STRIKE_ZONES_FILE + ".tmp"
+        with open(tmp, "w") as fh:
+            json.dump(new, fh, indent=1)
+        os.replace(tmp, STRIKE_ZONES_FILE)
+        try:
+            _strike_zones_mtime = os.path.getmtime(STRIKE_ZONES_FILE)
+        except OSError:
+            pass
+        print("[STRIKE ZONES] " + " | ".join(f"{tf} CE {'+'.join(v['CE']) or 'none'} PE {'+'.join(v['PE']) or 'none'}"
+                                             for tf, v in new.items()))
+    return {tf: {k: list(v) for k, v in sides.items()} for tf, sides in new.items()}
+
+
+def strike_zones_sig() -> str:
+    return json.dumps(get_strike_zones(), sort_keys=True)
+
+
 class StrategyStrikeState:
     """
     Tracks state machine and liquidity sweeps for an option strike:
@@ -1471,10 +1538,10 @@ class StrategyStrikeState:
 
 def select_focus_strikes_from_pivots(pivots: dict, step: int = 50, tf_label: str = "15-Min") -> dict:
     """
-    Selects the 2 BUY strikes of one timeframe from the index's Fibonacci pivots (4 in all):
-      - 15M: CALL at the S2 strike, PUT at the R2 strike
-      - 1H:  CALL at the S1 strike, PUT at the R1 strike
-    Nothing else is traded (no P zone, R3/S3 or second strike per side) — AJ, 20 Dec.
+    Selects the BUY strikes of one timeframe from the index's Fibonacci pivots: the strike of
+    every zone ticked for that timeframe in strike_zones.json (get_strike_zones), CALL and PUT
+    separately. Default: 15M CALL at S2 / PUT at R2, 1H CALL at S1 / PUT at R1.
+    "zone_strikes" holds every zone's strike (S3 … R3) so the dashboard can show them all.
     """
     if not pivots:
         return {}
@@ -1488,21 +1555,35 @@ def select_focus_strikes_from_pivots(pivots: dict, step: int = 50, tf_label: str
 
     def snap(val): return int(round(val / step) * step) if val else 0
 
-    if "HOUR" in str(tf_label).upper() or str(tf_label).upper() == "1H":   # 1-Hour
-        ce_level, pe_level = "S1", "R1"
-    else:                                              # 15-Min
-        ce_level, pe_level = "S2", "R2"
-    lv = {"S1": s1, "S2": s2, "R1": r1, "R2": r2}
-    ce1, pe1 = snap(lv[ce_level]), snap(lv[pe_level])
-    ce2 = ce3 = pe2 = pe3 = 0
+    tf = "1H" if ("HOUR" in str(tf_label).upper() or str(tf_label).upper() == "1H") else "15M"
+    zones = get_strike_zones()[tf]
+    lv = {"S3": s3, "S2": s2, "S1": s1, "P": p, "R1": r1, "R2": r2, "R3": r3}
+    zone_strikes = {z: snap(lv[z]) for z in STRIKE_ZONE_CHOICES if lv.get(z)}
+    pair_levels = {}                       # "CE:25550" -> ["S2"]
+    for side in ("CE", "PE"):
+        for z in zones.get(side, []):
+            k = zone_strikes.get(z, 0)
+            if k > 0:
+                pair_levels.setdefault(f"{side}:{k}", [])
+                if z not in pair_levels[f"{side}:{k}"]:
+                    pair_levels[f"{side}:{k}"].append(z)
+    buy_pairs = sorted(((key.split(":")[0], int(key.split(":")[1])) for key in pair_levels),
+                       key=lambda x: (x[0], x[1]))
+    ce_list = [k for t, k in buy_pairs if t == "CE"]
+    pe_list = [k for t, k in buy_pairs if t == "PE"]
+    ce1 = ce_list[0] if ce_list else 0
+    ce2 = ce_list[1] if len(ce_list) > 1 else 0
+    pe1 = pe_list[0] if pe_list else 0
+    pe2 = pe_list[1] if len(pe_list) > 1 else 0
+    ce3 = pe3 = 0
+    ce_level = "+".join(zones.get("CE", [])) or "-"
+    pe_level = "+".join(zones.get("PE", [])) or "-"
     p_stk = p_lo = p_hi = 0
     p_strikes = []
 
-    # "all_4" = the traded/subscribed strikes (name kept for compatibility): one CE, one PE
-    all_4 = sorted(list({x for x in (ce1, pe1) if x > 0}))
+    # "all_4" = the traded/subscribed strikes (name kept for compatibility)
+    all_4 = sorted({k for _, k in buy_pairs})
     all_6 = list(all_4)
-    # (type, strike) of each traded contract
-    buy_pairs = sorted({("CE", ce1)} if ce1 > 0 else set()) + sorted({("PE", pe1)} if pe1 > 0 else set())
 
     return {
         "timeframe": tf_label,
@@ -1511,12 +1592,13 @@ def select_focus_strikes_from_pivots(pivots: dict, step: int = 50, tf_label: str
         "P_STRIKE": p_stk,
         "P_LOW": p_lo, "P_HIGH": p_hi,
         "p_strikes": p_strikes,
-        "ce_strikes": [s for s in (ce1, ce2, ce3) if s > 0],
-        "pe_strikes": [s for s in (pe1, pe2, pe3) if s > 0],
+        "ce_strikes": ce_list,
+        "pe_strikes": pe_list,
         "all_4": all_4,
         "all_6": all_6,
         "buy_pairs": buy_pairs,
-        "ce_level": ce_level, "pe_level": pe_level,   # index level each side's strike comes from
+        "ce_level": ce_level, "pe_level": pe_level,   # index zones each side's strikes come from
+        "zone_strikes": zone_strikes, "pair_levels": pair_levels, "zones": zones,
         "P": p, "R1": r1, "R2": r2, "R3": r3, "S1": s1, "S2": s2, "S3": s3
     }
 
@@ -1532,7 +1614,12 @@ def strike_levels(strike, *focus_dicts) -> set:
     for f in focus_dicts:
         if not f:
             continue
-        for key, lv in (("CE1", f.get("ce_level", "R1")), ("CE2", "R2"), ("PE1", f.get("pe_level", "S1")),
+        if "pair_levels" in f:                  # strike zones: the zones this strike was picked from
+            for key, lvs in (f.get("pair_levels") or {}).items():
+                if int(key.split(":")[1]) == stk:
+                    out.update(x for x in lvs if x in ("R1", "R2", "S1", "S2", "P"))
+            continue
+        for key, lv in (("CE1", "R1"), ("CE2", "R2"), ("PE1", "S1"),
                         ("PE2", "S2"), ("P_STRIKE", "P")):
             if f.get(key) and int(f[key]) == stk:
                 out.add(lv)
@@ -4345,7 +4432,8 @@ class FeedEngine:
                 self.mtf_pivots = mtf_for_focus
                 # Same day + same symbol: keep the strikes already chosen (levels frozen for the session)
                 if (self.daily_focus and self._focus_date == datetime.now().strftime("%Y-%m-%d")
-                        and getattr(self, "_focus_symbol", None) == symbol):
+                        and getattr(self, "_focus_symbol", None) == symbol
+                        and getattr(self, "_focus_zones", None) == strike_zones_sig()):
                     f_calc = self.daily_focus
                 else:
                     f_calc = select_daily_4_focus_strikes(mtf_for_focus, step)
@@ -4354,6 +4442,7 @@ class FeedEngine:
                 self.focus_1h = f_calc.get("1H", {})
                 self._focus_date = datetime.now().strftime("%Y-%m-%d")
                 self._focus_symbol = symbol
+                self._focus_zones = strike_zones_sig()
                 for _s in f_calc.get("all_focus", []):
                     if _s > 0: targets.add(_s)
                 pairs = {(str(t), int(k)) for t, k in (f_calc.get("focus_pairs") or []) if k}
@@ -6139,9 +6228,11 @@ class FeedEngine:
                 now_dt       = datetime.now()
                 today_date   = now_dt.strftime("%Y-%m-%d")
                 _market_open = False   # levels are locked for the session — no 09:16 re-calculation
+                _zones_changed = getattr(self, "_focus_zones", None) not in (None, strike_zones_sig())
                 _need_refresh = (
                     today_date != today_focus_date                           # new day
                     or (_market_open and _mkt_open_refresh_date != today_date)  # 09:16 AM trigger
+                    or _zones_changed                                        # strike zones changed
                 )
 
                 # New session while the app kept running (overnight or STOP/START): clear every
@@ -6156,7 +6247,10 @@ class FeedEngine:
                         step = get_symbol_step(symbol, getattr(self, "exchange", "NFO"))
                         # Retain existing focus if already computed for today (stops 1H strikes from shifting)
                         same_day = (self.daily_focus and self._focus_date == today_date
-                                    and getattr(self, "_focus_symbol", symbol) == symbol)
+                                    and getattr(self, "_focus_symbol", symbol) == symbol
+                                    and not _zones_changed)
+                        if _zones_changed:
+                            print("[STRIKE ZONES] Strike zones changed — picking the strikes again")
                         if same_day:
                             focus = self.daily_focus
                         else:
@@ -6168,11 +6262,14 @@ class FeedEngine:
                             self.focus_1h       = focus.get("1H", {})
                             self._focus_date    = today_date
                             self._focus_symbol  = symbol
+                            self._focus_zones   = strike_zones_sig()
                             self._alert_strikes = set()
-                        # New day while running: subscribe the new pivot strikes
+                        # New day (or new strike zones) while running: subscribe the new pivot strikes
                         new_set = {x for x in focus.get("all_focus", []) if x > 0}
+                        new_pairs = {(str(t), int(k)) for t, k in (focus.get("focus_pairs") or [])}
                         subscribed = {m["strike"] for m in self.token_to_meta.values()}
-                        if (not same_day and new_set and not new_set.issubset(subscribed)
+                        sub_pairs = {(m["opt_type"], int(m["strike"])) for m in self.token_to_meta.values()}
+                        if (not same_day and new_set and (not new_set.issubset(subscribed) or new_pairs != sub_pairs)
                                 and getattr(self, "_prep_args", None)):
                             try:
                                 print(f"[PIVOT] New session strikes {sorted(new_set)} — re-subscribing WebSocket")
@@ -6191,8 +6288,8 @@ class FeedEngine:
                             )
                         f15 = focus.get("15M", {})
                         f1h = focus.get("1H", {})
-                        print(f"[PIVOT] 15M strikes: BUY CE {f15.get('CE1')} (index {f15.get('ce_level')}) | BUY PE {f15.get('PE1')} (index {f15.get('pe_level')})")
-                        print(f"[PIVOT] 1H strikes:  BUY CE {f1h.get('CE1')} (index {f1h.get('ce_level')}) | BUY PE {f1h.get('PE1')} (index {f1h.get('pe_level')})")
+                        print(f"[PIVOT] 15M strikes: BUY CE {f15.get('ce_strikes')} (zones {f15.get('ce_level')}) | BUY PE {f15.get('pe_strikes')} (zones {f15.get('pe_level')})")
+                        print(f"[PIVOT] 1H strikes:  BUY CE {f1h.get('ce_strikes')} (zones {f1h.get('ce_level')}) | BUY PE {f1h.get('pe_strikes')} (zones {f1h.get('pe_level')})")
                         focus_msg = (
                             f"15M Focus: CE {f15.get('CE1')},{f15.get('CE2')} | PE {f15.get('PE1')},{f15.get('PE2')} -- "
                             f"1H: CE {f1h.get('CE1')},{f1h.get('CE2')} | PE {f1h.get('PE1')},{f1h.get('PE2')}"

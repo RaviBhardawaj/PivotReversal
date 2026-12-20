@@ -213,3 +213,10 @@ table.dash tr.hl-hold>td{background-color:rgba(133,206,209,.07)}table.dash tr.hl
 .el-sum::-webkit-details-marker{display:none}
 .el-now{font-size:12px;color:var(--tx)}.el-now b{color:var(--c);font-weight:700}
 .el-hint{margin-left:auto}.el-hide,.el-card[open] .el-show{display:none}.el-card[open] .el-hide{display:inline}
+
+/* strike zones card */
+.sz-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:10px}
+.sz-grid .chip{display:inline-flex;flex-direction:column;align-items:center;min-height:40px;padding:3px 10px;line-height:1.15}
+.sz-grid .chip small{font:500 10.5px var(--mono,monospace);color:var(--mut)}
+.sz-grid .chip.a small{color:#e3f6f6}
+@media (max-width:900px){.sz-grid{grid-template-columns:1fr}}

@@ -3196,51 +3196,85 @@ def get_tv_multi_timeframe_pivots(symbol: str = "NIFTY", force_refresh: bool = F
     piv_weekly = {}
     src_used = []
 
-    # 1. 15-Minute candles -> 15M pivot (last 25 completed bars = the last full session)
-    try:
-        bars, src = underlying_bars(symbol, "15", days=7)
-        h15, l15, c15 = _completed(bars)
-        if h15:
-            n15 = min(25, len(h15))
-            piv_15m = _calc_fib(max(h15[-n15:]), min(l15[-n15:]), c15[-1])
-            src_used.append(f"15M {src}")
-    except Exception as e:
-        print(f"[PIVOTS] {symbol} 15-minute candles unavailable: {e}")
+    # TradingView "Pivots Auto" (Fibonacci): a 15-minute chart uses the DAILY pivot (previous
+    # completed session's H/L/C), a 1-hour chart the WEEKLY pivot (previous completed calendar
+    # week's H/L/C). So 15M = Daily pivot and 1H = Weekly pivot, from the index's daily candles.
+    # (Until 20 Dec the 1H pivot used the last 35 hourly bars, a rolling 5 days, not the
+    # calendar week TradingView draws.)
+    def _by_session(bars):
+        """Completed sessions from intraday bars: [(date, H, L, C)], oldest first."""
+        days = {}
+        for t, o, h, l, c in bars:
+            if h <= 0 or l <= 0 or c <= 0:
+                continue
+            if not _after_close and t.date() >= _now.date():
+                continue
+            d = days.setdefault(t.date(), [h, l, c, t])
+            d[0], d[1] = max(d[0], h), min(d[1], l)
+            if t >= d[3]:
+                d[2], d[3] = c, t
+        return [(k, v[0], v[1], v[2]) for k, v in sorted(days.items())]
 
-    # 2. 1-Hour candles -> 1H pivot (last 35 completed bars = the last 5 sessions)
-    try:
-        bars, src = underlying_bars(symbol, "60", days=14)
-        h60, l60, c60 = _completed(bars)
-        if h60:
-            n60 = min(35, len(h60))
-            piv_1h = _calc_fib(max(h60[-n60:]), min(l60[-n60:]), c60[-1])
-            src_used.append(f"1H {src}")
-    except Exception as e:
-        print(f"[PIVOTS] {symbol} 1-hour candles unavailable: {e}")
+    def _week_done(today_date):
+        return today_date.weekday() >= 5 or (today_date.weekday() == 4 and _after_close)
 
-    # 3. Daily candles -> Daily and Weekly pivots (context only)
+    def _last_week(sessions, today_date):
+        """H/L/C of the last completed calendar week from [(date, H, L, C)]."""
+        by_wk = {}
+        for d, h, l, c in sessions:
+            by_wk.setdefault(d.isocalendar()[:2], []).append((d, h, l, c))
+        cur_wk = today_date.isocalendar()[:2]
+        done = [k for k in sorted(by_wk) if k < cur_wk or (k == cur_wk and _week_done(today_date))]
+        if not done:
+            return None
+        wk = by_wk[done[-1]]
+        return max(x[1] for x in wk), min(x[2] for x in wk), wk[-1][3]
+
+    piv_15m = {}
+    piv_1h  = {}
+    piv_daily = {}
+    piv_weekly = {}
+    src_used = []
+    today_date = _now.date()
+
+    # 1. Daily candles -> Daily pivot (= 15M) and Weekly pivot (= 1H)
     try:
         bars, src = underlying_bars(symbol, "D", days=40)
-        daily_c = [{"date": t.date(), "high": h, "low": l, "close": c} for t, o, h, l, c in bars if h > 0 and l > 0 and c > 0]
-        if daily_c:
-            today_date = _now.date()
-            comp_d = [x for x in daily_c if x["date"] < today_date or _after_close]
-            if comp_d:
-                piv_daily = _calc_fib(comp_d[-1]["high"], comp_d[-1]["low"], comp_d[-1]["close"])
-                by_wk = {}
-                for x in comp_d:
-                    by_wk.setdefault(x['date'].isocalendar()[:2], []).append(x)
-                wk_keys = sorted(by_wk.keys())
-                cur_wk = today_date.isocalendar()[:2]
-                week_done = today_date.weekday() >= 5 or (today_date.weekday() == 4 and _after_close)
-                done_keys = [k for k in wk_keys if k < cur_wk or (k == cur_wk and week_done)]
-                use_w = done_keys[-1] if done_keys else wk_keys[-1]
-                wkc = by_wk[use_w]
-                piv_weekly = _calc_fib(max(x["high"] for x in wkc), min(x["low"] for x in wkc), wkc[-1]["close"])
+        sessions = [(t.date(), h, l, c) for t, o, h, l, c in bars
+                    if h > 0 and l > 0 and c > 0 and (t.date() < today_date or _after_close)]
+        if sessions:
+            piv_daily = _calc_fib(*sessions[-1][1:])
+            wk = _last_week(sessions, today_date)
+            if wk:
+                piv_weekly = _calc_fib(*wk)
+            src_used.append(f"daily {src} ({sessions[-1][0]})")
     except Exception as e:
         print(f"[PIVOTS] {symbol} daily candles unavailable: {e}")
+
+    # 2. Backup when the daily candles are missing: the same sessions rebuilt from intraday bars
+    if not piv_daily:
+        try:
+            bars, src = underlying_bars(symbol, "15", days=7)
+            ses = _by_session(bars)
+            if ses:
+                piv_daily = _calc_fib(*ses[-1][1:])
+                src_used.append(f"15-minute {src} ({ses[-1][0]})")
+        except Exception as e:
+            print(f"[PIVOTS] {symbol} 15-minute candles unavailable: {e}")
+    if not piv_weekly:
+        try:
+            bars, src = underlying_bars(symbol, "60", days=14)
+            wk = _last_week(_by_session(bars), today_date)
+            if wk:
+                piv_weekly = _calc_fib(*wk)
+                src_used.append(f"1-hour {src}")
+        except Exception as e:
+            print(f"[PIVOTS] {symbol} 1-hour candles unavailable: {e}")
+    piv_15m = dict(piv_daily) if piv_daily else {}
+    piv_1h = dict(piv_weekly) if piv_weekly else {}
+
     if src_used:
-        print(f"[PIVOTS] {symbol} 15M/1H pivots from {', '.join(src_used)}")
+        print(f"[PIVOTS] {symbol} 15M (daily) / 1H (weekly) pivots from {', '.join(src_used)}")
 
     # If fetch failed or partial, fallback to cached pivots for this symbol
     if not piv_15m and cached_pivots and "15-Min" in cached_pivots:
@@ -5098,6 +5132,8 @@ class FeedEngine:
 
     def _on_data_impl(self, wsapp, message):
         self._last_tick_time = time.time()
+        if isinstance(message, dict) and message.get("source") == "DHAN" and getattr(self, "data_source", "") == "DHAN":
+            self._dhan_got_tick, self._dhan_drops = True, 0
         self._is_connected = True
         if not isinstance(message,dict): return
         token=str(message.get("token",""))
@@ -5300,6 +5336,7 @@ class FeedEngine:
         """
         self._ws_gen = getattr(self, "_ws_gen", 0) + 1
         gen = self._ws_gen
+        self._dhan_got_tick = False          # set by the first Dhan price on this socket
         try:
             sws = self._make_socket(self.data_source)
         except Exception as e:
@@ -5343,6 +5380,23 @@ class FeedEngine:
         threading.Thread(target=_run, daemon=True).start()
         return sws
 
+    def _dhan_plan_ok(self) -> bool:
+        """Ask Dhan for one price over REST before opening its WebSocket: with no Data APIs plan
+        it answers 806 / DH-902 at once, and Angel takes over without a reconnect loop."""
+        try:
+            ad = _dhan_data_login()
+            r = ad._http.post("https://api.dhan.co/v2/marketfeed/ltp", json={"IDX_I": [13]},
+                              headers=ad._headers(), timeout=8)
+            txt = r.text[:300]
+            if is_dhan_plan_error(txt) or r.status_code in (401, 403):
+                self._dhan_failed(f"no Data APIs plan ({txt[:120]})")
+                return False
+        except Exception as e:
+            if is_dhan_plan_error(e) or "login" in str(e).lower():
+                self._dhan_failed(e)
+                return False
+        return True
+
     def _dhan_failed(self, why):
         """Dhan's feed cannot be used (no Data APIs plan, login refused, or it kept failing):
         Angel One's WebSocket takes over until the feed is restarted."""
@@ -5376,7 +5430,12 @@ class FeedEngine:
                 if not self.running:
                     return
                 fails = getattr(self, "_ws_fail_count", 0)
-                if self.data_source == "DHAN" and (fails + 1 >= DHAN_FAILOVER_FAILS or is_dhan_plan_error(reason)):
+                if self.data_source == "DHAN" and not getattr(self, "_dhan_got_tick", False):
+                    # Dhan accepts the socket and then drops it when the account has no Data
+                    # APIs plan: count drops with no price in between (a connect resets fails)
+                    self._dhan_drops = getattr(self, "_dhan_drops", 0) + 1
+                if self.data_source == "DHAN" and (fails + 1 >= DHAN_FAILOVER_FAILS or is_dhan_plan_error(reason)
+                                                   or getattr(self, "_dhan_drops", 0) >= DHAN_FAILOVER_FAILS):
                     self._dhan_failed(reason)
                     fails = 0
                 # Back-off: 2s, 4s, 8s ... capped at 30s
@@ -5452,7 +5511,11 @@ class FeedEngine:
         self._ws_fail_count = 0
         self._reconnect_pending = False
         self.dhan_backup_on = False
+        self._dhan_drops = 0
+        self._dhan_got_tick = False
         self.data_source = get_live_source()
+        if self.data_source == "DHAN":
+            self._dhan_plan_ok()           # no Data APIs plan -> Angel at once
         print(f"[FEED] Live prices from the {self.data_source.title()} WebSocket")
         self.sws = self._new_ws()
         if not self._ws_watchdog_thread or not self._ws_watchdog_thread.is_alive():

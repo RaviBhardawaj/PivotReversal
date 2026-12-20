@@ -57,21 +57,26 @@ app = importlib.util.module_from_spec(_spec); _spec.loader.exec_module(app)
 W = tempfile.mkdtemp(); app.BASE_DIR = W; app._DATA_SETTINGS_FILE = os.path.join(W, "data_settings.json")
 app.time.sleep = lambda s: None
 
-# 3. 4 BUY strikes per timeframe: CE on R1/R2, PE on S1/S2; no P-zone or R3/S3 strikes
-f = app.select_focus_strikes_from_pivots({"P": 25700, "R1": 25780, "R2": 25830, "R3": 25910,
-                                          "S1": 25620, "S2": 25570, "S3": 25490}, 50)
-assert f["all_4"] == [25550, 25600, 25800, 25850] and f["all_6"] == f["all_4"], f["all_4"]
-assert f["buy_pairs"] == [("CE", 25800), ("CE", 25850), ("PE", 25550), ("PE", 25600)], f["buy_pairs"]
-assert app.strike_levels(25800, f) == {"R1"} and app.strike_levels(25700, f) == set()
-mtf = {"15-Min": {"P": 25700, "R1": 25780, "R2": 25830, "S1": 25620, "S2": 25570},
-       "1-Hour": {"P": 25500, "R1": 25700, "R2": 25900, "S1": 25300, "S2": 25100}}
+# 3. 4 BUY strikes in all: 15M CE at the S2 strike + PE at the R2 strike; 1H CE at S1 + PE at R1
+piv15 = {"P": 25700, "R1": 25780, "R2": 25830, "R3": 25910, "S1": 25620, "S2": 25570, "S3": 25490}
+f = app.select_focus_strikes_from_pivots(piv15, 50, "15-Min")
+assert f["buy_pairs"] == [("CE", 25550), ("PE", 25850)] and f["all_4"] == [25550, 25850], f["buy_pairs"]
+assert app.strike_levels(25550, f) == {"S2"} and app.strike_levels(25850, f) == {"R2"} and app.strike_levels(25700, f) == set()
+f1 = app.select_focus_strikes_from_pivots({"P": 25500, "R1": 25700, "R2": 25900, "S1": 25300, "S2": 25100}, 50, "1-Hour")
+assert f1["buy_pairs"] == [("CE", 25300), ("PE", 25700)], f1["buy_pairs"]
+mtf = {"15-Min": piv15, "1-Hour": {"P": 25500, "R1": 25700, "R2": 25900, "S1": 25300, "S2": 25100}}
 fo = app.select_daily_4_focus_strikes(mtf, 50)
-assert len(fo["focus_pairs"]) == 8 and ("CE", 25700) in fo["focus_pairs"] and ("PE", 25700) not in fo["focus_pairs"]
-print("3 four BUY strikes per timeframe (2 CE + 2 PE), nothing else: OK")
+assert fo["focus_pairs"] == [("CE", 25300), ("CE", 25550), ("PE", 25700), ("PE", 25850)], fo["focus_pairs"]
+assert sorted(fo["all_focus"]) == [25300, 25550, 25700, 25850]
+print("3 four BUY strikes: 15M CE@S2 PE@R2, 1H CE@S1 PE@R1: OK")
 
 # 4. sources: Dhan and Angel only, Dhan first
 assert set(app.LEVEL_SOURCES) == {"DHAN", "ANGEL"} and set(app.LIVE_SOURCES) == {"DHAN", "ANGEL"}
 assert app.get_live_source() == "DHAN" and app.get_level_source() == "DHAN"
+app.write_json_file(app._DATA_SETTINGS_FILE, {"live_source": "ANGEL"})       # saved before Dhan + Angel only
+assert app.get_live_source() == "DHAN"
+app.set_live_source("ANGEL"); assert app.get_live_source() == "ANGEL"
+app.set_live_source("DHAN")
 assert not os.path.exists(os.path.join(ROOT, "nse_feed.py"))
 src = open(os.path.join(ROOT, "Options-angel_live-ok.py")).read()
 assert "yahoo" not in src.lower() and "nse_feed" not in src

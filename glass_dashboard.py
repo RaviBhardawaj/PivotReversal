@@ -682,8 +682,7 @@ class GlassDashboard:
             items = []
             for stk in sorted(set(f.get("all_4", []))):
                 lvs = m.strike_levels(stk, f)
-                types = ("CE", "PE") if (lvs & {"P", "PN"}) or not lvs else \
-                    tuple(t for t in ("CE", "PE") if (t == "CE" and lvs & {"R1", "R2"}) or (t == "PE" and lvs & {"S1", "S2"}))
+                types = tuple(t for t, k in (f.get("buy_pairs") or []) if int(k) == stk) or ("CE", "PE")
                 trade_tf = "15M / 1H" if stk in both else ("15M Intraday" if tf == "15M" else "1H Structure")
                 for t in types:
                     why = m.strike_selection_reason(sel, {"Timeframe": trade_tf, "Type": t, "Symbol": sym, "Strike": stk},

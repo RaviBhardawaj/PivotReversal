@@ -58,8 +58,10 @@ all checks should pass (on a weekend the WebSocket connects but sends no prices)
 
 ## Strikes traded
 
-- Only the **15M** and **1H** index pivots pick strikes: per timeframe **2 CE** (R1, R2 strikes) and
-  **2 PE** (S1, S2 strikes), BUY only. No P-zone or R3/S3 strikes; only these contracts are subscribed.
+- **4 strikes in all**, BUY only, from the index's **15M** and **1H** pivots:
+  - 15M: **CALL at the S2 strike**, **PUT at the R2 strike**
+  - 1H: **CALL at the S1 strike**, **PUT at the R1 strike**
+  Only these 4 contracts (plus the index) are subscribed.
 - **SELL is Off** and every SELL strike is hidden until you switch SELL on (R2 or R1) in the
   **Entry levels** card. Switching it Off hides them again.
 

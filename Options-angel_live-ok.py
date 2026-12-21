@@ -6069,14 +6069,14 @@ class FeedEngine:
         # Rename sheet tab if needed
         try:
             if not SHEET_SUFFIX.strip() and ws.title != f"{symbol} Scanner":
-                spreadsheet.batch_update({"requests": [{"updateSheetProperties": {
-                    "properties": {"sheetId": ws.id, "title": f"{symbol} Scanner"},
-                    "fields": "title"
-                }}]})
+                # update_title also renames the local worksheet object: writes go to the tab's
+                # range by its title, so a stale title fails with "Unable to parse range"
+                ws.update_title(f"{symbol} Scanner")
         except Exception as e:
             print(f"Sheet rename note: {e}")
 
         self.ws = ws
+        self._spreadsheet = spreadsheet
 
         # One-time fresh start: wipe every tab once (old forward-test / order data was inaccurate).
         # The marker is shared by every instance (BASE_DIR), and a second instance (Crude, its own
@@ -7855,8 +7855,19 @@ class FeedEngine:
                         if now_t - getattr(self, '_last_sheet_write_ts', 0.0) < 6.0:
                             return
                         self._last_sheet_write_ts = now_t
-                        ws.update(grid)
+                        ws.update(values=grid, range_name="A1")
                     except Exception as ex:
+                        if "Unable to parse range" in str(ex):
+                            # the tab was renamed (NIFTY <-> CRUDEOIL Scanner): pick it up by its id
+                            try:
+                                fresh = self._spreadsheet.get_worksheet_by_id(ws.id)
+                                if fresh is not None:
+                                    self.ws = fresh
+                                    fresh.update(values=grid, range_name="A1")
+                                    print(f"[SHEET] scanner tab is now '{fresh.title}' — writing there")
+                                    return
+                            except Exception as ex2:
+                                ex = ex2
                         if "429" in str(ex) or "Quota" in str(ex):
                             self._quota_backoff_until = time.time() + 60.0
                             print("[SHEET] Google Sheets 429 quota reached — pausing sheet updates for 60s")

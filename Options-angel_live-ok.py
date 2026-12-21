@@ -6079,13 +6079,15 @@ class FeedEngine:
         self.ws = ws
 
         # One-time fresh start: wipe every tab once (old forward-test / order data was inaccurate).
-        _reset_marker = os.path.join(DATA_DIR, ".sheet_reset_done")
+        # The marker is shared by every instance (BASE_DIR), and a second instance (Crude, its own
+        # data folder) never wipes: on 21 Dec the Crude engine's first start cleared NIFTY's tabs.
+        _reset_marker = os.path.join(BASE_DIR, ".sheet_reset_done")
         _reset_tag = "fresh_20261007"
         try:
             _done = open(_reset_marker).read().strip() if os.path.exists(_reset_marker) else ""
         except Exception:
             _done = ""
-        if _done != _reset_tag:
+        if _done != _reset_tag and not SHEET_SUFFIX.strip() and DATA_DIR == BASE_DIR:
             try:
                 for _s in spreadsheet.worksheets():
                     _s.clear()

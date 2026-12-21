@@ -33,6 +33,10 @@ Source: `Options-angel_live-ok.py`. `StrategyStrikeState` runs the state machine
 - A change applies from the next setup: a setup still forming restarts on the new level; an open trade keeps its entry, SL and targets. After an SL the one re-entry uses the side's level.
 - The app prints `[START] Entry levels: CE BUY … | PE BUY … | SELL …` when it starts, and `[ENTRY LEVELS] …` on each change.
 
+**Fast reclaim buy (AJ, 21 Dec, `FAST_RECLAIM_BUY`, on).** Once price has **touched** the BUY level (its low reaches the level) and then trades back above it, the BUY is taken at once near the level. There is no wait for a 5-minute candle to close, and the app does not buy at that candle's high. Entry price = the level, SL = LL, and the same no-chase room applies (1% above the level, or up to 30% of the risk and below T1). If price runs further first, the app waits for it to come back near the level. If it falls below the level again, it is a new sweep with a new LL. A setup that only came within 1% of the level without touching it still uses the confirmation-candle steps below.
+
+**Far entry skip (AJ, 21 Dec, `BUY_SKIP_FAR_ENTRY`, on).** When the confirmation candle's high is already at or above the level's first target (P for S1, S1 for S2), no trade is taken. Example: 25600 PE, S1 28.26, P 78.45, confirmation high 94.80.
+
 The rest of this section describes the structure as first written for S2 (used when the switch is off: S2, or S1 when S2 ≤ 0.05).
 1. **Sweep.** LTP trades below the level, or comes within 1% of it.
    - State becomes `SWEEP_S2`, and the lowest price is recorded as **LL**.

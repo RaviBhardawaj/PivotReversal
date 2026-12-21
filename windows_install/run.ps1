@@ -31,8 +31,18 @@ function Find-Python {
 
 $Py = Find-Python
 if (-not $Py) {
+    & (Join-Path $PSScriptRoot 'install.ps1')
+    $Py = Find-Python
+}
+if (-not $Py) {
     Write-Host 'Python 3 not found. Run the Windows install line again (see README), or install Python 3.12 from python.org.' -ForegroundColor Yellow
     Read-Host 'Press Enter to close'; exit 1
+}
+# First run from a fresh folder: packages missing or no .env -> run the setup once.
+& $Py -c "import SmartApi, dotenv, pandas, websocket" 2>$null
+if ($LASTEXITCODE -ne 0 -or -not (Test-Path (Join-Path $App '.env'))) {
+    Write-Host 'First run on this PC: running setup (Python packages, .env, Desktop shortcut)...' -ForegroundColor Cyan
+    & (Join-Path $PSScriptRoot 'install.ps1')
 }
 if (-not (Test-Path (Join-Path $App '.env'))) {
     Write-Host ".env not found in $App (Angel One / Dhan keys are needed). Copy it from your Mac or fill in .env.example and save it as .env." -ForegroundColor Yellow

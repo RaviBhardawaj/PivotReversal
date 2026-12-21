@@ -6,11 +6,11 @@ import json
 import requests
 
 from .base import (BrokerAdapter, BrokerError, OrderStatus, FILLED, PENDING, REJECTED,
-                   CANCELLED, tick_round, to_float)
+                   CANCELLED, tick_round, inst_tick, to_float)
 
 _TYPE = {"MARKET": "MARKET", "LIMIT": "LIMIT", "SL": "STOPLIMIT"}
 _PRODUCT = {"INTRADAY": "MIS", "CARRY": "NRML"}
-_SEG = {"NFO": "NSEFO", "BFO": "BSEFO"}
+_SEG = {"NFO": "NSEFO", "BFO": "BSEFO", "MCX": "MCXFO"}
 JAINAM_ROOT = "https://jtrade.jainam.in:5000"     # Jainam XTS (retail); another XTS broker → set XTS_ROOT_URL
 
 
@@ -103,8 +103,8 @@ class XTSAdapter(BrokerAdapter):
             "timeInForce": "DAY",
             "disclosedQuantity": 0,
             "orderQuantity": int(qty),
-            "limitPrice": tick_round(price) if order_type != "MARKET" else 0,
-            "stopPrice": tick_round(trigger) if order_type == "SL" else 0,
+            "limitPrice": tick_round(price, inst_tick(inst)) if order_type != "MARKET" else 0,
+            "stopPrice": tick_round(trigger, inst_tick(inst)) if order_type == "SL" else 0,
             "orderUniqueIdentifier": tag or "pivot",
             "clientID": self._client_id(),
         }
@@ -121,8 +121,8 @@ class XTSAdapter(BrokerAdapter):
             "modifiedOrderType": _TYPE[order_type],
             "modifiedOrderQuantity": int(qty),
             "modifiedDisclosedQuantity": 0,
-            "modifiedLimitPrice": tick_round(price) if order_type != "MARKET" else 0,
-            "modifiedStopPrice": tick_round(trigger) if order_type == "SL" else 0,
+            "modifiedLimitPrice": tick_round(price, inst_tick(inst)) if order_type != "MARKET" else 0,
+            "modifiedStopPrice": tick_round(trigger, inst_tick(inst)) if order_type == "SL" else 0,
             "modifiedTimeInForce": "DAY",
             "orderUniqueIdentifier": tag or "pivot",
             "clientID": self._client_id(),

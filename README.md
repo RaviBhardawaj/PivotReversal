@@ -61,12 +61,35 @@ Run the same line again to update; replaced files are backed up and your `.json`
 | Windows launcher | Mac equivalent |
 |---|---|
 | `Start Glass Dashboard.bat` (Desktop: Trap Reversal) | `run_glass_dashboard.command` |
+| `Start Crude Oil.bat` | `run_crude_dashboard.command` |
 | `Start Option Chain.bat` | `run_option_chain.command` / `run.sh` |
 | `Dhan API Check.bat` | `dhan_api_check.command` |
 | `Test Connections.bat` | `test_connections.command` |
 
 They keep the PC awake and restart the app after a crash, like the Mac scripts. Alerts beep instead of
 showing a macOS banner.
+
+## Crude Oil (MCX) options
+
+Crude Oil options trade with exactly the NIFTY strategy (15M / 1H pivot strikes from the CRUDEOIL
+near-month future, option levels from the previous session's candle, S1/S2 fast-reclaim BUY, SL = LL,
+the same targets, entry levels, strike zones and order settings), on MCX's own clock:
+
+| | NIFTY | Crude Oil |
+|---|---|---|
+| Session | 09:15-15:30 | 09:00-23:55 (23:30 while the US is on summer time) |
+| Square-off / no new entries | 15:00 | 30 min before the close (23:25 now) |
+| Next session's levels and orders | 15:45 | 3 min after the close (23:58 now) |
+
+Start it next to the NIFTY dashboard: **`run_crude_dashboard.command`** (Mac) or **`Start Crude Oil.bat`**
+(Windows). It opens http://127.0.0.1:8781 with CRUDEOIL selected and keeps its own trades, orders, levels
+and plans in `instances/CRUDEOIL/` and its own Google Sheet tabs (`Forward Test CRUDE`, `Orders Log CRUDE`, ...).
+Press START, then turn AUTO-TRADE on when you want live orders.
+
+- Order quantity for MCX is sent as a number of **lots** (1 = one 100-barrel lot). If your broker rejects
+  it as "not a multiple of the lot size", set `MCX_QTY_IN_UNITS=1` in `.env`. Crude option prices use the 0.10 tick.
+- Your Dhan / Angel account needs the MCX (commodity) segment enabled.
+- MCX holidays go in `trading_calendar.py` (`HOLIDAYS["MCX"]`) or `market_holidays.json`.
 
 ## Market data: Dhan first, Angel One as backup (nothing else)
 

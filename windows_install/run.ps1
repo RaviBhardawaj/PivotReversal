@@ -1,5 +1,6 @@
 # Windows launcher used by the .bat files next to the app (keeps the PC awake, restarts after a crash).
 #   glass    -> glass_server.py   (dashboard on http://127.0.0.1:8780)
+#   crude    -> glass_server.py for MCX Crude Oil options (http://127.0.0.1:8781, own data in instances\CRUDEOIL)
 #   scanner  -> Options-angel_live-ok.py (Tk launcher window)
 #   dhan     -> dhan_api_check.py (read-only Dhan check)
 #   test     -> test_connections.py (logins only)
@@ -49,10 +50,19 @@ if (-not (Test-Path (Join-Path $App '.env'))) {
     Read-Host 'Press Enter to close'; exit 1
 }
 
+if ($What -eq 'crude') {
+    # Crude Oil runs as a second dashboard next to NIFTY: own port, own trades/orders/levels and sheet tabs
+    $env:PIVOT_SYMBOL = 'CRUDEOIL'
+    $env:PIVOT_EXCHANGE = 'MCX'
+    $env:PIVOT_DATA_DIR = 'instances\CRUDEOIL'
+    $env:PIVOT_SHEET_SUFFIX = 'CRUDE'
+    if (-not $env:GLASS_DASHBOARD_PORT) { $env:GLASS_DASHBOARD_PORT = '8781' }
+}
 switch ($What) {
     'scanner' { $Script = 'Options-angel_live-ok.py'; $Title = 'Trap Reversal - Option Chain' }
     'dhan'    { $Script = 'dhan_api_check.py';        $Title = 'Dhan API check' }
     'test'    { $Script = 'test_connections.py';      $Title = 'Test connections' }
+    'crude'   { $Script = 'glass_server.py';          $Title = 'Trap Reversal - Crude Oil (MCX)' }
     default   { $Script = 'glass_server.py';          $Title = 'Trap Reversal - Glass Dashboard' }
 }
 $Host.UI.RawUI.WindowTitle = $Title
@@ -62,7 +72,7 @@ if ($What -eq 'dhan' -or $What -eq 'test') {
     & $Py $Script
     Read-Host 'Press Enter to close'; exit
 }
-if ($What -eq 'glass') { Write-Host "  URL    : http://127.0.0.1:$(if ($env:GLASS_DASHBOARD_PORT) { $env:GLASS_DASHBOARD_PORT } else { 8780 })/" }
+if ($What -eq 'glass' -or $What -eq 'crude') { Write-Host "  URL    : http://127.0.0.1:$(if ($env:GLASS_DASHBOARD_PORT) { $env:GLASS_DASHBOARD_PORT } else { 8780 })/" }
 Write-Host ''
 
 # Keep Windows awake (no sleep, screen on) while this window is open, like caffeinate on the Mac.

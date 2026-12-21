@@ -24,7 +24,7 @@ from datetime import datetime
 W=tempfile.mkdtemp()
 _src=os.path.join(os.path.dirname(os.path.abspath(__file__)),"..","Options-angel_live-ok.py")
 _spec=importlib.util.spec_from_file_location("app",_src); app=importlib.util.module_from_spec(_spec); _spec.loader.exec_module(app)
-app.BASE_DIR=W
+app.BASE_DIR=W; app.DATA_DIR=W
 app.STRIKE_PIVOT_CACHE=os.path.join(W,"strike_pivot_cache.json")
 app.STRIKE_PIVOT_NEXT_CACHE=os.path.join(W,"strike_pivot_cache_next.json")
 app._DATA_SETTINGS_FILE=os.path.join(W,"data_settings.json")

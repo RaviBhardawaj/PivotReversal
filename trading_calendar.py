@@ -3,7 +3,7 @@ trading_calendar.py — market sessions, closes and the next trading day, per sy
 
 One place for "when does this market close" and "which day is the next session", so the
 next-day levels and next-day orders work the same way for every exchange (NSE / BSE index
-options now; other exchanges such as MCX add their session here).
+options and MCX Crude Oil options).
 
 Holidays: the weekend is never a session. Exchange holidays come from HOLIDAYS below plus an
 optional market_holidays.json next to the app:
@@ -26,57 +26,106 @@ HOLIDAYS_FILE = os.path.join(BASE_DIR, "market_holidays.json")
 SESSIONS = {
     "NSE": (dt_time(9, 15), dt_time(15, 30)),
     "BSE": (dt_time(9, 15), dt_time(15, 30)),
+    # MCX (Crude Oil options): 09:00-23:30 IST while the US is on summer time, 23:55 in the US
+    # winter (MCX_WINTER_CLOSE, see session_times)
+    "MCX": (dt_time(9, 0), dt_time(23, 30)),
 }
+MCX_WINTER_CLOSE = dt_time(23, 55)
 DEFAULT_EXCHANGE = "NSE"
+# The exchange of this app instance: used when no symbol is given (set by the app when the feed
+# starts; a Crude Oil instance sets "MCX")
+ACTIVE_EXCHANGE = None
 # symbols that do not trade on the default exchange
-SYMBOL_EXCHANGE = {"SENSEX": "BSE", "BANKEX": "BSE"}
+SYMBOL_EXCHANGE = {"SENSEX": "BSE", "BANKEX": "BSE",
+                   "CRUDEOIL": "MCX", "CRUDEOILM": "MCX", "NATURALGAS": "MCX", "NATGASMINI": "MCX",
+                   "GOLD": "MCX", "GOLDM": "MCX", "SILVER": "MCX", "SILVERM": "MCX"}
+# app exchange codes (segments) -> calendar exchange
+SEGMENT_EXCHANGE = {"NFO": "NSE", "NSE": "NSE", "BFO": "BSE", "BSE": "BSE", "MCX": "MCX"}
 # Levels switch to the next session this long after the close (the closing tick has to land first)
 ROLL_AFTER_CLOSE = timedelta(minutes=5)
 # The next session's levels and orders are built this long after the close
 BUILD_AFTER_CLOSE = timedelta(minutes=15)
+# MCX closes 5 minutes before midnight: its roll / build come sooner so they stay on the same day
+AFTER_CLOSE_BY_EXCHANGE = {"MCX": (timedelta(minutes=2), timedelta(minutes=3))}
 
 # Exchange holidays that fall on a weekday (the weekend is skipped anyway)
 HOLIDAYS = {
     "NSE": {"2026-12-25"},
     "BSE": {"2026-12-25"},
+    "MCX": {"2026-12-25"},
 }
 
 _file_cache = {"mtime": None, "data": {}}
 
 
+def set_active_exchange(exchange):
+    """The exchange of this app instance (app segment such as NFO / MCX, or NSE / BSE / MCX)."""
+    global ACTIVE_EXCHANGE
+    ACTIVE_EXCHANGE = SEGMENT_EXCHANGE.get(str(exchange or "").upper()) if exchange else None
+
+
 def exchange_of(symbol) -> str:
-    return SYMBOL_EXCHANGE.get(str(symbol or "").upper(), DEFAULT_EXCHANGE)
+    """Calendar exchange of a symbol. A segment code (NFO / BFO / MCX) is accepted too; no symbol
+    means the exchange of this app instance (NSE unless it was set)."""
+    sym = str(symbol or "").upper()
+    if not sym:
+        return ACTIVE_EXCHANGE or DEFAULT_EXCHANGE
+    if sym in SEGMENT_EXCHANGE:
+        return SEGMENT_EXCHANGE[sym]
+    return SYMBOL_EXCHANGE.get(sym, DEFAULT_EXCHANGE)
 
 
-def session_times(symbol=None):
-    """(open, close) of the symbol's session."""
-    return SESSIONS.get(exchange_of(symbol), SESSIONS[DEFAULT_EXCHANGE])
+def us_summer_time(d: date) -> bool:
+    """True when the US is on daylight time on d (2nd Sunday of March to 1st Sunday of November)."""
+    def nth_sunday(y, m, n):
+        x = date(y, m, 1)
+        x += timedelta(days=(6 - x.weekday()) % 7)
+        return x + timedelta(days=7 * (n - 1))
+    return nth_sunday(d.year, 3, 2) <= d < nth_sunday(d.year, 11, 1)
 
 
-def market_close_time(symbol=None) -> dt_time:
-    return session_times(symbol)[1]
+def session_times(symbol=None, day: date = None):
+    """(open, close) of the symbol's session on day (default today; only MCX's close depends on it)."""
+    ex = exchange_of(symbol)
+    o, c = SESSIONS.get(ex, SESSIONS[DEFAULT_EXCHANGE])
+    if ex == "MCX" and not us_summer_time(day or date.today()):
+        c = MCX_WINTER_CLOSE
+    return o, c
 
 
-def market_open_time(symbol=None) -> dt_time:
-    return session_times(symbol)[0]
+def market_close_time(symbol=None, day: date = None) -> dt_time:
+    return session_times(symbol, day)[1]
 
 
-def levels_roll_time(symbol=None) -> dt_time:
+def market_open_time(symbol=None, day: date = None) -> dt_time:
+    return session_times(symbol, day)[0]
+
+
+def _after_close(symbol, which: int, day: date = None) -> dt_time:
+    """close + the roll (which=0) / build (which=1) delay, kept on the same day (max 23:59)."""
+    deltas = AFTER_CLOSE_BY_EXCHANGE.get(exchange_of(symbol), (ROLL_AFTER_CLOSE, BUILD_AFTER_CLOSE))
+    c = datetime.combine(date(2000, 1, 1), market_close_time(symbol, day))
+    t = c + deltas[which]
+    if t.date() != c.date():
+        return dt_time(23, 59)
+    return t.time()
+
+
+def levels_roll_time(symbol=None, day: date = None) -> dt_time:
     """From this time on a trading day the app shows the next session's levels."""
-    c = market_close_time(symbol)
-    return (datetime.combine(date(2000, 1, 1), c) + ROLL_AFTER_CLOSE).time()
+    return _after_close(symbol, 0, day)
 
 
-def next_day_build_time(symbol=None) -> dt_time:
-    """When the next session's levels and orders are built on a trading day (15:45 for NSE)."""
-    c = market_close_time(symbol)
-    return (datetime.combine(date(2000, 1, 1), c) + BUILD_AFTER_CLOSE).time()
+def next_day_build_time(symbol=None, day: date = None) -> dt_time:
+    """When the next session's levels and orders are built on a trading day (15:45 for NSE,
+    3 minutes after the close for MCX)."""
+    return _after_close(symbol, 1, day)
 
 
 def is_next_day_build_time(now: datetime, symbol=None) -> bool:
     """True from next_day_build_time on a trading day, and all day at the weekend / on a holiday
     (so an app started then still gets the next session's levels and orders)."""
-    return (not is_trading_day(now.date(), symbol)) or now.time() >= next_day_build_time(symbol)
+    return (not is_trading_day(now.date(), symbol)) or now.time() >= next_day_build_time(symbol, now.date())
 
 
 def _file_holidays() -> dict:
@@ -134,14 +183,14 @@ def last_trading_day(d: date, symbol=None) -> date:
 def is_after_close(now: datetime, symbol=None) -> bool:
     """True once the day's session is complete: after the close on a trading day, and all day
     at the weekend or on a holiday."""
-    return (not is_trading_day(now.date(), symbol)) or now.time() >= market_close_time(symbol)
+    return (not is_trading_day(now.date(), symbol)) or now.time() >= market_close_time(symbol, now.date())
 
 
 def session_date(now: datetime, symbol=None) -> date:
     """The session the strike levels are for: today until the roll time on a trading day,
     otherwise the next trading day."""
     d = now.date()
-    if is_trading_day(d, symbol) and now.time() < levels_roll_time(symbol):
+    if is_trading_day(d, symbol) and now.time() < levels_roll_time(symbol, now.date()):
         return d
     return next_trading_day(d, symbol)
 
@@ -150,6 +199,6 @@ def next_session_date(now: datetime, symbol=None) -> date:
     """The session the next-day plan is for: tomorrow's (next trading day's) session once
     today's has closed, today's session before its close."""
     d = now.date()
-    if is_trading_day(d, symbol) and now.time() < market_close_time(symbol):
+    if is_trading_day(d, symbol) and now.time() < market_close_time(symbol, now.date()):
         return d
     return next_trading_day(d, symbol)

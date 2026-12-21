@@ -3,7 +3,7 @@
 import time
 
 from .base import (BrokerAdapter, BrokerError, OrderStatus, FILLED, PENDING, REJECTED,
-                   CANCELLED, tick_round, to_float)
+                   CANCELLED, tick_round, inst_tick, to_float)
 
 _TYPE = {"MARKET": "MARKET", "LIMIT": "LIMIT", "SL": "STOPLOSS_LIMIT"}
 _PRODUCT = {"INTRADAY": "INTRADAY", "CARRY": "CARRYFORWARD"}
@@ -99,8 +99,8 @@ class AngelAdapter(BrokerAdapter):
             "ordertype": _TYPE[order_type],
             "producttype": _PRODUCT.get(product, "INTRADAY"),
             "duration": "DAY",
-            "price": str(tick_round(price)) if order_type != "MARKET" else "0",
-            "triggerprice": str(tick_round(trigger)) if order_type == "SL" else "0",
+            "price": str(tick_round(price, inst_tick(inst))) if order_type != "MARKET" else "0",
+            "triggerprice": str(tick_round(trigger, inst_tick(inst))) if order_type == "SL" else "0",
             "squareoff": "0",
             "stoploss": "0",
             "quantity": str(int(qty)),

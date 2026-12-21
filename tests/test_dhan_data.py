@@ -54,7 +54,7 @@ print("2 index ticks mapped to the app's spot token, frames split, disconnect co
 # ── the app ──
 _spec = importlib.util.spec_from_file_location("app", os.path.join(ROOT, "Options-angel_live-ok.py"))
 app = importlib.util.module_from_spec(_spec); _spec.loader.exec_module(app)
-W = tempfile.mkdtemp(); app.BASE_DIR = W; app._DATA_SETTINGS_FILE = os.path.join(W, "data_settings.json")
+W = tempfile.mkdtemp(); app.BASE_DIR = W; app.DATA_DIR = W; app._DATA_SETTINGS_FILE = os.path.join(W, "data_settings.json")
 app.time.sleep = lambda s: None
 
 # 3. strike zones: default 15M CALL@S2 / PUT@R2, 1H CALL@S1 / PUT@R1; any zones can be ticked
@@ -164,7 +164,7 @@ HLC = {14: (100, 90, 95), 15: (110, 92, 105), 16: (108, 96, 100), 17: (104, 85, 
        21: (120, 98, 118), 22: (125, 115, 121), 23: (130, 119, 128)}
 app.underlying_bars = lambda sym, iv, days=10, now=None: ([(d, 0, *HLC[d.day]) for d in days_list], "Dhan") if iv == "D" else ([], "Dhan")
 days_list = days
-app.BASE_DIR = W
+app.BASE_DIR = W; app.DATA_DIR = W
 for fdt in (datetime(2026, 12, 23, 10, 0),):
     FakeDT2 = type("FakeDT2", (datetime,), {"now": classmethod(lambda cls, tz=None: fdt)})
     app.datetime = FakeDT2

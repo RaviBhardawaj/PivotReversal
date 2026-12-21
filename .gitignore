@@ -48,3 +48,6 @@ reports/
 entry_levels.json
 dhan_api_check_result.json
 strike_zones.json
+
+# Second app instance (Crude Oil): its own trades, orders and caches
+instances/

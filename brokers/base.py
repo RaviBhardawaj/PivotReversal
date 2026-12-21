@@ -41,6 +41,16 @@ def tick_round(px: float, tick: float = 0.05) -> float:
     return round(round(px / tick) * tick, 2)
 
 
+def inst_tick(inst) -> float:
+    """Price tick of a contract: inst['tick'] when the app knows it (Crude Oil options 0.10),
+    else 0.05 (NSE/BSE index options)."""
+    try:
+        t = float((inst or {}).get("tick") or 0)
+    except (TypeError, ValueError):
+        t = 0.0
+    return t if t > 0 else 0.05
+
+
 def to_float(v, default=0.0):
     try:
         if isinstance(v, str):

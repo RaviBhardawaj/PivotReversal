@@ -171,21 +171,17 @@ class OtherSymbolsRequest(BaseModel):
 PLANS_FILE = os.path.join(BASE_DIR, "next_day_plans.json")
 ALERT_TRACKER = set()
 
-def get_next_trading_date(base_date=None, after_market_close=True):
+def get_next_trading_date(base_date=None, after_market_close=True, symbol=None):
     """
-    Returns YYYY-MM-DD for the next actual trading session.
-    Skips Saturday (weekday 5) and Sunday (weekday 6).
+    Returns YYYY-MM-DD for the next actual trading session: the weekend and exchange holidays
+    (trading_calendar) are skipped. Before the symbol's close on a trading day that is today.
     """
+    import trading_calendar as tcal
     if base_date is None:
-        now_dt = datetime.now()
-        base_date = now_dt.date()
-        if now_dt.weekday() < 5 and (now_dt.hour < 15 or (now_dt.hour == 15 and now_dt.minute < 30)):
-            after_market_close = False
-            
-    target = base_date + timedelta(days=1) if after_market_close else base_date
-    while target.weekday() >= 5:  # Skip Saturday (5) & Sunday (6)
-        target += timedelta(days=1)
-    return target.strftime("%Y-%m-%d")
+        return tcal.next_session_date(datetime.now(), symbol).strftime("%Y-%m-%d")
+    if not after_market_close and tcal.is_trading_day(base_date, symbol):
+        return base_date.strftime("%Y-%m-%d")
+    return tcal.next_trading_day(base_date, symbol).strftime("%Y-%m-%d")
 
 def get_current_trading_date():
     """Returns the trading date for the current/most recent session."""

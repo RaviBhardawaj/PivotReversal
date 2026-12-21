@@ -539,7 +539,20 @@ class GlassDashboard:
             cdata = m.read_json_file(m.STRIKE_PIVOT_NEXT_CACHE)
             if not (cdata.get("symbol") == sym and cdata.get("date", "") > datetime.now().strftime("%Y-%m-%d")):
                 cdata = m.read_json_file(m.STRIKE_PIVOT_CACHE)
-            strikes_dict = cdata.get("strikes", {}) or {}
+                strikes_dict = cdata.get("strikes", {}) or {}
+            else:
+                # After the close both caches hold the next session's levels; a strike the
+                # session cache already has from the official daily candle wins over one the
+                # next cache rebuilt from 1-minute candles (what TradingView shows is the official one)
+                strikes_dict = dict(cdata.get("strikes", {}) or {})
+                ses = m.read_json_file(m.STRIKE_PIVOT_CACHE)
+                if ses.get("symbol") == sym and ses.get("date") == cdata.get("date"):
+                    for t, v in (ses.get("strikes") or {}).items():
+                        cur = strikes_dict.get(t)
+                        if not isinstance(v, dict) or v.get("source") in m.ONE_MIN_SOURCES:
+                            continue
+                        if not cur or cur.get("source") in m.ONE_MIN_SOURCES:
+                            strikes_dict[t] = v
             if not strikes_dict:
                 strikes_dict = feed.fetch_and_map_all_strikes(sym, exp, force_fetch=False) or {}
         mode = mode or ("PLAN" if nd_plan.get("setups") else "15M")
@@ -587,7 +600,7 @@ class GlassDashboard:
             for stp in nd_plan.get("setups", []):
                 sl = _f(stp.get("sl"))
                 plan_setup_row(f"Plan ({stp.get('timeframe', 'Intraday')})", stp,
-                               strike_data(stp.get("type", "CE"), stp.get("strike", 0)),
+                               strike_data(stp.get("type", "CE"), stp.get("strike", 0)) or stp.get("levels"),
                                sl if stp.get("side") == "BUY" else 0, sl if stp.get("side") == "SELL" else 0)
         else:
             wanted = []

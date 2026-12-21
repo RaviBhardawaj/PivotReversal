@@ -351,6 +351,14 @@ def session_close_time(exchange: str = None) -> dt_time:
     return session_times(exchange)["close"]
 
 
+def trade_square_off_time(trade: dict) -> dt_time:
+    """Square-off time of the exchange the trade is on (Crude/MCX 23:25, NIFTY 15:00), whatever
+    exchange this app instance is switched to right now."""
+    trade = trade or {}
+    ex = str(trade.get('Exchange') or '').upper() or get_symbol_exchange(trade.get('Symbol', ''))
+    return eod_square_off_time(ex)
+
+
 def eod_square_off_time(exchange: str = None) -> dt_time:
     return session_times(exchange)["square_off"]
 
@@ -2487,6 +2495,7 @@ class ForwardTestTracker:
         self._seed_closed_cache = None
         self._restored_ids      = self._restore_snapshot()
         self._init_file()
+        self._void_early_square_offs()
 
     def set_allowed_expiries(self, expiries):
         """Restrict new entries to these expiries (None or empty = no restriction), and take
@@ -2561,6 +2570,60 @@ class ForwardTestTracker:
         except Exception as e:
             print(f"[FWD TEST] Could not save open trades: {e}")
 
+    def _void_early_square_offs(self):
+        """Undo today's square-offs that came before the trade's own exchange time, such as a
+        Crude (MCX) trade closed at NIFTY's 3 PM while MCX still trades until 23:25. The row is
+        dropped, so the catch-up adds the trade again from its entry and keeps watching it."""
+        now = datetime.now()
+        day = now.strftime('%Y-%m-%d')
+        try:
+            with open(self.filepath, 'r', newline='') as f:
+                rows = list(csv.reader(f))
+        except Exception:
+            return []
+        if len(rows) < 2:
+            return []
+        head = rows[0]
+        keep, dropped = [head], []
+        live = {t.get('Trade_ID'): t for t in self.get_active_trades()}
+        for r in rows[1:]:
+            d = dict(zip(head, r))
+            if d.get('Trade_ID') in live:     # restored as open: the row goes back to ACTIVE below
+                keep.append(r)
+                continue
+            sq = trade_square_off_time(d)
+            why = str(d.get('Exit_Reason', ''))
+            if (d.get('Date') == day and d.get('Status') == 'CLOSED' and 'Square-off' in why
+                    and now.time() < sq and str(d.get('Exit_Time', '')) < sq.strftime('%H:%M:%S')):
+                dropped.append(d)
+                continue
+            keep.append(r)
+        for tid, t in live.items():
+            if any(r and r[0] == tid and 'CLOSED' in r for r in rows[1:]):
+                self._update_trade_in_file(t)
+        if not dropped:
+            return []
+        try:
+            tmp = self.filepath + ".tmp"
+            with open(tmp, 'w', newline='') as f:
+                csv.writer(f).writerows(keep)
+            os.replace(tmp, self.filepath)
+        except Exception as e:
+            print(f"[FWD TEST] Could not undo early square-offs: {e}")
+            return []
+        ids = {d.get('Trade_ID') for d in dropped}
+        self._closed_today = [c for c in self._closed_today if c.get('Trade_ID') not in ids]
+        for d in dropped:
+            strike = int(_safe_float(d.get('Strike', 0)))
+            for k in [k for k in self._closed_keys_today
+                      if d.get('Type') in k and strike in k and d.get('Action') in k and day in k
+                      and (len(k) < 5 or not d.get('Symbol') or k[0] == d.get('Symbol'))]:
+                self._closed_keys_today.discard(k)
+            print(f"♻️  [FWD TEST] {d.get('Symbol')} {d.get('Type')} {d.get('Strike')} was squared off at "
+                  f"{d.get('Exit_Time')} before its {trade_square_off_time(d).strftime('%H:%M')} close — "
+                  f"undone, the catch-up adds it again from its entry")
+        return dropped
+
     def _restore_snapshot(self):
         """Reload today's open trades after a restart. Returns the restored Trade_IDs."""
         try:
@@ -2569,27 +2632,37 @@ class ForwardTestTracker:
         except Exception:
             return set()
         now = datetime.now()
-        if d.get("date") != now.strftime('%Y-%m-%d') or now.time() >= eod_square_off_time():
-            # The app was not running at 3 PM: close those trades at the last price seen,
-            # so every entry has an exit and the day's points add up.
-            for t in d.get("active", []):
-                if t.get('Status') != 'ACTIVE':
-                    continue
-                e = _safe_float(t.get('Entry_Price', 0))
-                px = _safe_float(t.get('Current_Price', 0)) or e
-                pnl = round((px - e) if t.get('Action') == 'BUY' else (e - px), 2)
-                t.update({'Exit_Price': round(px, 2), 'Exit_Time': eod_square_off_time().strftime('%H:%M:%S'), 'PnL_Pts': pnl, 'Live_PnL': pnl,
-                          'Exit_Reason': 'EOD 3PM Square-off @ last LTP (app off at 3 PM)', 'Status': 'CLOSED'})
-                self._update_trade_in_file(t)
-                print(f"⏰ [FWD TEST] {t.get('Action')} {t.get('Type')} {t.get('Strike')} closed at last LTP "
-                      f"{px:.2f} (app was off at 3 PM) | PnL:{pnl:+.2f}")
-            if d.get("date") == now.strftime('%Y-%m-%d'):
+        same_day = d.get("date") == now.strftime('%Y-%m-%d')
+        # Each trade by its own exchange's square-off: NIFTY 15:00, Crude (MCX) 23:25.
+        # The app was not running then: close it at the last price seen, so every entry
+        # has an exit and the day's points add up.
+        still_open = []
+        for t in d.get("active", []):
+            if t.get('Status') != 'ACTIVE':
+                continue
+            sq = trade_square_off_time(t)
+            if same_day and now.time() < sq:
+                still_open.append(t)
+                continue
+            e = _safe_float(t.get('Entry_Price', 0))
+            px = _safe_float(t.get('Current_Price', 0)) or e
+            pnl = round((px - e) if t.get('Action') == 'BUY' else (e - px), 2)
+            t.update({'Exit_Price': round(px, 2), 'Exit_Time': sq.strftime('%H:%M:%S'), 'PnL_Pts': pnl, 'Live_PnL': pnl,
+                      'Exit_Reason': f'EOD {hhmm(sq)} Square-off @ last LTP (app off at {hhmm(sq)})', 'Status': 'CLOSED'})
+            self._update_trade_in_file(t)
+            if same_day:
+                d.setdefault("closed_today", []).append(dict(t))
+            print(f"⏰ [FWD TEST] {t.get('Action')} {t.get('Type')} {t.get('Strike')} closed at last LTP "
+                  f"{px:.2f} (app was off at {hhmm(sq)}) | PnL:{pnl:+.2f}")
+        if not still_open:
+            if same_day:
                 self._closed_today = list(d.get("closed_today", []))
             try:
                 os.remove(self.state_file)
             except OSError:
                 pass
             return set()
+        d["active"] = still_open
         tup = lambda k: tuple(int(x) if isinstance(x, float) and x.is_integer() else x for x in k)
         self._closed_keys_today = {tup(k) for k in d.get("closed_keys", [])}
         self._sl_hit_count = {tup(k): int(n) for k, n in d.get("sl_counts", [])}
@@ -3019,11 +3092,16 @@ class ForwardTestTracker:
         LiveOrderManager unless paper_only. Returns list of closed trade dicts.
         """
         closed = []
+        now_t = datetime.now().time()
         for t in self.get_active_trades():
+            sq = trade_square_off_time(t)
+            if now_t < sq:
+                continue      # e.g. a Crude (MCX) trade at NIFTY's 3 PM: it squares off at 23:25
             cmp_px = _safe_float(t.get('Current_Price', 0)) or _safe_float(t.get('Entry_Price', 0))
             opt_type, strike, exp = t.get('Type'), t.get('Strike'), t.get('Expiry', '')
             sym = t.get('Symbol', '')
-            res = self.manual_close(opt_type, strike, cmp_px, reason=reason, expiry=exp, symbol=sym)
+            why = reason.replace('3PM', hhmm(sq)).replace('3 PM', hhmm(sq))
+            res = self.manual_close(opt_type, strike, cmp_px, reason=why, expiry=exp, symbol=sym)
             if res:
                 closed.append(res)
         if closed:
@@ -7686,15 +7764,16 @@ class FeedEngine:
 
                 # ── 3:00 PM intraday square-off: close all open trades at CMP ──
                 _is_weekday = now_dt.weekday() < 5
-                if (_is_weekday and eod_square_off_time() <= now_dt.time() <= session_close_time()
-                        and getattr(self, '_eod_sq_done_date', None) != today_date):
+                # each open trade at its own exchange's time (NIFTY 15:00, Crude 23:25)
+                if (_is_weekday and loop % 10 == 0 and any(
+                        now_dt.time() >= trade_square_off_time(t) for t in self.forward_tracker.get_active_trades())):
                     self._eod_sq_done_date = today_date
                     try:
                         _sq = self.forward_tracker.eod_square_off("EOD 3PM Square-off @ CMP")
                         for _c in _sq:
                             self.alert_mgr.send_exit_alert(_c)
                         if status_cb:
-                            status_cb(f"⏰ 3:00 PM square-off — {len(_sq)} trade(s) closed at CMP")
+                            status_cb(f"⏰ Square-off — {len(_sq)} trade(s) closed at CMP")
                         self._last_ft_sync_ts = 0.0
                         self.sync_forward_test_to_sheet()
                     except Exception as _sq_err:
@@ -9559,7 +9638,8 @@ class ControlPanel:
         _eod_date = _now_eod.strftime("%Y-%m-%d")
 
         # 1. 3:00 PM: Square off all open intraday trades at CMP if SL/Targets not hit
-        if _is_weekday and _now_eod.time() >= eod_square_off_time() and getattr(self, '_ui_eod_sq_done', None) != _eod_date:
+        if _is_weekday and any(_now_eod.time() >= trade_square_off_time(t)
+                               for t in feed.forward_tracker.get_active_trades()):
             self._ui_eod_sq_done = _eod_date
             try:
                 _sq = feed.forward_tracker.eod_square_off("EOD 3PM Square-off @ CMP")
@@ -9567,7 +9647,7 @@ class ControlPanel:
                     self._set_status(f"⏰ 3:00 PM Square-off: {len(_sq)} trade(s) closed at CMP", "#ffd700")
                     feed.sync_forward_test_to_sheet()
                     feed.sync_multi_symbol_sheet()
-                    print(f"\n[EOD UI] ⏰ 15:00:00 → Squared off {len(_sq)} open trade(s) at CMP")
+                    print(f"\n[EOD UI] ⏰ {_now_eod:%H:%M:%S} → Squared off {len(_sq)} open trade(s) at CMP")
             except Exception as _sq_err:
                 print(f"[EOD UI 3PM] Square-off error: {_sq_err}")
 

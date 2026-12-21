@@ -106,6 +106,13 @@ c = by.get(7750, {})
 check(c.get("Status") == "CLOSED" and "SL" in str(c.get("Exit_Reason")), f"7750 CE booked as SL hit ({c.get('Exit_Reason')})")
 check(("CRUDEOIL", "CE", 7750, EXP) not in f.forward_tracker.active_trades, "7750 CE not left open")
 check(not orders, "no broker order for caught-up trades")
+# HH shown for a trade is the high AFTER entry, not the strike's day high before it
+tr = f.forward_tracker.active_trades[("CRUDEOIL", "CE", 7600, EXP)]
+st_hh = app.StrategyStrikeState("CE", 7600, expiry=EXP, mode="BUY"); st_hh.day_high = 999.0
+hh = app.post_entry_extreme(f.forward_tracker, st_hh, "BUY", "CRUDEOIL", "CE", 7600, EXP)
+check(hh == round(tr["Trade_High"], 2) and hh < 300, f"HH after entry {hh} (trade high), not the day high 999")
+check(app.post_entry_extreme(f.forward_tracker, st_hh, "BUY", "CRUDEOIL", "PE", 7400, EXP) == 0.0,
+      "no trade: HH stays the day high (0 from the helper)")
 again = f.catch_up_missed_entries("CRUDEOIL", now=NOW, fetch_bars=lambda s, e, k, o, d, tok, ex: BARS[k])
 check(again == [], "a second run adds nothing")
 

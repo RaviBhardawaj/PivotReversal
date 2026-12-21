@@ -78,6 +78,13 @@ When S2 > 0.05, the **first** buy try is at **S1**, with exactly the S2 structur
 - Switch: `S1_CONTINUATION_BUY = False` in `Options-angel_live-ok.py` goes back to buying at S2 only.
 - Log lines start with `[S1 FIRST]`; the app prints `S1-first BUY is ON` when it starts.
 
+**Late START catch-up (AJ, 21 Dec).** When the app is started after the open (NIFTY or Crude), each traded
+BUY strike's 1-minute candles from the open are replayed through the same rules once its levels are loaded.
+A setup that already fired goes into the live trades at its entry price, SL and targets (Order_ID
+`CAUGHT UP: ...`), then is walked through the candles after the entry: one that already hit its SL or T5 is
+booked as closed, one still running carries on live. No broker order is sent for it, because price has
+already moved away from the entry. Log lines start with `[CATCH-UP]`.
+
 ## 4. SELL entry, resistance side (mirror image)
 1. **Sweep.** LTP goes above R2, or comes within 1% of it. The highest price is recorded as **HH**.
 2. **Rejection.** LTP drops back below R2.

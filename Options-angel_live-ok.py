@@ -2653,8 +2653,9 @@ class ForwardTestTracker:
                   t3: float = 0.0, t4: float = 0.0, t5: float = 0.0,
                   opt_piv: dict = None, timeframe: str = "15M Intraday",
                   token: str = "", exchange: str = "NFO", expiry: str = "", levels=None,
-                  bid: float = 0.0, ask: float = 0.0):
+                  bid: float = 0.0, ask: float = 0.0, place_order: bool = True):
         """Log a new trade entry with Timeframe, Expiry, and High/Low tracking.
+        place_order=False records the trade without a broker order (late-start catch-up).
         opt_piv: option Fibonacci pivots at time of entry (used to record S2/R2 entry zone).
         timeframe: '15M Intraday', '1H Structure' or '15M / 1H'.
         token: Angel One instrument token (needed for live order execution).
@@ -2751,7 +2752,7 @@ class ForwardTestTracker:
               f"| SL:{sl:.1f} | T1:{t1:.1f} T2:{t2:.1f} T3:{t3:.1f} T4:{t4:.1f} T5:{t5:.1f} | {zone_str}")
 
         # ── Live/Paper Order Placement ─────────────────────────────────
-        if not self.paper_only:
+        if not self.paper_only and place_order:
             try:
                 trade['Order_ID'] = live_order_manager.place_order(trade, levels, bid=bid, ask=ask)
             except Exception as oe:
@@ -2920,6 +2921,51 @@ class ForwardTestTracker:
             if c.get('Date', today) == today:
                 out[c.get('Trade_ID')] = c
         return list(out.values())
+
+    def has_trade_today(self, symbol, opt_type, strike, expiry, action="BUY", day=None) -> bool:
+        """True when this contract already has a trade on that side today (open or closed)."""
+        day = day or datetime.now().strftime('%Y-%m-%d')
+        strike = int(strike)
+        for t in list(self.active_trades.values()):
+            if (t.get('Action') == action and t.get('Type') == opt_type and int(_safe_float(t.get('Strike', 0))) == strike
+                    and (t.get('Expiry', '') or '') == (expiry or '') and t.get('Date', day) == day):
+                return True
+        if (symbol, opt_type, strike, expiry, action, day) in self._closed_keys_today:
+            return True
+        try:
+            with open(self.filepath, 'r', newline='') as f:
+                for r in csv.DictReader(f):
+                    if (r.get('Date') == day and r.get('Action') == action and r.get('Type') == opt_type
+                            and int(_safe_float(r.get('Strike', 0))) == strike
+                            and (not expiry or f"_{expiry}_" in str(r.get('Trade_ID', '')))
+                            and (not symbol or r.get('Symbol') == symbol)):
+                        return True
+        except Exception:
+            pass
+        return False
+
+    def close_replayed(self, trade: dict):
+        """Book a trade that replay_trade_bars closed (SL / T5 / square-off already in the candles):
+        it leaves the open trades and goes to today's closed trades, the CSV and the snapshot."""
+        for k in list(self.active_trades.keys()):
+            if self.active_trades[k] is trade or self.active_trades[k].get('Trade_ID') == trade.get('Trade_ID'):
+                self.active_trades.pop(k, None)
+        day = trade.get('Date') or datetime.now().strftime('%Y-%m-%d')
+        sym, ot, stk, exp = trade.get('Symbol', ''), trade.get('Type', ''), trade.get('Strike'), trade.get('Expiry', '')
+        close_key = (sym, ot, stk, exp, trade['Action'], day) if exp else (sym, ot, stk, trade['Action'], day)
+        # same rule as a live exit: after the first SL one re-entry is allowed, otherwise the side is done
+        if "SL Hit" in str(trade.get('Exit_Reason', '')):
+            self._sl_hit_count[close_key] = self._sl_hit_count.get(close_key, 0) + 1
+            block = self._sl_hit_count[close_key] >= 2
+        else:
+            block = True
+        if block:
+            if exp:
+                self._closed_keys_today.add(close_key)
+            self._closed_keys_today.add((ot, stk, trade['Action'], day))
+        self._closed_today.append(dict(trade))
+        self._update_trade_in_file(trade)
+        self._save_snapshot()
 
     def seed_state(self, st, symbol=""):
         """A new strike state picks up today's trade on that strike after a restart (same strike,
@@ -4463,6 +4509,41 @@ def load_next_day_plan(symbol: str, now: datetime = None) -> dict:
 # ═══════════════════════════════════════════════════════════
 # FEED ENGINE
 # ═══════════════════════════════════════════════════════════
+def option_minute_bars(symbol, expiry, strike, opt_type, day, token="", exch=None, now=None):
+    """Today's 1-minute candles of one option, from the session open: Dhan first, Angel One
+    (by exchange token) as the backup. [(datetime, o, h, l, c), ...] oldest first."""
+    errs = []
+    try:
+        bars = dhan_minute_bars(symbol, expiry, strike, opt_type, day)
+        if bars:
+            return [(t.replace(tzinfo=None) if getattr(t, "tzinfo", None) else t, o, h, l, c) for t, o, h, l, c in bars]
+    except Exception as e:
+        errs.append(f"Dhan: {e}")
+    if token:
+        exch = exch or get_symbol_exchange(symbol)
+        st = session_times(exch)
+        to = (now or datetime.now()).strftime("%H:%M") if day == datetime.now().strftime("%Y-%m-%d") else hhmm(st["close"])
+        params = {"exchange": exch, "symboltoken": str(token), "interval": "ONE_MINUTE",
+                  "fromdate": f"{day} {hhmm(st['open'])}", "todate": f"{day} {to}"}
+        try:
+            out = []
+            for r in _angel_candle_rows(params):
+                try:
+                    out.append((datetime.strptime(r[0][:19], "%Y-%m-%dT%H:%M:%S"),) + tuple(r[1:5]))
+                except ValueError:
+                    continue
+            if out:
+                return sorted(out)
+        except Exception as e:
+            errs.append(f"Angel: {e}")
+    if errs:
+        raise RuntimeError("; ".join(errs))
+    return []
+
+
+CATCH_UP_NOTE = "CAUGHT UP: entry {t} before START (rule replay of 1-min candles, no broker order)"
+
+
 class FeedEngine:
     def __init__(self):
         self.live_data          = {}
@@ -4701,6 +4782,9 @@ class FeedEngine:
 
         # Return primary (first) expiry filter_df for backwards compat
         self.exchange = exchange   # store for log_entry calls
+        # Started after the open: setups that already fired today go into the live trades
+        if is_live_market_open() and datetime.now().time() > _t_add(market_open_time(), 1):
+            self.catch_up_async(symbol)
         return all_filter_dfs[0], primary_atm, step
 
     # ── Reversal order mapping helpers ─────────────────────────────────────
@@ -6024,6 +6108,134 @@ class FeedEngine:
             finally:
                 self._orders_sync_busy = False
         threading.Thread(target=_bg, daemon=True).start()
+
+    def catch_up_missed_entries(self, symbol: str, now: datetime = None, fetch_bars=None) -> list:
+        """Late START (the app started after the open): every traded BUY strike's 1-minute candles
+        from the open are replayed through the same StrategyStrikeState rules. A setup that
+        already fired is added to the live trades at its entry price, with its SL and targets,
+        then walked through the candles after the entry, so a trade that already hit its SL / T5
+        is booked as closed and one still running carries on live from here.
+        No broker order is sent for it: the price has already moved away from the entry.
+        Returns the trades it recorded."""
+        now = now or datetime.now()
+        if not is_live_market_open(now) or now.time() >= eod_square_off_time():
+            return []
+        fetch_bars = fetch_bars or option_minute_bars
+        day = now.strftime("%Y-%m-%d")
+        tracker = self.forward_tracker
+        daily_focus = self.daily_focus or {}
+        f15 = self.focus_15m or daily_focus.get("15M", {}) or {}
+        f1h = self.focus_1h or daily_focus.get("1H", {}) or {}
+        f15_set = set(f15.get("all_4", []) + f15.get("all_6", []))
+        f1h_set = set(f1h.get("all_4", []) + f1h.get("all_6", []))
+        pairs = {(str(t), int(k)) for t, k in (daily_focus.get("focus_pairs") or []) if k}
+        done = []
+        for tok, meta in list(self.token_to_meta.items()):
+            opt, stk, exp = meta.get("opt_type"), int(meta.get("strike") or 0), meta.get("expiry", "") or ""
+            if opt not in ("CE", "PE") or not stk or (pairs and (opt, stk) not in pairs):
+                continue
+            tf = ("15M / 1H" if stk in f15_set and stk in f1h_set else
+                  "15M Intraday" if stk in f15_set else "1H Structure" if stk in f1h_set else "")
+            if not tf or not tracker.expiry_allowed(exp):
+                continue
+            if mapped_strikes_mgr and mapped_strikes_mgr.is_restricted_mode() \
+                    and not mapped_strikes_mgr.is_strike_active(symbol, stk, opt):
+                continue
+            if tracker.has_trade_today(symbol, opt, stk, exp, "BUY", day):
+                continue
+            piv = self.strike_pivots.get(str(tok))
+            if not piv:
+                continue
+            try:
+                bars = fetch_bars(symbol, exp, stk, opt, day, tok, getattr(self, "exchange", None))
+            except Exception as e:
+                print(f"[CATCH-UP] {opt} {stk} {exp}: 1-min candles unavailable ({str(e)[:120]})")
+                continue
+            o_t = market_open_time()
+            bars = [b for b in (bars or []) if b[0].strftime("%Y-%m-%d") == day
+                    and o_t <= b[0].time() and b[0] <= now]
+            if not bars:
+                continue
+            st = StrategyStrikeState(opt, stk, expiry=exp, mode="BUY")
+            dh = dl = 0.0
+            fire_i, fire_px = None, 0.0
+            for i, (t, o, h, l, c) in enumerate(bars):
+                dh = max(dh, h)
+                dl = l if not dl else min(dl, l)
+                for px in ((o, l, h, c) if c >= o else (o, h, l, c)):
+                    st.update_tick(px, piv, t, opt_high=dh, opt_low=dl)
+                    if st.state == "CONFIRMED_BUY":
+                        fire_px = px
+                        break
+                if st.state == "CONFIRMED_BUY":
+                    fire_i = i
+                    break
+            if fire_i is None or not st.targets:
+                continue
+            t_fire = bars[fire_i][0]
+            if t_fire.time() >= eod_square_off_time():
+                continue
+            entry = round(st.entry_price or fire_px, 2)
+            tg = (list(st.targets) + [0.0] * 5)[:5]
+            trade = tracker.log_entry(symbol, opt, stk, "BUY", entry, st.entry_sl or st.sl, *tg,
+                                      opt_piv=piv, timeframe=tf, token=str(tok),
+                                      exchange=getattr(self, "exchange", "NFO"), expiry=exp,
+                                      levels=strike_levels_tf(stk, f15, f1h), place_order=False)
+            if not trade:
+                continue
+            trade['Entry_Time'] = t_fire.strftime('%H:%M:%S')
+            trade['Order_ID'] = CATCH_UP_NOTE.format(t=t_fire.strftime('%H:%M'))
+            trade['Entry_Reason'] = f"BUY {st.trigger_level or ''} Reclaim ({tf}) - caught up after START".replace("  ", " ")
+            walk = dict(trade)
+            res = replay_trade_bars(walk, bars[fire_i:], eod=eod_square_off_time())
+            if res:
+                trade.update({k: res[k] for k in ('Trade_High', 'Trade_Low', 'Max_Pts', 'Target_Hit', 'SL', 'Exit_Price',
+                                                  'Exit_Time', 'Exit_Reason', 'PnL_Pts', 'Live_PnL', 'Status') if k in res})
+                tracker.close_replayed(trade)
+                print(f"⏪ [CATCH-UP] BUY {opt} {stk} {exp} [{tf}] @ {entry} at {trade['Entry_Time']}: "
+                      f"already closed, {trade['Exit_Reason']} @ {trade['Exit_Price']} | PnL {trade['PnL_Pts']:+.2f}")
+            else:
+                last = bars[-1][4]
+                for k in ('Trade_High', 'Trade_Low', 'Target_Hit', 'SL', 'Status'):
+                    if k in walk:
+                        trade[k] = walk[k]
+                trade['Current_Price'] = round(last, 2)
+                trade['Live_PnL'] = trade['PnL_Pts'] = round(last - entry, 2)
+                trade['Max_Pts'] = round(max(0.0, trade.get('Trade_High', entry) - entry), 2)
+                tracker._update_trade_in_file(trade)
+                tracker._save_snapshot()
+                print(f"⏪ [CATCH-UP] BUY {opt} {stk} {exp} [{tf}] @ {entry} at {trade['Entry_Time']} added to live trades "
+                      f"(SL {trade['SL']}, T1 {tg[0]}, now {last}) - no broker order")
+            with self.lock:     # the live state picks the trade up (seed_state) instead of a fresh setup
+                for key in ((opt, stk, exp, "BUY"), (opt, stk, exp), (opt, stk)):
+                    self.strategy_states.pop(key, None)
+            done.append(trade)
+        if done:
+            self._last_ft_sync_ts = 0.0
+        return done
+
+    def catch_up_async(self, symbol: str, wait_s: int = 180):
+        """Run catch_up_missed_entries in the background once the strike levels are loaded."""
+        if getattr(self, "_catch_up_running", False):
+            return
+        self._catch_up_running = True
+
+        def _run():
+            try:
+                t0 = time.time()
+                while time.time() - t0 < wait_s:
+                    toks = [t for t, m in self.token_to_meta.items() if m.get("symbol", symbol) == symbol]
+                    if toks and all(str(t) in self.strike_pivots for t in toks):
+                        break
+                    time.sleep(5)
+                done = self.catch_up_missed_entries(symbol)
+                print(f"[CATCH-UP] {symbol}: {len(done)} setup(s) that fired before START added from their entry price"
+                      if done else f"[CATCH-UP] {symbol}: no setup fired before START")
+            except Exception as e:
+                print(f"[CATCH-UP] note: {e}")
+            finally:
+                self._catch_up_running = False
+        threading.Thread(target=_run, daemon=True).start()
 
     def backfill_abandoned_async(self, delay=0):
         """Finish trades left ABANDONED by an app restart from Dhan 1-minute candles (background)."""

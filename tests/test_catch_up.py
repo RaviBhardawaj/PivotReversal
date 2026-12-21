@@ -1,6 +1,7 @@
 """Late START catch-up (AJ, 21 Dec): a setup that fired before the app was started is replayed
 from the day's 1-minute candles and added to the live trades at its entry price (no broker
-order); one that already hit its SL is booked as closed; a strike that never set up gets nothing.
+order); one that already hit its SL is booked as closed; a strike above its entry level that never
+set up is added from the entry level (SL S3); one below its entry level gets nothing.
 Run: python3 tests/test_catch_up.py"""
 import sys, os, types, importlib.util, tempfile
 from datetime import datetime
@@ -48,13 +49,14 @@ piv = app.calc_fib_pivots(300.0, 180.0, 240.0)     # S1 ~ 194, P 240, R1 ~ 286
 S1, P = piv["S1"], piv["P"]
 f.token_to_meta = {"1": {"symbol": "CRUDEOIL", "strike": 7600, "opt_type": "CE", "expiry": EXP, "token": "1"},
                    "2": {"symbol": "CRUDEOIL", "strike": 7750, "opt_type": "CE", "expiry": EXP, "token": "2"},
-                   "3": {"symbol": "CRUDEOIL", "strike": 7450, "opt_type": "PE", "expiry": EXP, "token": "3"}}
+                   "3": {"symbol": "CRUDEOIL", "strike": 7450, "opt_type": "PE", "expiry": EXP, "token": "3"},
+                   "4": {"symbol": "CRUDEOIL", "strike": 7400, "opt_type": "PE", "expiry": EXP, "token": "4"}}
 for t, m in f.token_to_meta.items():
     f.strike_pivots[t] = dict(piv, token=t, opt_type=m["opt_type"], strike=m["strike"], expiry=EXP)
-foc = {"all_4": [7600, 7450], "buy_pairs": [("CE", 7600), ("PE", 7450)]}
+foc = {"all_4": [7600, 7450, 7400], "buy_pairs": [("CE", 7600), ("PE", 7450), ("PE", 7400)]}
 foc1h = {"all_4": [7750], "buy_pairs": [("CE", 7750)]}
 f.focus_15m, f.focus_1h = foc, foc1h
-f.daily_focus = {"15M": foc, "1H": foc1h, "focus_pairs": [("CE", 7600), ("CE", 7750), ("PE", 7450)]}
+f.daily_focus = {"15M": foc, "1H": foc1h, "focus_pairs": [("CE", 7600), ("CE", 7750), ("PE", 7450), ("PE", 7400)]}
 
 def bar(h, m, o, hi, lo, c):
     return (datetime(2026, 12, 21, h, m), o, hi, lo, c)
@@ -65,13 +67,20 @@ up = [bar(9, 0, 230, 232, 220, 222), bar(10, 0, 222, 223, 200, 201), bar(10, 5, 
      [bar(11, i, S1 + 10 + i, S1 + 12 + i, S1 + 9 + i, S1 + 11 + i) for i in range(30)]
 # 7750 CE: same entry, then falls through the LL (SL hit, already closed)
 down = up[:5] + [bar(10, 30, S1 + 2, S1 + 2, S1 - 20, S1 - 18)] + [bar(11, i, S1 - 18, S1 - 17, S1 - 19, S1 - 18) for i in range(5)]
-# 7450 PE: stays far above S1, never sets up
+# 7450 PE: stays far above S1 all day, never sets up -> added from S1 (above entry)
 flat = [bar(10, i, 260, 262, 258, 261) for i in range(30)]
-BARS = {7600: up, 7750: down, 7450: flat}
+# 7400 PE: stays below S1 (no sweep back up) -> nothing
+low = [bar(10, i, 185, 187, 184, 186) for i in range(30)]
+BARS = {7600: up, 7750: down, 7450: flat, 7400: low}
 done = f.catch_up_missed_entries("CRUDEOIL", now=NOW, fetch_bars=lambda s, e, k, o, d, tok, ex: BARS[k])
 
 by = {int(t["Strike"]): t for t in done}
-check(set(by) == {7600, 7750}, f"two setups caught up ({sorted(by)})")
+check(set(by) == {7600, 7750, 7450}, f"two setups + one above-entry strike added ({sorted(by)})")
+a = by.get(7450, {})
+check(a.get("Entry_Price") == round(S1, 2) and a.get("SL") == piv["S3"] and a.get("Target_1") == piv["P"]
+      and str(a.get("Order_ID", "")).startswith("ADDED ABOVE ENTRY") and a.get("Status") != "CLOSED",
+      f"7450 PE above entry: from S1 {a.get('Entry_Price')}, SL S3 {a.get('SL')}, T1 P {a.get('Target_1')}")
+check(a.get("Entry_Time", "").startswith("10:00"), f"above-entry trade starts at the first minute above entry ({a.get('Entry_Time')})")
 t = by.get(7600, {})
 check(t.get("Status") not in ("CLOSED",) and abs(t.get("Entry_Price", 0) - round(S1, 2)) < 0.6,
       f"7600 CE live from its entry price near S1 {S1} ({t.get('Entry_Price')}, {t.get('Status')})")

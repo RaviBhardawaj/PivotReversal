@@ -4542,6 +4542,32 @@ def option_minute_bars(symbol, expiry, strike, opt_type, day, token="", exch=Non
 
 
 CATCH_UP_NOTE = "CAUGHT UP: entry {t} before START (rule replay of 1-min candles, no broker order)"
+# AJ, 21 Dec: at START a ticked BUY strike already trading above its entry level, whose setup did
+# not fire today (price never swept the level), is also added to the live trades from that entry
+# price: SL = S3, targets as for the level, no broker order. False = only setups that fired.
+CATCH_UP_ABOVE_ENTRY = True
+ABOVE_ENTRY_NOTE = "ADDED ABOVE ENTRY at START {t} (no sweep today, SL S3, no broker order)"
+
+
+def above_entry_plan(piv: dict, opt_type: str):
+    """(level, entry, SL, [T1..T5]) for a BUY taken straight from the strike's entry level
+    (the CE / PE BUY entry level; S1 for "S1 then S2"), SL at S3. None when BUYs are off or the
+    levels are missing."""
+    lvl = entry_level(opt_type)
+    if lvl == "OFF":
+        return None
+    lvl = "S1" if lvl == "S1S2" else lvl
+    g = lambda k: round(_safe_float((piv or {}).get(k, 0)), 2)
+    entry, s3 = g(lvl), g("S3")
+    if entry <= 0.05 or s3 <= 0 or s3 >= entry:
+        return None
+    ladder = ["S1", "P", "R1", "R2", "R3"] if lvl == "S2" else ["P", "R1", "R2", "R3"]
+    tg = [g(k) for k in ladder if g(k) > entry]
+    if not tg:
+        return None
+    while len(tg) < 5:
+        tg.append(round(tg[-1] * 1.05, 2))
+    return lvl, entry, s3, tg[:5]
 
 
 class FeedEngine:
@@ -6150,12 +6176,17 @@ class FeedEngine:
                 bars = fetch_bars(symbol, exp, stk, opt, day, tok, getattr(self, "exchange", None))
             except Exception as e:
                 print(f"[CATCH-UP] {opt} {stk} {exp}: 1-min candles unavailable ({str(e)[:120]})")
-                continue
+                bars = []
             o_t = market_open_time()
             bars = [b for b in (bars or []) if b[0].strftime("%Y-%m-%d") == day
                     and o_t <= b[0].time() and b[0] <= now]
             if not bars:
-                continue
+                # no candles: a strike whose live price is above its entry level still joins
+                ltp = _safe_float((self.live_data.get(str(tok)) or {}).get("ltp", 0))
+                if CATCH_UP_ABOVE_ENTRY and ltp > 0:
+                    bars = [(now.replace(second=0, microsecond=0), ltp, ltp, ltp, ltp)]
+                else:
+                    continue
             st = StrategyStrikeState(opt, stk, expiry=exp, mode="BUY")
             dh = dl = 0.0
             fire_i, fire_px = None, 0.0
@@ -6170,21 +6201,35 @@ class FeedEngine:
                 if st.state == "CONFIRMED_BUY":
                     fire_i = i
                     break
+            note = CATCH_UP_NOTE
             if fire_i is None or not st.targets:
-                continue
-            t_fire = bars[fire_i][0]
+                # no setup today: a strike already above its entry level joins from that price
+                plan = above_entry_plan(piv, opt) if CATCH_UP_ABOVE_ENTRY else None
+                if not plan or bars[-1][4] <= plan[1]:
+                    continue
+                lvl, entry, sl_px, tg = plan
+                # from the first minute that traded at/above the entry (the open when it opened above)
+                fire_i = next((i for i, b in enumerate(bars) if b[4] >= entry or b[1] >= entry), None)
+                if fire_i is None:
+                    continue
+                t_fire = bars[fire_i][0]
+                note = ABOVE_ENTRY_NOTE
+                st.trigger_level = f"{lvl} (above entry)"
+            else:
+                t_fire = bars[fire_i][0]
+                entry = round(st.entry_price or fire_px, 2)
+                tg = (list(st.targets) + [0.0] * 5)[:5]
+                sl_px = st.entry_sl or st.sl
             if t_fire.time() >= eod_square_off_time():
                 continue
-            entry = round(st.entry_price or fire_px, 2)
-            tg = (list(st.targets) + [0.0] * 5)[:5]
-            trade = tracker.log_entry(symbol, opt, stk, "BUY", entry, st.entry_sl or st.sl, *tg,
+            trade = tracker.log_entry(symbol, opt, stk, "BUY", entry, sl_px, *tg,
                                       opt_piv=piv, timeframe=tf, token=str(tok),
                                       exchange=getattr(self, "exchange", "NFO"), expiry=exp,
                                       levels=strike_levels_tf(stk, f15, f1h), place_order=False)
             if not trade:
                 continue
             trade['Entry_Time'] = t_fire.strftime('%H:%M:%S')
-            trade['Order_ID'] = CATCH_UP_NOTE.format(t=t_fire.strftime('%H:%M'))
+            trade['Order_ID'] = note.format(t=t_fire.strftime('%H:%M'))
             trade['Entry_Reason'] = f"BUY {st.trigger_level or ''} Reclaim ({tf}) - caught up after START".replace("  ", " ")
             walk = dict(trade)
             res = replay_trade_bars(walk, bars[fire_i:], eod=eod_square_off_time())

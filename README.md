@@ -39,6 +39,30 @@ To update later: `git pull`, then start the app again. Secrets (`.env`, `credent
 For the Google Sheet log, put your own `credentials.json` (Google OAuth client) next to the app;
 `token.pickle` is created on first login.
 
+## Run it on Windows 10 / 11
+
+Open PowerShell (Start menu, type `PowerShell`, Enter) and paste one line:
+
+```powershell
+irm https://raw.githubusercontent.com/RaviBhardawaj/PivotReversal/main/windows_install/install.ps1 | iex
+```
+
+It installs Python 3.12 with winget if needed, downloads the app into
+`%USERPROFILE%\Downloads\Pivot Reversal Strategy`, installs the packages, creates `.env` (opens it in
+Notepad) and puts a **Trap Reversal** shortcut on the Desktop. Copy `.env`, `credentials.json` and
+`token.pickle` from the Mac into that folder (they are not in GitHub), then double-click the shortcut.
+Run the same line again to update; replaced files are backed up and your `.json` settings are kept.
+
+| Windows launcher | Mac equivalent |
+|---|---|
+| `Start Glass Dashboard.bat` (Desktop: Trap Reversal) | `run_glass_dashboard.command` |
+| `Start Option Chain.bat` | `run_option_chain.command` / `run.sh` |
+| `Dhan API Check.bat` | `dhan_api_check.command` |
+| `Test Connections.bat` | `test_connections.command` |
+
+They keep the PC awake and restart the app after a crash, like the Mac scripts. Alerts beep instead of
+showing a macOS banner.
+
 ## Market data: Dhan first, Angel One as backup (nothing else)
 
 | Data | Dhan (first) | Angel One (backup) |

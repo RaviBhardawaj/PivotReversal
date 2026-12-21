@@ -1296,12 +1296,14 @@ class StrategyStrikeState:
                     fp       = self.frozen_pivots if self.frozen_pivots else pivots
                     entry_px = _ep0
 
-                    # When support reclaim triggers, LL value is our updated SL (strictly < entry_px, NEVER 0.05)
-                    if self.ll > 0 and self.ll < entry_px:
-                        effective_sl = round(self.ll, 2)
-                    elif valid_low > 0 and valid_low < entry_px:
-                        effective_sl = round(valid_low, 2)
-                    else:      # the SL is the LL, never S3 / S2 (AJ, 21 Dec)
+                    # SL = the WHOLE LL (AJ, 21 Dec): the lowest low the strike made before this reclaim
+                    # (day low up to now), not only the low of the last touch near the level, which
+                    # sat too close and was hit again and again. Never S3 / S2; 10% under entry only
+                    # when the strike never traded below the entry.
+                    _lows = [x for x in (self.ll, self.day_low, valid_low) if 0 < x < entry_px]
+                    if _lows:
+                        effective_sl = round(min(_lows), 2)
+                    else:
                         effective_sl = round(entry_px * 0.90, 2) if entry_px > 0 else round(ltp * 0.90, 2)
 
                     # Target ladders (same levels as before; any level at/below the entry is skipped):
@@ -3034,7 +3036,7 @@ class ForwardTestTracker:
             trade['SL'] = round(sl, 2)
         self._update_trade_in_file(trade)
         self._save_snapshot()
-        print(f"♻️  [FWD TEST] {trade.get('Type')} {trade.get('Strike')} open trade: SL S3 {old} -> LL {sl:.2f}")
+        print(f"♻️  [FWD TEST] {trade.get('Type')} {trade.get('Strike')} open trade: first SL {old} -> whole LL {sl:.2f}")
 
     def drop_trade_rows(self, ids, opt_type, strike, day=None) -> bool:
         """Remove these closed rows (a copy goes to *_redone.csv first) so the trade can be put back."""
@@ -3916,13 +3918,10 @@ def check_option_entry(ltp: float, pivots: dict, opt_type: str = "CE",
     p,  r1, r2  = pivots["P"],  pivots["R1"], pivots["R2"]
     r3          = pivots.get("R3", round(r2 + (r2 - r1), 2))
 
-    # SL is strictly the Liquidity Low (LL) formed during sweep below support (MUST be < ltp)
-    if ll > 0 and ll < ltp:
-        effective_sl = round(ll, 2)
-    elif opt_low > 0 and opt_low < ltp:
-        effective_sl = round(opt_low, 2)
-    elif s3 > 0 and s3 < ltp:
-        effective_sl = round(s3, 2)
+    # SL is the whole LL: the lowest of the sweep LL and the day low (MUST be < ltp), never S3
+    _lows = [x for x in (ll, opt_low) if 0 < x < ltp]
+    if _lows:
+        effective_sl = round(min(_lows), 2)
     else:
         effective_sl = round(ltp * 0.90, 2) if ltp > 0 else 0.05
 
@@ -6362,13 +6361,22 @@ class FeedEngine:
                     and not mapped_strikes_mgr.is_strike_active(symbol, stk, opt):
                 continue
             piv = self.strike_pivots.get(str(tok))
-            redo = None
+            redo, widen = None, False
             if tracker.has_trade_today(symbol, opt, stk, exp, "BUY", day):
                 # an above-entry trade an earlier build gave SL S3, not the LL: fixed below, once the
                 # candles are in. Nothing is removed unless the trade is put back.
                 plan0 = above_entry_plan(piv, opt) if (piv and CATCH_UP_ABOVE_ENTRY) else None
                 redo = tracker.find_s3_sl_trade(symbol, opt, stk, exp, plan0[1], plan0[2], day) \
                     if (plan0 and plan0[2] > 0) else None
+                widen = False
+                if not redo:
+                    # an open BUY not past T1: its first SL becomes the whole LL (day low before the
+                    # entry) when that is lower than the SL it has (AJ, 21 Dec)
+                    redo = next((t for t in tracker.get_active_trades()
+                                 if t.get('Action') == 'BUY' and t.get('Type') == opt
+                                 and int(_safe_float(t.get('Strike', 0))) == stk
+                                 and (t.get('Expiry', '') or '') == exp and not int(t.get('Target_Hit', 0) or 0)), None)
+                    widen = True
                 if not redo:
                     continue
             if not piv:
@@ -6389,7 +6397,8 @@ class FeedEngine:
                     if b0[0].strftime('%H:%M:%S') >= str(redo.get('Entry_Time', '')):
                         ll_sl = above_entry_sl(bars, i0, e0)
                         break
-                if 0 < ll_sl < e0:
+                cur0 = _safe_float(redo.get('Initial_SL') or redo.get('SL', 0))
+                if 0 < ll_sl < e0 and (not widen or ll_sl < cur0 - 0.001):
                     tracker.set_initial_sl(redo, ll_sl)
                 continue
             if not bars:

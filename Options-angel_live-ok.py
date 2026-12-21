@@ -4675,6 +4675,26 @@ CATCH_UP_ABOVE_ENTRY = True
 ABOVE_ENTRY_NOTE = "ADDED ABOVE ENTRY at START {t} (no sweep today, SL at the LL, no broker order)"
 
 
+def post_entry_extreme(tracker, st, action: str, symbol: str, opt_type: str, strike, expiry) -> float:
+    """HH (BUY) / LL (SELL) of a strike's trade AFTER its entry: the open trade's Trade_High /
+    Trade_Low, else the strategy state's post-entry high / low. 0 when no trade was entered."""
+    t = None
+    try:
+        for k in ((symbol, opt_type, strike, expiry), (opt_type, strike, expiry), (opt_type, strike)):
+            t = tracker.active_trades.get(k) if tracker else None
+            if t and t.get('Action') == action:
+                break
+            t = None
+    except Exception:
+        t = None
+    if t:
+        return round(_safe_float(t.get('Trade_High' if action == 'BUY' else 'Trade_Low', 0))
+                     or _safe_float(t.get('Entry_Price', 0)), 2)
+    if st is None or _safe_float(getattr(st, "entry_price", 0)) <= 0 or st.trade_status in ("Waiting", "", None):
+        return 0.0
+    return round(_safe_float(st.post_entry_hh if action == 'BUY' else st.post_entry_ll), 2)
+
+
 def above_entry_sl(bars, upto: int, entry: float, s3: float) -> float:
     """SL of an above-entry BUY: the LL, the lowest low of the day's candles up to the entry
     minute, when it is below the entry. S3 when the strike never traded below its entry."""
@@ -7413,6 +7433,10 @@ class FeedEngine:
                         tok_vol = d.get("vol", 0)
                         eff_ll  = (st_buy.day_low or st_sell.day_low) if (st_buy.day_low or st_sell.day_low) > 0 else round(opt_low if opt_low > 0 else ltp, 2)
                         eff_hh  = (st_buy.day_high or st_sell.day_high) if (st_buy.day_high or st_sell.day_high) > 0 else round(opt_high if opt_high > 0 else ltp, 2)
+                        # Once a trade is taken, HH (BUY) / LL (SELL) is the high / low reached AFTER
+                        # the entry, not the strike's day high / low from before it (AJ, 21 Dec).
+                        hh_buy = post_entry_extreme(self.forward_tracker, st_buy, "BUY", symbol, opt_type, strike, exp) or eff_hh
+                        ll_sell = post_entry_extreme(self.forward_tracker, st_sell, "SELL", symbol, opt_type, strike, exp) or eff_ll
 
                         # BUY Watch Item (S2 or S1 Buyer Area)
                         disp_s3_b = round(max(fp_buy.get('S3', opt_piv['S3']), 0.05), 2)
@@ -7469,7 +7493,7 @@ class FeedEngine:
                             "m5_state":     st_buy.state,
                             "trade_status": st_buy.trade_status,
                             "ll":           eff_ll,
-                            "hh":           eff_hh,
+                            "hh":           hh_buy,
                             "sl":           calc_sl_b,
                             "entry_sl":     round(st_buy.entry_sl, 2),
                             "entry_price":  calc_ep_b,
@@ -7532,7 +7556,7 @@ class FeedEngine:
                             "status":       signal_sell,
                             "m5_state":     st_sell.state,
                             "trade_status": st_sell.trade_status,
-                            "ll":           eff_ll,
+                            "ll":           ll_sell,
                             "hh":           eff_hh,
                             "sl":           calc_sl_s,
                             "entry_sl":     round(st_sell.entry_sl, 2),

@@ -130,6 +130,40 @@ def strike_selection_reason(s, trade, inst):
     return ""
 
 ENTRY_CUTOFF = dt_time(15, 0)   # no new entries from 3:00 PM (the strategy squares off then)
+
+
+def mcx_qty_in_lots() -> bool:
+    """MCX (Crude Oil) order quantity is sent as a number of LOTS (1 = one 100-barrel lot), not
+    units. If a broker wants units it rejects 1 as 'not a multiple of the lot size', which is
+    safe; the other way round would buy 100 lots. MCX_QTY_IN_UNITS=1 in .env sends units."""
+    return (os.getenv("MCX_QTY_IN_UNITS", "") or "").strip() != "1"
+
+
+def order_qty(inst, lots) -> int:
+    """Quantity sent to the broker for `lots` lots of this contract."""
+    if str(inst.get("exchange", "")).upper() == "MCX" and mcx_qty_in_lots():
+        return int(lots)
+    return int(lots) * int(inst["lot_size"])
+
+
+def filled_in_order_units(pos, filled) -> int:
+    """A fill count in the same unit as pos['qty']. An MCX order sent in lots whose broker reports
+    the fill in units (100 for one Crude lot) is converted back, so the exit never sends 100 lots."""
+    try:
+        filled = int(filled or 0)
+    except (TypeError, ValueError):
+        return 0
+    mult = int(pos.get("mult", 1) or 1)
+    if mult > 1 and filled > int(pos.get("qty") or 0) and filled % mult == 0:
+        filled //= mult
+    return min(filled, int(pos.get("qty") or filled)) if pos.get("qty") else filled
+
+
+def qty_multiplier(inst) -> int:
+    """Rupees per point per unit of order quantity (lot size when MCX quantity is in lots)."""
+    if str(inst.get("exchange", "")).upper() == "MCX" and mcx_qty_in_lots():
+        return int(inst.get("lot_size") or 1)
+    return 1
 OPEN_STATES = ("OPENING", "OPEN", "CLOSING")
 
 
@@ -140,12 +174,13 @@ def _now():
 class OrderEngine:
     def __init__(self, base_dir, log=print, alert=None, order_logger=None,
                  market_open=None, session_getter=None, env_reader=None, session_relogin=None, clock=_now,
-                 poll_s=1.0, reconcile_s=30.0, start_threads=True):
+                 poll_s=1.0, reconcile_s=30.0, start_threads=True, entry_cutoff=None):
         self.base_dir = base_dir
         self.log = log
         self.alert = alert or (lambda t, m: None)
         self.order_logger = order_logger or (lambda **k: None)
         self.market_open = market_open or (lambda: True)
+        self.entry_cutoff = entry_cutoff or (lambda: ENTRY_CUTOFF)   # MCX: 30 min before its close
         self.session_getter = session_getter
         self.session_relogin = session_relogin
         self.env_reader = env_reader or (lambda k: os.getenv(k, ""))
@@ -387,7 +422,7 @@ class OrderEngine:
         why = strike_selection_reason(s, trade, inst)
         if why:
             return why
-        if not self.market_open() or self.clock().time() >= ENTRY_CUTOFF:
+        if not self.market_open() or self.clock().time() >= self.entry_cutoff():
             return "outside entry hours"
         if not inst.get("lot_size") or int(inst["lot_size"]) <= 0:
             return "lot size unknown"
@@ -437,8 +472,8 @@ class OrderEngine:
                 lots = self._lots_for(str(trade.get("Timeframe", "")))
             pos = {
                 "trade_id": tid, "date": self._today(), "broker": self.broker_name,
-                "inst": dict(inst), "side": trade["Action"], "qty": lots * int(inst["lot_size"]),
-                "lots": lots, "timeframe": trade.get("Timeframe", ""),
+                "inst": dict(inst), "side": trade["Action"], "qty": order_qty(inst, lots),
+                "lots": lots, "mult": qty_multiplier(inst), "timeframe": trade.get("Timeframe", ""),
                 "signal_px": float(trade.get("Entry_Price", 0)), "sl_want": float(trade.get("SL", 0) or 0),
                 "bid": float(trade.get("Bid") or inst.get("bid") or 0.0),
                 "ask": float(trade.get("Ask") or inst.get("ask") or 0.0),
@@ -544,7 +579,7 @@ class OrderEngine:
         for p in list(self.positions.values()):
             if p["state"] == "OPEN" and p.get("last_ltp") and p["entry_px"]:
                 sgn = 1 if p["side"] == "BUY" else -1
-                tot += sgn * (p["last_ltp"] - p["entry_px"]) * p["filled"]
+                tot += sgn * (p["last_ltp"] - p["entry_px"]) * p["filled"] * p.get("mult", 1)
         return tot
 
     def order_ref(self, trade_id):
@@ -592,7 +627,7 @@ class OrderEngine:
     def _book_pnl(self, pos):
         if pos["entry_px"] and pos["exit_px"] and pos["filled"]:
             sgn = 1 if pos["side"] == "BUY" else -1
-            self.realized_rs += sgn * (pos["exit_px"] - pos["entry_px"]) * pos["filled"]
+            self.realized_rs += sgn * (pos["exit_px"] - pos["entry_px"]) * pos["filled"] * pos.get("mult", 1)
             lim = abs(float(self.settings["max_loss_rs"]))
             if self.realized_rs <= -lim and not self._limit_note:
                 self._limit_note = f"Max loss ₹{lim:,.0f} hit: no new entries today"
@@ -831,7 +866,7 @@ class OrderEngine:
 
     def _apply_entry_status(self, pos, st, from_exit=False):
         if st.status == FILLED or (st.status in (CANCELLED, REJECTED) and st.filled_qty > 0):
-            pos["filled"] = st.filled_qty or pos["qty"]
+            pos["filled"] = filled_in_order_units(pos, st.filled_qty) or pos["qty"]
             pos["entry_px"] = st.avg_price or pos["signal_px"]
             if not from_exit and pos["state"] == "OPENING":
                 pos["state"] = "OPEN"

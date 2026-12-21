@@ -300,4 +300,10 @@ class MappedStrikesManager:
 
 
 # Singleton instance
-mapped_strikes_mgr = MappedStrikesManager()
+# A second app instance (Crude Oil) keeps its own mapped-strike list in PIVOT_DATA_DIR
+_DATA_DIR = os.getenv("PIVOT_DATA_DIR") or "."
+try:
+    os.makedirs(_DATA_DIR, exist_ok=True)
+except OSError:
+    _DATA_DIR = "."
+mapped_strikes_mgr = MappedStrikesManager(_DATA_DIR)

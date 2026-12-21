@@ -42,6 +42,19 @@ SCRIP_URL      = "https://margincalculator.angelbroking.com/OpenAPI_File/files/O
 SPREADSHEET_ID = "1TNuwFBf1xtTq7xyu_d32MPoWhSp7HzMdacNSnFV6i2U"
 SCOPES         = ["https://www.googleapis.com/auth/spreadsheets"]
 BASE_DIR       = os.path.dirname(os.path.abspath(__file__))
+# A second instance (Crude Oil next to NIFTY) keeps its trades, orders, levels and caches in its own
+# folder (PIVOT_DATA_DIR, e.g. instances/CRUDEOIL) and its own Google Sheet tabs (PIVOT_SHEET_SUFFIX).
+# Keys (.env, credentials.json, token.pickle), the instrument list and the strategy settings
+# (entry levels, strike zones, data source) stay shared in BASE_DIR.
+DATA_DIR       = os.path.abspath(os.path.join(BASE_DIR, os.getenv("PIVOT_DATA_DIR"))) if os.getenv("PIVOT_DATA_DIR") else BASE_DIR
+os.makedirs(DATA_DIR, exist_ok=True)
+SHEET_SUFFIX   = (os.getenv("PIVOT_SHEET_SUFFIX") or "").rstrip()
+DEFAULT_SYMBOL = (os.getenv("PIVOT_SYMBOL") or "").strip().upper()
+
+
+def sheet_tab(name: str) -> str:
+    """Google Sheet tab title of this instance ("Forward Test" / "Forward Test CRUDE")."""
+    return f"{name} {SHEET_SUFFIX.strip()}" if SHEET_SUFFIX.strip() else name
 
 try:
     from mapped_strikes_manager import mapped_strikes_mgr
@@ -77,7 +90,8 @@ EXCHANGE_CONFIG = {
         "symbols":       ["CRUDEOIL","GOLD","SILVER","NATURALGAS"],
         "exchange_type":  5,
         "spot_exchange":  5,
-        "steps":         {"CRUDEOIL":100,"GOLD":100,"SILVER":1000,"NATURALGAS":10},
+        # CRUDEOIL strike step is read from the instrument list (50 today), not fixed here
+        "steps":         {"GOLD":100,"SILVER":1000,"NATURALGAS":10},
         "spot_tokens":   {},
         "inst_types":    ["OPTFUT"],
     },
@@ -130,7 +144,8 @@ def get_symbol_lot_size(symbol: str, exchange: str = "NFO") -> int:
                 if ls > 0: return ls
             except Exception:
                 pass
-    defaults = {"NIFTY": 65, "BANKNIFTY": 15, "FINNIFTY": 25, "MIDCPNIFTY": 50, "SENSEX": 10, "BANKEX": 15}
+    defaults = {"NIFTY": 65, "BANKNIFTY": 15, "FINNIFTY": 25, "MIDCPNIFTY": 50, "SENSEX": 10, "BANKEX": 15,
+                "CRUDEOIL": 100}
     return defaults.get(sym, 1)
 
 def get_symbol_spot_token(symbol: str, exchange: str = "NFO") -> tuple:
@@ -139,6 +154,12 @@ def get_symbol_spot_token(symbol: str, exchange: str = "NFO") -> tuple:
     cfg = EXCHANGE_CONFIG.get(exchange, {})
     if sym in cfg.get("spot_tokens", {}):
         return str(cfg["spot_tokens"][sym]), cfg.get("spot_exchange", 1)
+    if exchange == "MCX":
+        # MCX options are options on the future: the "spot" is the near-month future (CRUDEOIL)
+        try:
+            return str(underlying_instrument(sym)[0]), 5
+        except Exception:
+            return "", 5
     if Session.scrip_df is not None:
         df = Session.scrip_df
         eq_seg = "BSE" if exchange == "BFO" else ("MCX" if exchange == "MCX" else "NSE")
@@ -266,7 +287,7 @@ def buy_entry_ok(ltp: float, entry_px: float, ll: float = 0.0, t1: float = 0.0) 
 
 
 def traded_today_tick(message: dict, ltp: float, prev_ltp: float = 0.0, now: datetime = None) -> bool:
-    """True when this feed tick is a real trade from today's session (09:15 IST onwards).
+    """True when this feed tick is a real trade from today's session (09:15 IST onwards; 09:00 on MCX).
     Before the day's first trade the feed repeats yesterday's close and high/low."""
     now = now or datetime.now()
     if not is_live_market_open(now) or ltp <= 0:
@@ -279,16 +300,84 @@ def traded_today_tick(message: dict, ltp: float, prev_ltp: float = 0.0, now: dat
     if ltt > 0:
         if ltt > 1e12:            # milliseconds
             ltt /= 1000.0
-        start = now.replace(hour=9, minute=15, second=0, microsecond=0)
+        _o = market_open_time()
+        start = now.replace(hour=_o.hour, minute=_o.minute, second=0, microsecond=0)
         return datetime.fromtimestamp(ltt) >= start
     # no trade time in this feed mode: only a price that moved during market hours counts
     return prev_ltp > 0 and abs(ltp - prev_ltp) > 1e-9
 
 
-def is_live_market_open(dt: datetime = None) -> bool:
+# ── Market session per exchange (NSE/BSE options vs MCX Crude Oil options) ──────────────
+# One app instance trades one exchange: NFO/BFO (09:15-15:30) or MCX (09:00-23:30, or 23:55 while
+# the US is on winter time). Every session time the strategy uses (open, 3 PM-style square-off,
+# close, next-session levels) comes from session_times(), so Crude runs the same rules on its own
+# clock: the square-off is 30 minutes before the close, as for NIFTY (15:00 for a 15:30 close).
+ACTIVE_EXCHANGE = (os.getenv("PIVOT_EXCHANGE") or "NFO").strip().upper()
+
+
+def set_active_exchange(exchange: str):
+    """Called when the feed is prepared for a symbol: the session clock follows that exchange."""
+    global ACTIVE_EXCHANGE
+    ACTIVE_EXCHANGE = (exchange or "NFO").strip().upper()
+
+
+def _us_dst(d: date) -> bool:
+    """True when the US is on daylight time on day d (2nd Sunday of March to 1st Sunday of Nov).
+    MCX energy contracts close at 23:30 IST then and at 23:55 IST in the US winter."""
+    def nth_sunday(y, m, n):
+        x = date(y, m, 1)
+        x += timedelta(days=(6 - x.weekday()) % 7)
+        return x + timedelta(days=7 * (n - 1))
+    return nth_sunday(d.year, 3, 2) <= d < nth_sunday(d.year, 11, 1)
+
+
+def _t_add(t, minutes: int):
+    """dt_time + minutes, kept inside the same day (capped at 23:59)."""
+    m = min(max(t.hour * 60 + t.minute + minutes, 0), 23 * 60 + 59)
+    return dt_time(m // 60, m % 60)
+
+
+def session_times(exchange: str = None, day: date = None) -> dict:
+    """Session clock of an exchange (default: the one this app instance trades):
+    open, close, square_off (no new entries / close open trades), roll (show next session's
+    levels from here) and next_levels (build next session's levels and plan)."""
+    ex = (exchange or ACTIVE_EXCHANGE or "NFO").upper()
+    if ex == "MCX":
+        close = dt_time(23, 30) if _us_dst(day or datetime.now().date()) else dt_time(23, 55)
+        return {"open": dt_time(9, 0), "close": close, "square_off": _t_add(close, -30),
+                "roll": _t_add(close, 2), "next_levels": _t_add(close, 3)}
+    return {"open": dt_time(9, 15), "close": dt_time(15, 30), "square_off": dt_time(15, 0),
+            "roll": dt_time(15, 35), "next_levels": dt_time(15, 45)}
+
+
+def market_open_time(exchange: str = None) -> dt_time:
+    return session_times(exchange)["open"]
+
+
+def session_close_time(exchange: str = None) -> dt_time:
+    return session_times(exchange)["close"]
+
+
+def eod_square_off_time(exchange: str = None) -> dt_time:
+    return session_times(exchange)["square_off"]
+
+
+def levels_roll_time(exchange: str = None) -> dt_time:
+    return session_times(exchange)["roll"]
+
+
+def next_day_levels_time(exchange: str = None) -> dt_time:
+    return session_times(exchange)["next_levels"]
+
+
+def hhmm(t) -> str:
+    return t.strftime("%H:%M")
+
+
+def is_live_market_open(dt: datetime = None, exchange: str = None) -> bool:
     """
-    Checks if Indian Equity/Derivatives market (NSE/NFO) is currently in regular live trading hours:
-    Monday through Friday, 09:15:00 to 15:30:00 IST.
+    True in the live session of the exchange this instance trades: Monday to Friday,
+    09:15-15:30 IST for NSE/BSE options, 09:00-23:30/23:55 IST for MCX (Crude Oil).
     Supports FORCE_MARKET_OPEN=1 environment variable for testing/override.
     """
     if os.getenv("FORCE_MARKET_OPEN") == "1":
@@ -297,9 +386,8 @@ def is_live_market_open(dt: datetime = None) -> bool:
         dt = datetime.now()
     if dt.weekday() >= 5:  # Saturday=5, Sunday=6
         return False
-    from datetime import time as dt_time
-    cur_t = dt.time()
-    return dt_time(9, 15, 0) <= cur_t <= dt_time(15, 30, 0)
+    st = session_times(exchange, dt.date())
+    return st["open"] <= dt.time() <= st["close"]
 
 # ═══════════════════════════════════════════════════════════
 # FIBONACCI PIVOTS & REVERSAL STRATEGY LOGIC
@@ -1811,8 +1899,8 @@ def check_option_levels(ltp: float, pivots: dict, opt_type: str = "CE") -> dict:
 # ═══════════════════════════════════════════════════════════
 import subprocess
 
-ALERT_LOG_FILE    = os.path.join(BASE_DIR, "alerts_history.csv")
-FORWARD_TEST_FILE = os.path.join(BASE_DIR, "forward_test_trades.csv")
+ALERT_LOG_FILE    = os.path.join(DATA_DIR, "alerts_history.csv")
+FORWARD_TEST_FILE = os.path.join(DATA_DIR, "forward_test_trades.csv")
 
 # ── Intraday EOD rules ─────────────────────────────────────
 EOD_SQUARE_OFF_TIME  = dt_time(15, 0, 0)    # close all open intraday trades at CMP
@@ -1822,10 +1910,10 @@ TRAIL_SL = False
 NEXT_DAY_LEVELS_TIME = dt_time(15, 45, 0)   # compute next-day levels after close
 
 # ── Multi-symbol forward test (other symbols from calculator) ──
-MULTI_FT_FILE          = os.path.join(BASE_DIR, "multi_symbol_forward_test.csv")
-MULTI_WATCHLIST_FILE   = os.path.join(BASE_DIR, "multi_symbol_watchlist.json")
-MULTI_LEVELS_FILE      = os.path.join(BASE_DIR, "multi_symbol_levels.json")
-MULTI_SHEET_META_FILE  = os.path.join(BASE_DIR, "multi_symbol_sheet.json")
+MULTI_FT_FILE          = os.path.join(DATA_DIR, "multi_symbol_forward_test.csv")
+MULTI_WATCHLIST_FILE   = os.path.join(DATA_DIR, "multi_symbol_watchlist.json")
+MULTI_LEVELS_FILE      = os.path.join(DATA_DIR, "multi_symbol_levels.json")
+MULTI_SHEET_META_FILE  = os.path.join(DATA_DIR, "multi_symbol_sheet.json")
 
 _alert_history = {}
 
@@ -1955,7 +2043,7 @@ def _safe_float(val, default=0.0):
 # ═══════════════════════════════════════════════════════════
 # LIVE ORDER MANAGER — real orders via Angel One / Dhan / XTS (brokers/)
 # ═══════════════════════════════════════════════════════════
-ORDER_LOG_FILE = os.path.join(BASE_DIR, "live_orders_log.csv")
+ORDER_LOG_FILE = os.path.join(DATA_DIR, "live_orders_log.csv")
 
 def _write_env(updates: dict):
     """Set KEY=VALUE lines in the .env file next to the app (keeps every other line) and in os.environ.
@@ -2004,11 +2092,12 @@ class LiveOrderManager:
         self.sheet_lock    = threading.Lock()
         self._init_log()
         self.engine = OrderEngine(
-            BASE_DIR,
+            DATA_DIR,
             log=print,
             alert=lambda t, m: trigger_immediate_alert(t, m),
             order_logger=lambda **k: self._log_order(**k),
             market_open=is_live_market_open,
+            entry_cutoff=eod_square_off_time,
             session_getter=lambda: Session.obj,
             session_relogin=lambda: Session.login(),
             env_reader=lambda k: os.getenv(k, "") or "",
@@ -2063,6 +2152,14 @@ class LiveOrderManager:
                     inst["tsym"] = str(row.get("symbol", ""))
                     inst["lot_size"] = int(float(row.get("lotsize", 0) or 0))
                     inst["exchange"] = str(row.get("exch_seg", inst["exchange"]) or inst["exchange"])
+                    try:      # price tick: the list gives it in paise (5.0 = 0.05; Crude Oil options 10.0 = 0.10)
+                        _tk = float(row.get("tick_size", 0) or 0) / 100.0
+                        if _tk > 0:
+                            inst["tick"] = round(_tk, 4)
+                    except (TypeError, ValueError):
+                        pass
+                    if inst["exchange"] == "MCX" and not inst.get("tick"):
+                        inst["tick"] = 0.10
                     if not inst["expiry"]:
                         inst["expiry"] = str(row.get("expiry", ""))
         except Exception as e:
@@ -2300,7 +2397,7 @@ def fwd_exit_check(trade, ltp, opt_type=None, strike=None):
 RESTART_FILL_NOTE = " (from 1-min data: app restarted)"
 
 
-def replay_trade_bars(trade, bars, eod=EOD_SQUARE_OFF_TIME):
+def replay_trade_bars(trade, bars, eod=None):
     """Finish a trade the app stopped watching (it was restarted) from that day's 1-minute
     candles, with the same SL / target / trailing rules as live ticks. Each candle is walked
     open -> low -> high -> close when green, open -> high -> low -> close when red. Fills at the
@@ -2317,12 +2414,13 @@ def replay_trade_bars(trade, bars, eod=EOD_SQUARE_OFF_TIME):
     trade.setdefault('Trade_Low', entry)
     trade.setdefault('Target_Hit', 0)
     last_px, done = None, None
+    eod = eod or eod_square_off_time()
     for t, o, h, l, c in bars:
         tn = t.replace(tzinfo=None)
         if tn <= start:
             continue                      # the entry minute itself: the part after entry is unknown
         if tn.time() >= eod:
-            done = (o, '15:00:00', 'EOD 3PM Square-off @ CMP', None)
+            done = (o, eod.strftime('%H:%M:%S'), 'EOD 3PM Square-off @ CMP', None)
             break
         path = (o, l, h, c) if c >= o else (o, h, l, c)
         for i, px in enumerate(path):
@@ -2340,9 +2438,9 @@ def replay_trade_bars(trade, bars, eod=EOD_SQUARE_OFF_TIME):
             break
         last_px = c
     if not done:
-        if last_px is None or not bars or bars[-1][0].replace(tzinfo=None).time() < dt_time(14, 59):
+        if last_px is None or not bars or bars[-1][0].replace(tzinfo=None).time() < _t_add(eod, -1):
             return None                   # the day's candles do not reach the exit yet
-        done = (last_px, '15:00:00', 'EOD 3PM Square-off @ CMP', None)
+        done = (last_px, eod.strftime('%H:%M:%S'), 'EOD 3PM Square-off @ CMP', None)
     fill, when, reason, _ = done
     trade['Trade_High'] = round(max(trade['Trade_High'], fill), 2)
     trade['Trade_Low'] = round(min(trade['Trade_Low'], fill), 2)
@@ -2478,7 +2576,7 @@ class ForwardTestTracker:
         except Exception:
             return set()
         now = datetime.now()
-        if d.get("date") != now.strftime('%Y-%m-%d') or now.time() >= EOD_SQUARE_OFF_TIME:
+        if d.get("date") != now.strftime('%Y-%m-%d') or now.time() >= eod_square_off_time():
             # The app was not running at 3 PM: close those trades at the last price seen,
             # so every entry has an exit and the day's points add up.
             for t in d.get("active", []):
@@ -2487,7 +2585,7 @@ class ForwardTestTracker:
                 e = _safe_float(t.get('Entry_Price', 0))
                 px = _safe_float(t.get('Current_Price', 0)) or e
                 pnl = round((px - e) if t.get('Action') == 'BUY' else (e - px), 2)
-                t.update({'Exit_Price': round(px, 2), 'Exit_Time': '15:00:00', 'PnL_Pts': pnl, 'Live_PnL': pnl,
+                t.update({'Exit_Price': round(px, 2), 'Exit_Time': eod_square_off_time().strftime('%H:%M:%S'), 'PnL_Pts': pnl, 'Live_PnL': pnl,
                           'Exit_Reason': 'EOD 3PM Square-off @ last LTP (app off at 3 PM)', 'Status': 'CLOSED'})
                 self._update_trade_in_file(t)
                 print(f"⏰ [FWD TEST] {t.get('Action')} {t.get('Type')} {t.get('Strike')} closed at last LTP "
@@ -2581,8 +2679,8 @@ class ForwardTestTracker:
             return None   # Next expiry not enabled — only current-expiry trades/orders
         if not is_live_market_open():
             return None   # Entries strictly allowed during live market hours
-        if datetime.now().time() >= EOD_SQUARE_OFF_TIME:
-            return None   # No fresh intraday entries after 3:00 PM square-off
+        if datetime.now().time() >= eod_square_off_time():
+            return None   # No fresh intraday entries after 3:00 PM square-off (MCX: 30 min before close)
         if trade_key in self.active_trades:
             return None   # already tracking this strike — do not duplicate
         try:
@@ -2924,7 +3022,7 @@ class ForwardTestTracker:
         done = []
         for r in rows:
             day = r.get('Date', '')
-            if day > today or (day == today and now.time() < dt_time(15, 1)):
+            if day > today or (day == today and now.time() < _t_add(eod_square_off_time(), 1)):
                 continue
             exp = trade_expiry(r.get('Trade_ID'))
             if not exp:
@@ -3146,10 +3244,10 @@ def underlying_bars(symbol: str, interval: str, days: int = 10, now: datetime = 
                 else:
                     bars = dhan_intraday_candles(ad, did, dseg, dinst, interval,
                                                  (now - timedelta(days=days)).replace(hour=9, minute=0, second=0, microsecond=0),
-                                                 now.replace(hour=15, minute=35, second=0, microsecond=0))
+                                                 datetime.combine(now.date(), _t_add(session_close_time(get_symbol_exchange(symbol)), 5)))
             else:
                 params = {"exchange": aex, "symboltoken": str(tok), "interval": _ANGEL_INTERVAL[interval],
-                          "fromdate": (now - timedelta(days=days)).strftime("%Y-%m-%d 09:15"),
+                          "fromdate": (now - timedelta(days=days)).strftime("%Y-%m-%d ") + hhmm(market_open_time(aex)),
                           "todate": now.strftime("%Y-%m-%d %H:%M")}
                 bars = []
                 for r in _angel_candle_rows(params):
@@ -3184,16 +3282,17 @@ def get_tv_multi_timeframe_pivots(symbol: str = "NIFTY", force_refresh: bool = F
       R2 = P + 0.618 * (High - Low)    S2 = P - 0.618 * (High - Low)
       R3 = P + 1.000 * (High - Low)    S3 = P - 1.000 * (High - Low)
     """
-    cache_file = os.path.join(BASE_DIR, "tv_pivot_cache.json")
+    cache_file = os.path.join(DATA_DIR, "tv_pivot_cache.json")
     _now = datetime.now()
     today_str = _now.strftime("%Y-%m-%d")
     # Levels for a trading day are built ONLY from sessions that closed before it.
     # Before 15:30 on a weekday today's (live) bars are excluded, so the levels are
     # identical whenever the app is started that day and never move during the session.
     # After 15:30 (or on weekends) today's completed session is included → next-day levels.
-    _after_close = _now.weekday() >= 5 or _now.time() >= dt_time(15, 30)
+    _st = session_times(get_symbol_exchange(symbol))
+    _after_close = _now.weekday() >= 5 or _now.time() >= _st["close"]
     _basis = "post_close" if _after_close else "pre_close"
-    _in_session = (not _after_close) and _now.time() >= dt_time(9, 15)
+    _in_session = (not _after_close) and _now.time() >= _st["open"]
 
     # Fast path: cached levels are reused only if they were built today on the same basis
     cached_pivots = None
@@ -3923,8 +4022,8 @@ class Session:
 # ═══════════════════════════════════════════════════════════
 # OPTION STRIKE PIVOT DATA (official daily candles)
 # ═══════════════════════════════════════════════════════════
-STRIKE_PIVOT_CACHE = os.path.join(BASE_DIR, "strike_pivot_cache.json")             # levels TradingView shows now
-STRIKE_PIVOT_NEXT_CACHE = os.path.join(BASE_DIR, "strike_pivot_cache_next.json")   # next session, built after the close
+STRIKE_PIVOT_CACHE = os.path.join(DATA_DIR, "strike_pivot_cache.json")             # levels TradingView shows now
+STRIKE_PIVOT_NEXT_CACHE = os.path.join(DATA_DIR, "strike_pivot_cache_next.json")   # next session, built after the close
 
 _ANGEL_AUTH_ERRORS = ("AG8001", "AG8002", "AG8003", "AG8004", "AB1010", "AB1011",
                       "INVALID TOKEN", "INVALID API KEY", "TOKEN EXPIRED")
@@ -3941,7 +4040,7 @@ def pivot_session_date(now: datetime = None) -> date:
     every strike already shows the levels built from the day that just closed."""
     now = now or datetime.now()
     d = now.date()
-    if d.weekday() < 5 and now.time() < LEVELS_ROLL_TIME:
+    if d.weekday() < 5 and now.time() < levels_roll_time():
         return d
     d += timedelta(days=1)
     while d.weekday() >= 5:
@@ -4005,7 +4104,7 @@ def pick_pivot_candle(rows, mode: str = "session", now: datetime = None, day: da
     source has not published that day yet the result is None and the caller rebuilds the day
     from 1-minute candles."""
     now = now or datetime.now()
-    if mode == "next" and now.weekday() < 5 and now.time() < dt_time(15, 30):
+    if mode == "next" and now.weekday() < 5 and now.time() < session_close_time():
         return None
     want = (day or expected_candle_day(mode, now)).isoformat()
     rows = [r for r in rows if r[0] == want and r[2] > 0 and r[3] > 0 and r[4] > 0]
@@ -4017,20 +4116,22 @@ def angel_daily_candles(exch: str, token: str, days: int = 20, now: datetime = N
     historical API. Raises with Angel's message when no data comes back."""
     now = now or datetime.now()
     params = {"exchange": exch, "symboltoken": str(token), "interval": "ONE_DAY",
-              "fromdate": (now - timedelta(days=days)).strftime("%Y-%m-%d 09:15"),
+              "fromdate": (now - timedelta(days=days)).strftime("%Y-%m-%d ") + hhmm(market_open_time(exch)),
               "todate": now.strftime("%Y-%m-%d %H:%M")}
     return [(r[0][:10],) + r[1:] for r in _angel_candle_rows(params)]
 
 
 def angel_intraday_day(exch: str, token: str, day: date):
-    """One trading day's candle rebuilt from Angel One's 1-minute candles (09:15-15:29 bars):
-    (YYYY-MM-DD, o, h, l, c), or None when the contract did not trade that day.
-    Needs no paid data plan, unlike Dhan's historical API."""
+    """One trading day's candle rebuilt from Angel One's 1-minute candles (09:15-15:29 bars;
+    09:00 to the close on MCX): (YYYY-MM-DD, o, h, l, c), or None when the contract did not
+    trade that day. Needs no paid data plan, unlike Dhan's historical API."""
     d = day.isoformat()
+    st = session_times(exch, day)
+    o_s, c_s, last_s = hhmm(st["open"]), hhmm(st["close"]), hhmm(_t_add(st["close"], -1))
     params = {"exchange": exch, "symboltoken": str(token), "interval": "ONE_MINUTE",
-              "fromdate": f"{d} 09:15", "todate": f"{d} 15:30"}
+              "fromdate": f"{d} {o_s}", "todate": f"{d} {c_s}"}
     bars = sorted(r for r in _angel_candle_rows(params)
-                  if r[0][:10] == d and "09:15" <= r[0][11:16] <= "15:29"
+                  if r[0][:10] == d and o_s <= r[0][11:16] <= last_s
                   and r[2] > 0 and r[3] > 0 and r[4] > 0)
     if not bars:
         return None
@@ -4129,7 +4230,7 @@ def _dhan_data_login():
 def dhan_minute_bars(symbol, expiry, strike, opt_type, day):
     """1-minute candles of one option contract for one day, from Dhan."""
     ad = _dhan_data_login()
-    exch = "BFO" if str(symbol).upper() in ("SENSEX", "BANKEX") else "NFO"
+    exch = get_symbol_exchange(symbol)
     inst = ad.resolve({"symbol": symbol, "expiry": expiry, "strike": strike, "opt_type": opt_type,
                        "exchange": exch, "tsym": f"{symbol} {expiry} {strike} {opt_type}"})
     try:
@@ -4168,7 +4269,7 @@ def official_strike_candle(exch: str, token: str, instrument: str, mode: str, no
         c = pick_pivot_candle(rows, mode, now, day=day)
         if c:
             return c, src, day
-        if mode == "next" and now.weekday() < 5 and now.time() < dt_time(15, 30):
+        if mode == "next" and now.weekday() < 5 and now.time() < session_close_time(exch):
             return None, "today's candle is not complete yet", day
         c, src1, errs = None, "", []
         fns = {"Dhan": ("Dhan 1-min", lambda: dhan_intraday_day(exch, token, day, instrument)),
@@ -4332,7 +4433,7 @@ def write_json_file(path: str, data: dict):
 def load_next_day_plan(symbol: str) -> dict:
     """Load next-day plan for a symbol from next_day_plans.json or next_day_plan_*.json."""
     try:
-        nd_file = os.path.join(BASE_DIR, "next_day_plans.json")
+        nd_file = os.path.join(DATA_DIR, "next_day_plans.json")
         if os.path.exists(nd_file):
             with open(nd_file, "r") as f:
                 all_plans = json.load(f)
@@ -4348,7 +4449,7 @@ def load_next_day_plan(symbol: str) -> dict:
                     return plan
         # Fallback to single-symbol files next_day_plan_*.json
         import glob
-        pattern = os.path.join(BASE_DIR, "next_day_plan_*.json")
+        pattern = os.path.join(DATA_DIR, "next_day_plan_*.json")
         for fpath in sorted(glob.glob(pattern), reverse=True):
             if os.path.basename(fpath) == "next_day_plans.json":
                 continue
@@ -4435,6 +4536,7 @@ class FeedEngine:
         if isinstance(expiries, str):
             expiries = [expiries]
         self._prep_args = (exchange, symbol, list(expiries), n_strikes)
+        set_active_exchange(exchange)   # NSE 09:15-15:30 or MCX 09:00-23:30/23:55 session clock
 
         cfg    = EXCHANGE_CONFIG.get(exchange, EXCHANGE_CONFIG["NFO"])
         step   = get_symbol_step(symbol, exchange)
@@ -4681,7 +4783,7 @@ class FeedEngine:
 
         # Fallback to strike_pivot_cache.json on disk if memory cache missed
         try:
-            cache_file = os.path.join(BASE_DIR, "strike_pivot_cache.json")
+            cache_file = os.path.join(DATA_DIR, "strike_pivot_cache.json")
             if os.path.exists(cache_file):
                 with open(cache_file, "r") as cf:
                     cd = json.load(cf)
@@ -4847,7 +4949,7 @@ class FeedEngine:
                 time.sleep(60)
                 try:
                     now = datetime.now()
-                    in_session = is_live_market_open(now) and now.time() >= dt_time(9, 15)
+                    in_session = is_live_market_open(now) and now.time() >= market_open_time()
                     basis_key = f"{pivot_session_date(now).isoformat()}:session"
                     jobs = dict(getattr(self, "_pivot_jobs", {}))   # (symbol, expiry) -> missing tokens
                     if basis_key != getattr(self, "_pivot_basis", basis_key) and not in_session:
@@ -4885,7 +4987,7 @@ class FeedEngine:
             return []
         exch = get_symbol_exchange(symbol)
         o = df[(df['name'] == symbol) & (df['exch_seg'] == exch)
-               & (df['instrumenttype'].isin(['OPTIDX', 'OPTSTK']))]
+               & (df['instrumenttype'].isin(['OPTIDX', 'OPTSTK', 'OPTFUT']))]     # OPTFUT = MCX options
         day = pd.Timestamp(from_day or datetime.now().date())
         exps = {}
         for e in o['expiry'].dropna().unique():
@@ -4939,10 +5041,12 @@ class FeedEngine:
         except Exception as _nd_err:
             print(f"[EOD] next-day level calc error: {_nd_err}")
         try:
+            if get_symbol_exchange(symbol) != "NFO":
+                raise RuntimeError(f"skipped for {symbol} (eod_planner.py plans NIFTY only)")
             import subprocess as _sp
             _planner = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'eod_planner.py')
             _sp.Popen([sys.executable or 'python3', _planner], cwd=os.path.dirname(_planner),
-                      stdout=open(os.path.join(BASE_DIR, 'eod_planner_output.log'), 'w'), stderr=_sp.STDOUT)
+                      stdout=open(os.path.join(DATA_DIR, 'eod_planner_output.log'), 'w'), stderr=_sp.STDOUT)
             print("[EOD] eod_planner.py started (output: eod_planner_output.log)\n")
         except Exception as _ep_err:
             print(f"[EOD] eod_planner auto-run error: {_ep_err}")
@@ -5035,12 +5139,13 @@ class FeedEngine:
                     'strike': int(r['strike_int']),
                     'opt_type': 'CE' if r['symbol'].endswith('CE') else 'PE',
                     'expiry': target_expiry,
-                    'itype': 'OPTSTK' if str(r.get('instrumenttype', '')) == 'OPTSTK' else 'OPTIDX',
+                    'itype': (str(r.get('instrumenttype', '')) if str(r.get('instrumenttype', '')) in ('OPTSTK', 'OPTFUT')
+                              else 'OPTIDX'),
                 }
 
             _now = datetime.now()
-            _after_close = _now.weekday() >= 5 or _now.time() >= dt_time(15, 30)
-            _in_session = (not _after_close) and _now.time() >= dt_time(9, 15)
+            _after_close = _now.weekday() >= 5 or _now.time() >= session_close_time()
+            _in_session = (not _after_close) and _now.time() >= market_open_time()
             if mode == "next":
                 if not _after_close:
                     print("[STRIKE MAPPER] Next-session levels are built after 15:30 (today's candle is not complete yet)")
@@ -5364,9 +5469,8 @@ class FeedEngine:
             return True
         if dt.weekday() >= 5:
             return False
-        if getattr(self, "exchange", "NFO") == "MCX":
-            return dt_time(9, 0) <= dt.time() <= dt_time(23, 30)
-        return dt_time(9, 15) <= dt.time() <= dt_time(15, 30)
+        st = session_times(getattr(self, "exchange", "NFO"), dt.date())
+        return st["open"] <= dt.time() <= st["close"]
 
     def _make_socket(self, src):
         """A Dhan or Angel One WebSocket (same callbacks either way)."""
@@ -5593,11 +5697,18 @@ class FeedEngine:
         """Set up Google Sheet with 21 columns including all Fibonacci Pivots on both CE and PE."""
         gc          = get_gspread_client()
         spreadsheet = gc.open_by_key(SPREADSHEET_ID)
-        ws          = spreadsheet.get_worksheet(0)
+        if SHEET_SUFFIX.strip():
+            # second instance (Crude Oil): its own scanner tab, the first tab stays NIFTY's
+            _title = sheet_tab(f"{symbol} Scanner")
+            ws = next((x for x in spreadsheet.worksheets() if x.title == _title), None)
+            if ws is None:
+                ws = spreadsheet.add_worksheet(title=_title, rows=200, cols=26)
+        else:
+            ws = spreadsheet.get_worksheet(0)
 
         # Rename sheet tab if needed
         try:
-            if ws.title != f"{symbol} Scanner":
+            if not SHEET_SUFFIX.strip() and ws.title != f"{symbol} Scanner":
                 spreadsheet.batch_update({"requests": [{"updateSheetProperties": {
                     "properties": {"sheetId": ws.id, "title": f"{symbol} Scanner"},
                     "fields": "title"
@@ -5608,7 +5719,7 @@ class FeedEngine:
         self.ws = ws
 
         # One-time fresh start: wipe every tab once (old forward-test / order data was inaccurate).
-        _reset_marker = os.path.join(BASE_DIR, ".sheet_reset_done")
+        _reset_marker = os.path.join(DATA_DIR, ".sheet_reset_done")
         _reset_tag = "fresh_20261007"
         try:
             _done = open(_reset_marker).read().strip() if os.path.exists(_reset_marker) else ""
@@ -5660,11 +5771,11 @@ class FeedEngine:
                 # Forward Test sheet setup
                 ft_ws = None
                 for s in spreadsheet.worksheets():
-                    if s.title == "Forward Test":
+                    if s.title == sheet_tab("Forward Test"):
                         ft_ws = s
                         break
                 if not ft_ws:
-                    ft_ws = spreadsheet.add_worksheet(title="Forward Test", rows=350, cols=24)
+                    ft_ws = spreadsheet.add_worksheet(title=sheet_tab("Forward Test"), rows=350, cols=24)
                 elif ft_ws.col_count < 24:
                     try:
                         ft_ws.add_cols(24 - ft_ws.col_count)
@@ -5704,15 +5815,15 @@ class FeedEngine:
                 try:
                     dp_ws = None
                     for s in spreadsheet.worksheets():
-                        if s.title == "Daily PnL":
+                        if s.title == sheet_tab("Daily PnL"):
                             dp_ws = s
                             break
                     if not dp_ws:
-                        dp_ws = spreadsheet.add_worksheet(title="Daily PnL", rows=400, cols=len(DAILY_PNL_HEADERS))
+                        dp_ws = spreadsheet.add_worksheet(title=sheet_tab("Daily PnL"), rows=400, cols=len(DAILY_PNL_HEADERS))
                     self.daily_pnl_sheet = dp_ws
                     self.side_sheets = {}
                     for _side in ("BUY", "SELL"):
-                        _title = f"{_side} Trades"
+                        _title = sheet_tab(f"{_side} Trades")
                         _ws = next((x for x in spreadsheet.worksheets() if x.title == _title), None)
                         if not _ws:
                             _ws = spreadsheet.add_worksheet(title=_title, rows=600, cols=len(SIDE_SHEET_HEADERS))
@@ -5726,11 +5837,11 @@ class FeedEngine:
                 try:
                     ord_ws = None
                     for s in spreadsheet.worksheets():
-                        if s.title == "Orders Log":
+                        if s.title == sheet_tab("Orders Log"):
                             ord_ws = s
                             break
                     if not ord_ws:
-                        ord_ws = spreadsheet.add_worksheet(title="Orders Log", rows=1000, cols=12)
+                        ord_ws = spreadsheet.add_worksheet(title=sheet_tab("Orders Log"), rows=1000, cols=12)
                     rows = []
                     try:
                         with open(ORDER_LOG_FILE, newline='') as f:
@@ -6475,7 +6586,8 @@ class FeedEngine:
                 # Time to expiry (years)
                 try:
                     exp_str = list(self.token_to_meta.values())[0]["expiry"]
-                    exp_dt  = datetime.strptime(exp_str, "%d%b%Y").replace(hour=15, minute=30)
+                    _cl = session_close_time(getattr(self, "exchange", "NFO"))
+                    exp_dt  = datetime.strptime(exp_str, "%d%b%Y").replace(hour=_cl.hour, minute=_cl.minute)
                     T       = max((exp_dt - datetime.now()).total_seconds() / (365.25*24*3600), 1e-6)
                 except:
                     T = 30/365
@@ -7251,7 +7363,7 @@ class FeedEngine:
 
                 # ── 3:00 PM intraday square-off: close all open trades at CMP ──
                 _is_weekday = now_dt.weekday() < 5
-                if (_is_weekday and EOD_SQUARE_OFF_TIME <= now_dt.time() <= dt_time(15, 30)
+                if (_is_weekday and eod_square_off_time() <= now_dt.time() <= session_close_time()
                         and getattr(self, '_eod_sq_done_date', None) != today_date):
                     self._eod_sq_done_date = today_date
                     try:
@@ -7267,7 +7379,7 @@ class FeedEngine:
                     self.backfill_abandoned_async(delay=120)   # 1-min data up to 15:00 is in by then
 
                 # ── 3:45 PM: next-day levels + eod_planner.py (once per day, non-blocking) ──
-                _after_close = _is_weekday and now_dt.time() >= NEXT_DAY_LEVELS_TIME
+                _after_close = _is_weekday and now_dt.time() >= next_day_levels_time()
                 if _after_close and getattr(self, '_eod_planner_done_date', None) != today_date:
                     self._eod_planner_done_date = today_date
 
@@ -7471,8 +7583,8 @@ class ControlPanel:
         root.configure(bg="#0d1117")
         root.resizable(True,True)
 
-        self.exchange_var  = tk.StringVar(value="NFO")
-        self.symbol_var    = tk.StringVar(value="NIFTY")
+        self.exchange_var  = tk.StringVar(value=(get_symbol_exchange(DEFAULT_SYMBOL) if DEFAULT_SYMBOL else "NFO"))
+        self.symbol_var    = tk.StringVar(value=DEFAULT_SYMBOL or "NIFTY")
         self.expiry_var    = tk.StringVar()
         self.next_exp_var  = tk.StringVar()          # next expiry
         self.use_next_exp  = tk.BooleanVar(value=False)  # current expiry orders only by default
@@ -7917,7 +8029,8 @@ class ControlPanel:
                 pass
         self.sym_cb["values"]=syms
         if syms:
-            self.symbol_var.set(syms[0])
+            cur = (self.symbol_var.get() or "").strip().upper()
+            self.symbol_var.set(cur if cur in syms else syms[0])   # keep CRUDEOIL / NIFTY when it is listed
         self._load_expiries()
 
     def _on_symbol_entered(self):
@@ -8584,7 +8697,7 @@ class ControlPanel:
 
         # ── Ensure all focus strikes (both CE and PE for 15M and 1H) are always present in watch ──
         existing_keys = {(w.get("type"), w.get("strike"), w.get("expiry", "-")) for w in watch}
-        cache_file = os.path.join(BASE_DIR, "strike_pivot_cache.json")
+        cache_file = os.path.join(DATA_DIR, "strike_pivot_cache.json")
         try:
             mtime = os.path.getmtime(cache_file) if os.path.exists(cache_file) else 0
         except OSError:
@@ -9123,7 +9236,7 @@ class ControlPanel:
         _eod_date = _now_eod.strftime("%Y-%m-%d")
 
         # 1. 3:00 PM: Square off all open intraday trades at CMP if SL/Targets not hit
-        if _is_weekday and _now_eod.time() >= EOD_SQUARE_OFF_TIME and getattr(self, '_ui_eod_sq_done', None) != _eod_date:
+        if _is_weekday and _now_eod.time() >= eod_square_off_time() and getattr(self, '_ui_eod_sq_done', None) != _eod_date:
             self._ui_eod_sq_done = _eod_date
             try:
                 _sq = feed.forward_tracker.eod_square_off("EOD 3PM Square-off @ CMP")
@@ -9136,7 +9249,7 @@ class ControlPanel:
                 print(f"[EOD UI 3PM] Square-off error: {_sq_err}")
 
         # 2. 3:45 PM: Calculate next-day levels + run eod_planner.py
-        _after_close_ui = _is_weekday and _now_eod.time() >= NEXT_DAY_LEVELS_TIME
+        _after_close_ui = _is_weekday and _now_eod.time() >= next_day_levels_time()
         if _after_close_ui and getattr(self, '_ui_eod_planner_done', None) != _eod_date:
             self._ui_eod_planner_done = _eod_date
 
@@ -9523,7 +9636,7 @@ class ControlPanel:
         if not expiry:
             messagebox.showerror("Error", "Please select an expiry"); return
         try:   # remembered so an auto-restart resumes the same symbol
-            with open(os.path.join(BASE_DIR, "last_session.json"), "w") as _lf:
+            with open(os.path.join(DATA_DIR, "last_session.json"), "w") as _lf:
                 json.dump({"exchange": exch, "symbol": symbol}, _lf)
         except Exception:
             pass
@@ -9636,7 +9749,7 @@ if __name__=="__main__":
         # Relaunched by the launcher after a crash/freeze: start the feed again by itself
         _t0 = time.time()
         try:
-            with open(os.path.join(BASE_DIR, "last_session.json")) as _lf:
+            with open(os.path.join(DATA_DIR, "last_session.json")) as _lf:
                 _last = json.load(_lf)
             app.exchange_var.set(_last.get("exchange", "NFO"))
             app.symbol_var.set(_last.get("symbol", "NIFTY"))

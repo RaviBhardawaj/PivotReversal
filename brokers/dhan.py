@@ -7,7 +7,7 @@ from datetime import datetime, timedelta, timezone
 import requests
 
 from .base import (BrokerAdapter, BrokerError, OrderStatus, FILLED, PENDING, REJECTED,
-                   CANCELLED, tick_round, to_float)
+                   CANCELLED, tick_round, inst_tick, to_float)
 
 API = "https://api.dhan.co/v2"
 AUTH_URL = "https://auth.dhan.co/app/generateAccessToken"   # PIN + TOTP login (same call as dhan_login.py)
@@ -15,7 +15,7 @@ SCRIP_URL = "https://images.dhan.co/api-data/api-scrip-master.csv"
 
 _TYPE = {"MARKET": "MARKET", "LIMIT": "LIMIT", "SL": "STOP_LOSS", "SL-M": "STOP_LOSS_MARKET"}
 _PRODUCT = {"INTRADAY": "INTRADAY", "CARRY": "MARGIN"}
-_SEG = {"NFO": "NSE_FNO", "BFO": "BSE_FNO"}
+_SEG = {"NFO": "NSE_FNO", "BFO": "BSE_FNO", "MCX": "MCX_COMM"}
 
 
 def _col(header, *names):
@@ -306,9 +306,11 @@ class DhanAdapter(BrokerAdapter):
         import time
         # fromDate must be 09:00:00 because Dhan historical/intraday treats fromDate as exclusive (> fromDate)
         # using 09:15:00 would drop the crucial 09:15:00 opening candle!
+        mcx = segment == "MCX_COMM"          # MCX (Crude Oil) trades 09:00 to 23:30/23:55
+        t_from, t_to = ("09:00", "23:59") if mcx else ("09:15", "15:30")
         body = {"securityId": str(security_id), "exchangeSegment": segment, "instrument": instrument,
                 "interval": "1", "oi": False,
-                "fromDate": f"{day} 09:00:00", "toDate": f"{day} 15:35:00"}
+                "fromDate": f"{day} {'08:59' if mcx else '09:00'}:00", "toDate": f"{day} {'23:59' if mcx else '15:35'}:00"}
         for attempt in range(3):
             try:
                 r = self._http.post(API + "/charts/intraday", json=body, headers=self._headers(), timeout=20)
@@ -337,7 +339,7 @@ class DhanAdapter(BrokerAdapter):
                 except Exception:
                     continue
                 # Include full trading session 09:15:00 through 15:30:00
-                if t.strftime("%Y-%m-%d") == day and "09:15" <= t.strftime("%H:%M") <= "15:30":
+                if t.strftime("%Y-%m-%d") == day and t_from <= t.strftime("%H:%M") <= t_to:
                     bars.append((t, float(o[i]), float(h[i]), float(l[i]), float(c[i])))
             bars.sort()
             return bars
@@ -393,7 +395,7 @@ class DhanAdapter(BrokerAdapter):
                     raise ValueError("unexpected columns")
                 for row in rd:
                     try:
-                        if row[c_inst].strip() != "OPTIDX":
+                        if row[c_inst].strip() not in ("OPTIDX", "OPTFUT"):   # OPTFUT = MCX (Crude Oil) options
                             continue
                         und = (row[c_und] if c_und >= 0 else row[c_sym].split("-")[0]).strip().upper()
                         key = (und, row[c_exp].strip()[:10], round(float(row[c_stk]), 2), row[c_opt].strip().upper())
@@ -403,7 +405,7 @@ class DhanAdapter(BrokerAdapter):
         except Exception as e:
             self.log(f"[DHAN] Could not read instrument list ({e}); using exchange tokens")
         self._index = idx
-        self.log(f"[DHAN] Instrument list ready: {len(idx)} index options")
+        self.log(f"[DHAN] Instrument list ready: {len(idx)} index / MCX options")
 
     def resolve(self, inst):
         self._load_index()
@@ -415,7 +417,8 @@ class DhanAdapter(BrokerAdapter):
             hit = self._index.get((str(inst["symbol"]).upper(), exp, round(float(inst["strike"]), 2), inst["opt_type"]))
             if hit:
                 sid, lot = hit
-                if inst.get("lot_size") and lot and lot != int(inst["lot_size"]):
+                if (inst.get("exchange") != "MCX" and inst.get("lot_size") and lot
+                        and lot != int(inst["lot_size"])):
                     raise BrokerError(f"Dhan lot size {lot} differs from Angel {inst['lot_size']} for {inst.get('tsym')}")
         except BrokerError:
             raise
@@ -441,8 +444,8 @@ class DhanAdapter(BrokerAdapter):
             "securityId": str(inst["inst_id"]),
             "quantity": int(qty),
             "disclosedQuantity": 0,
-            "price": tick_round(price) if order_type not in ("MARKET", "SL-M") else 0,
-            "triggerPrice": tick_round(trigger) if order_type in ("SL", "SL-M") else 0,
+            "price": tick_round(price, inst_tick(inst)) if order_type not in ("MARKET", "SL-M") else 0,
+            "triggerPrice": tick_round(trigger, inst_tick(inst)) if order_type in ("SL", "SL-M") else 0,
             "afterMarketOrder": False,
         }
         if cid:
@@ -467,8 +470,8 @@ class DhanAdapter(BrokerAdapter):
             "orderId": str(order_id),
             "orderType": _TYPE[order_type],
             "quantity": int(qty),
-            "price": tick_round(price) if order_type != "MARKET" else 0,
-            "triggerPrice": tick_round(trigger) if order_type == "SL" else 0,
+            "price": tick_round(price, inst_tick(inst)) if order_type != "MARKET" else 0,
+            "triggerPrice": tick_round(trigger, inst_tick(inst)) if order_type == "SL" else 0,
             "disclosedQuantity": 0,
             "validity": "DAY",
         }

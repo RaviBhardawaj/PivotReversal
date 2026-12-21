@@ -520,6 +520,10 @@ SELL_SETUP_STATES = ("SWEEP_R2", "RECLAIM_R2", "RETEST_R2", "TRADING_IN_FAVOR_SE
 # S3/R3 levels take over from S2/R2 once price has gone this fraction of the way from S2 to S3
 # (BUY: S2 swept and not held) or from R2 to R3 (SELL: R2 broken and price pushing on to R3).
 S3_FALL_FRACTION = 0.5
+# BUY never at S3 (AJ, 21 Dec: 25800 CE bought at S3 24.02 with the S2 setting). When S2 breaks,
+# the S2 setup stays on S2: the LL keeps the lowest price and the buy comes when price is back
+# above S2. True = the old S2 -> S3 hand-over.
+BUY_AT_S3 = False
 # S1 first BUY (AJ, 17 Nov; S1-first 23 Nov): when S2 > 0.05 the FIRST buy try is at S1,
 # with exactly the S2 structure (sweep / reclaim / close-above candle / retest / break of its
 # high). S2 is the SECOND try: once price reaches S2 (within the 1% near-touch band) the S1
@@ -997,7 +1001,7 @@ class StrategyStrikeState:
             # S2 swept and not held: price has gone well below S2 on its way to S3 -> the buy level
             # becomes S3 (same sweep / reclaim / confirmation candle / retest / entry rules).
             use_s3_for_buy = False
-            if not use_s1_for_buy and s3 > 0.05 and s2 > s3:
+            if BUY_AT_S3 and not use_s1_for_buy and s3 > 0.05 and s2 > s3:
                 if self.state == "WAITING":
                     self.frozen_s3 = 0.0
                 if self.trigger_level == "S3" and self.state != "WAITING":

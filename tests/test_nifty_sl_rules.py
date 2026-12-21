@@ -1,0 +1,89 @@
+"""NIFTY gets the same SL rules as Crude (AJ, 21 Dec): BUY SL = the LL (never S3), SELL SL = the HH;
+trailing after T1 -> cost, T2 -> T1, T3 -> T2; NIFTY squares off at 15:00.
+Run: python3 tests/test_nifty_sl_rules.py"""
+import sys, os, types, importlib.util, tempfile
+from datetime import datetime
+from datetime import time as dt_time
+tk = types.ModuleType("tkinter")
+class _W:
+    def __init__(s, *a, **k): pass
+    def __getattr__(s, n): return lambda *a, **k: None
+for n in ["Tk", "Label", "Frame", "Button", "StringVar", "BooleanVar", "IntVar", "Radiobutton", "Checkbutton",
+          "Toplevel", "Entry", "Canvas", "Scrollbar", "Text", "Menu", "OptionMenu", "Spinbox", "PhotoImage", "Listbox"]:
+    setattr(tk, n, _W)
+ttk = types.ModuleType("tkinter.ttk"); ttk.Combobox = _W; ttk.Treeview = _W; ttk.Style = _W; ttk.Scrollbar = _W
+ttk.Notebook = _W; ttk.Progressbar = _W
+mb = types.ModuleType("tkinter.messagebox"); tk.ttk = ttk; tk.messagebox = mb
+sys.modules.update({"tkinter": tk, "tkinter.ttk": ttk, "tkinter.messagebox": mb})
+_src = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "Options-angel_live-ok.py")
+_spec = importlib.util.spec_from_file_location("app", _src); app = importlib.util.module_from_spec(_spec)
+_spec.loader.exec_module(app)
+
+W = tempfile.mkdtemp()
+app.ENTRY_LEVELS_FILE = os.path.join(W, "entry_levels.json")
+app.set_entry_levels({"CE": "S1", "PE": "S1", "SELL": "R1"}, save=False)
+NOW = datetime(2026, 12, 21, 13, 0)
+class FakeDT(datetime):
+    @classmethod
+    def now(cls, tz=None): return NOW
+app.datetime = FakeDT
+app.set_active_exchange("NFO")
+os.environ["FORCE_MARKET_OPEN"] = "1"
+fails = []
+def check(ok, msg):
+    print(("ok   " if ok else "FAIL ") + msg)
+    if not ok: fails.append(msg)
+EXP = "23DEC2026"
+piv = app.calc_fib_pivots(300.0, 180.0, 240.0)
+S1, S2, S3, P = piv["S1"], piv["S2"], piv["S3"], piv["P"]
+
+# 1. live setup on a NIFTY strike: SL is the sweep LL, not S3 / S2
+st = app.StrategyStrikeState("PE", 26000, expiry=EXP, mode="BUY")
+t0 = datetime(2026, 12, 21, 10, 0)
+ticks = [(230, 0), (200, 1), (S1 - 6, 5), (S1 - 2, 5), (S1 + 1, 6), (S1 + 1.5, 6), (S1 + 2, 7)]
+for px, m in ticks:
+    st.update_tick(px, piv, t0.replace(minute=m), opt_low=min(p for p, _ in ticks[:ticks.index((px, m)) + 1]))
+    if st.state == "CONFIRMED_BUY":
+        break
+check(st.state == "CONFIRMED_BUY" and st.entry_sl == round(S1 - 6, 2) and st.entry_sl not in (round(S3, 2), round(S2, 2)),
+      f"NIFTY PE BUY at S1: SL = sweep LL {S1 - 6:.2f} ({st.state}, SL {st.entry_sl})")
+
+# 2. NIFTY trade in the tracker: trailing T1 -> cost, T2 -> T1, T3 -> T2
+ft = app.ForwardTestTracker(os.path.join(W, "ft.csv")); ft.paper_only = True
+t = ft.log_entry("NIFTY", "PE", 26000, "BUY", 100.0, 80.0, 120.0, 140.0, 160.0, 180.0, 200.0,
+                 exchange="NFO", expiry=EXP)
+for px, want in ((121, 100.0), (141, 120.0), (161, 140.0)):
+    ft.update_tick("PE", 26000, px, expiry=EXP, symbol="NIFTY")
+    check(t["SL"] == want, f"NIFTY BUY LTP {px}: SL trailed to {want} ({t['SL']})")
+r = ft.update_tick("PE", 26000, 139.5, expiry=EXP, symbol="NIFTY")
+check(r and r.get("Exit_Reason") == "Trailing SL Hit" and r.get("Initial_SL") == 80.0,
+      f"NIFTY BUY exits at the trailed SL; entry SL (LL) kept as 80 ({r and r.get('Exit_Reason')})")
+
+# 3. NIFTY SELL: SL = HH, trails the same way down
+s = ft.log_entry("NIFTY", "CE", 26100, "SELL", 200.0, 220.0, 180.0, 160.0, 140.0, 120.0, 100.0,
+                 exchange="NFO", expiry=EXP)
+for px, want in ((179, 200.0), (159, 180.0), (139, 160.0)):
+    ft.update_tick("CE", 26100, px, expiry=EXP, symbol="NIFTY")
+    check(s["SL"] == want, f"NIFTY SELL LTP {px}: SL trailed to {want} ({s['SL']})")
+
+# 4. NIFTY above-entry catch-up: SL = LL, never S3
+f = app.FeedEngine(); f.forward_tracker = app.ForwardTestTracker(os.path.join(W, "ft2.csv"))
+f.forward_tracker.paper_only = True; f.exchange = "NFO"
+f.token_to_meta = {"9": {"symbol": "NIFTY", "strike": 25900, "opt_type": "CE", "expiry": EXP, "token": "9"}}
+f.strike_pivots["9"] = dict(piv, token="9", opt_type="CE", strike=25900, expiry=EXP)
+foc = {"all_4": [25900], "buy_pairs": [("CE", 25900)]}
+f.focus_15m, f.focus_1h = foc, {}
+f.daily_focus = {"15M": foc, "1H": {}, "focus_pairs": [("CE", 25900)]}
+LL = round(S3 - 10, 2)
+bars = [(datetime(2026, 12, 21, 9, 15), 240, 241, LL, 300)] + \
+       [(datetime(2026, 12, 21, 10, i), 300, 302, 299, 301) for i in range(20)]
+done = f.catch_up_missed_entries("NIFTY", now=NOW, fetch_bars=lambda *a: bars)
+c = done[0] if done else {}
+check(c.get("Initial_SL") == LL and c.get("Initial_SL") != round(S3, 2),
+      f"NIFTY above-entry BUY: SL = LL {LL}, not S3 {S3:.2f} ({c.get('Initial_SL')})")
+
+# 5. NIFTY squares off at 15:00 (Crude at 23:25)
+check(app.trade_square_off_time({"Exchange": "NFO", "Symbol": "NIFTY"}).strftime("%H:%M") == "15:00", "NIFTY square-off 15:00")
+
+print(f"\n{len(fails)} failure(s)" if fails else "\nall passed")
+sys.exit(1 if fails else 0)

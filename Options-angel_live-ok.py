@@ -245,6 +245,12 @@ BUY_CHASE_RISK_FRAC = 0.30
 # above the level's first target (P for S1, S1 for S2). 25600 PE: S1 28.26, P 78.45, entry 94.80.
 BUY_SKIP_FAR_ENTRY = True
 
+# Fast reclaim buy (AJ, 21 Dec): once price has touched the BUY level (S1/S2 per the entry
+# setting) and trades back above it, buy at once near the level instead of waiting for a 5M
+# candle to close and buying its high. A setup that only came near the level (not touched)
+# still uses the confirmation-candle rule.
+FAST_RECLAIM_BUY = True
+
 
 def buy_entry_ok(ltp: float, entry_px: float, ll: float = 0.0, t1: float = 0.0) -> bool:
     """True when a BUY may be taken at this LTP: inside the 1% entry band, or above it by at
@@ -1094,6 +1100,18 @@ class StrategyStrikeState:
                 if self.sweep_bucket < 0:
                     self.sweep_bucket = c["bucket"]
                 self.signal = f"★ {self.opt_type} RECLAIM {active_lvl} — Awaiting Bullish Candle Close"
+                if FAST_RECLAIM_BUY and 0 < self.ll <= fs_sup + 0.05:
+                    # Fast reclaim (AJ, 21 Dec): price touched the level and trades back above it ->
+                    # buy right away near the level. No waiting for the 5M candle close, no buying
+                    # at its high. Entry price = the level; the buy fires on the next tick above
+                    # it while still inside the entry band / chase room (buy_entry_ok).
+                    self.conf_high   = round(fs_sup, 2)
+                    self.conf_low    = round(self.ll, 2)
+                    self.retest_done = True
+                    self.retest_low  = round(self.ll, 2)
+                    self.state       = "TRADING_IN_FAVOR_BUY"
+                    self.signal = (f"★ {self.opt_type} {active_lvl} touched (LL {self.ll:.2f}) and back above "
+                                   f"{fs_sup:.2f} — fast buy above the level")
 
             elif self.state == f"RECLAIM_{active_lvl}":
                 # Confirmation candle: a 5M candle that has fully CLOSED, opened in or after the

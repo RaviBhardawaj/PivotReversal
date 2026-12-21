@@ -73,4 +73,18 @@ st=run(PIV,path+[(at(9,20,31),28.5)])
 app.FAST_RECLAIM_BUY=True
 assert st.state!="CONFIRMED_BUY", (st.state,st.signal)
 print("5 FAST_RECLAIM_BUY off: waits for the candle: OK")
+
+# 6. 25800 CE, 21 Dec, S2 setting: price breaks S2 53.66 and falls to S3 24.02 -> never a buy at S3;
+#    the S2 setup keeps the low as LL and buys once price is back above S2
+app.set_entry_levels({"CE": "S2", "PE": "S2", "SELL": "R2"}, save=False)
+PIV=app.calc_fib_pivots(134.0,56.4,114.45)
+S2c,S3c=PIV["S2"],PIV["S3"]
+assert (S2c,S3c)==(53.66,24.02), (S2c,S3c)
+down=[(at(9,15,5),70.0),(at(9,20),55.0),(at(9,25),50.0),(at(9,40),30.0),(at(9,50),23.5),(at(9,55),24.5),(at(9,56),25.0),(at(9,57),26.0)]
+st=run(PIV,down,ot="CE")
+assert st.state!="CONFIRMED_BUY" and st.trigger_level!="S3", (st.state,st.trigger_level,st.signal)
+st=run(PIV,down+[(at(10,30),53.8),(at(10,30,5),54.0)],ot="CE")
+assert st.state=="CONFIRMED_BUY" and st.trigger_level=="S2" and st.entry_price==S2c and st.sl==23.5, (st.state,st.trigger_level,st.entry_price,st.sl)
+print("6 25800 CE: no buy at S3 24.02; buys back above S2 @ %.2f SL %.2f: OK"%(st.entry_price,st.sl))
+app.set_entry_levels({"CE": "S1S2", "PE": "S1S2", "SELL": "R2"}, save=False)
 print("FAST RECLAIM TESTS PASSED")

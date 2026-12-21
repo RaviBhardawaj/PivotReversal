@@ -28,7 +28,7 @@ Source: `Options-angel_live-ok.py`. `StrategyStrikeState` runs the state machine
 **Entry levels are set per side on the glass dashboard (AJ, 5 Dec)**, card "Entry levels", saved in `entry_levels.json`:
 - **CE BUY / PE BUY** (each on its own): **S1** (default), **S2**, **S1 → S2** (S1 first, S2 second try, below), or **Off**.
   - S1: every BUY at S1 with the structure below (read "the level" as S1). S2 and S3 are not buy levels; if price falls through S2 the S1 setup stays open and keeps lowering the LL, and the entry still needs price back above S1 (SL = that deep LL). Targets P, R1, R2, R3, R3 + 5%.
-  - S2: every BUY at S2 (S1 only when S2 ≤ 0.05; S3 takes over when S2 doesn't hold). Targets S1, P, R1, R2, R3.
+  - S2: every BUY at S2 (S1 only when S2 ≤ 0.05). S3 is never a buy level (AJ, 21 Dec, `BUY_AT_S3` off): if S2 breaks, the S2 setup stays open, the LL keeps the lowest price, and the buy comes only when price is back above S2. Targets S1, P, R1, R2, R3.
 - **SELL** (CE and PE): **Off** (default: every SELL strike is hidden and nothing is sold), **R2** (R3 takes over above R2), or **R1** (targets P, S1, S2, S3, S3 − 5%).
 - A change applies from the next setup: a setup still forming restarts on the new level; an open trade keeps its entry, SL and targets. After an SL the one re-entry uses the side's level.
 - The app prints `[START] Entry levels: CE BUY … | PE BUY … | SELL …` when it starts, and `[ENTRY LEVELS] …` on each change.

@@ -86,8 +86,8 @@ booked as closed, one still running carries on live. No broker order is sent for
 already moved away from the entry. Log lines start with `[CATCH-UP]`.
 **Above entry at START (AJ, 21 Dec, `CATCH_UP_ABOVE_ENTRY`, on).** A ticked BUY strike with no setup today that is
 already trading above its entry level (the CE/PE BUY level; S1 for "S1 then S2") is also added at START, from that
-entry price: SL = S3, targets from S2: S1, P, R1, R2, R3; from S1: P, R1, R2, R3, R3 + 5%. Entry time is the first
-minute it traded at or above the entry (Order_ID `ADDED ABOVE ENTRY ...`); no broker order.
+entry price: SL = the LL (the lowest low of the day up to the entry minute, as the live setups; S3 only when it never traded below the entry), targets from S2: S1, P, R1, R2, R3; from S1: P, R1, R2, R3, R3 + 5%. Entry time is the first
+minute it traded at or above the entry (Order_ID `ADDED ABOVE ENTRY ...`); no broker order. A trade an earlier build booked as "SL Hit" at S3 is redone with the LL at the next START.
 
 ## 4. SELL entry, resistance side (mirror image)
 1. **Sweep.** LTP goes above R2, or comes within 1% of it. The highest price is recorded as **HH**.

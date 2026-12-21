@@ -1301,11 +1301,7 @@ class StrategyStrikeState:
                         effective_sl = round(self.ll, 2)
                     elif valid_low > 0 and valid_low < entry_px:
                         effective_sl = round(valid_low, 2)
-                    elif active_lvl == "S2" and fp.get('S3', s3) > 0 and fp.get('S3', s3) < entry_px:
-                        effective_sl = round(fp.get('S3', s3), 2)
-                    elif active_lvl == "S1" and fp.get('S2', s2) > 0 and fp.get('S2', s2) < entry_px:
-                        effective_sl = round(fp.get('S2', s2), 2)
-                    else:
+                    else:      # the SL is the LL, never S3 / S2 (AJ, 21 Dec)
                         effective_sl = round(entry_px * 0.90, 2) if entry_px > 0 else round(ltp * 0.90, 2)
 
                     # Target ladders (same levels as before; any level at/below the entry is skipped):
@@ -2996,8 +2992,8 @@ class ForwardTestTracker:
         return list(out.values())
 
     def drop_s3_sl_hit(self, symbol, opt_type, strike, expiry, entry, s3, day=None) -> bool:
-        """Remove today's closed above-entry BUY of this contract that an earlier build put its SL at
-        S3 (not the LL) and booked as "SL Hit", so the catch-up adds it again with the LL.
+        """Remove today's above-entry BUY of this contract that an earlier build put its SL at S3
+        (not the LL), open or booked as "SL Hit", so the catch-up adds it again with the LL.
         True when a row was removed."""
         day = day or datetime.now().strftime('%Y-%m-%d')
         strike = int(strike)
@@ -3012,8 +3008,8 @@ class ForwardTestTracker:
         for r in rows[1:]:
             d = dict(zip(head, r))
             if (d.get('Date') == day and d.get('Action') == 'BUY' and d.get('Type') == opt_type
-                    and int(_safe_float(d.get('Strike', 0))) == strike and d.get('Status') == 'CLOSED'
-                    and 'SL Hit' in str(d.get('Exit_Reason', ''))
+                    and int(_safe_float(d.get('Strike', 0))) == strike
+                    and (d.get('Status') == 'ACTIVE' or (d.get('Status') == 'CLOSED' and 'SL Hit' in str(d.get('Exit_Reason', ''))))
                     and (not expiry or f"_{expiry}_" in str(d.get('Trade_ID', '')))
                     and (not symbol or d.get('Symbol') == symbol)
                     and abs(_safe_float(d.get('Entry_Price', 0)) - entry) < 0.02
@@ -3033,13 +3029,14 @@ class ForwardTestTracker:
             return False
         ids = {d.get('Trade_ID') for d in gone}
         self._closed_today = [c for c in self._closed_today if c.get('Trade_ID') not in ids]
+        for k in [k for k, t in self.active_trades.items() if t.get('Trade_ID') in ids]:
+            self.active_trades.pop(k, None)      # still open with SL S3: redone with the LL
         for k in [k for k in self._closed_keys_today
                   if opt_type in k and strike in k and 'BUY' in k and day in k]:
             self._closed_keys_today.discard(k)
         for k in [k for k in self._sl_hit_count if opt_type in k and strike in k and 'BUY' in k and day in k]:
             self._sl_hit_count.pop(k, None)
-        print(f"♻️  [FWD TEST] {opt_type} {strike} had SL S3 {s3} instead of the LL and was booked as SL hit — "
-              f"redone with the LL")
+        print(f"♻️  [FWD TEST] {opt_type} {strike} had SL S3 {s3} instead of the LL — redone with the LL")
         self._save_snapshot()
         return True
 
@@ -4695,12 +4692,18 @@ def post_entry_extreme(tracker, st, action: str, symbol: str, opt_type: str, str
     return round(_safe_float(st.post_entry_hh if action == 'BUY' else st.post_entry_ll), 2)
 
 
-def above_entry_sl(bars, upto: int, entry: float, s3: float) -> float:
-    """SL of an above-entry BUY: the LL, the lowest low of the day's candles up to the entry
-    minute, when it is below the entry. S3 when the strike never traded below its entry."""
-    lows = [_safe_float(b[3]) for b in (bars or [])[:upto + 1] if _safe_float(b[3]) > 0]
-    ll = round(min(lows), 2) if lows else 0.0
-    return ll if 0 < ll < entry else s3
+def above_entry_sl(bars, upto: int, entry: float, s3: float = 0.0) -> float:
+    """SL of an above-entry BUY is the LL, never S3 (AJ, 21 Dec): the lowest low of the day's
+    candles up to the entry minute; else the day's lowest low so far, when below the entry.
+    A strike that never traded below its entry has no LL under it: SL 10% under the entry
+    (the live rule's last fallback)."""
+    def _ll(rows):
+        lows = [_safe_float(b[3]) for b in rows if _safe_float(b[3]) > 0]
+        return round(min(lows), 2) if lows else 0.0
+    for ll in (_ll((bars or [])[:upto + 1]), _ll(bars or [])):
+        if 0 < ll < entry:
+            return ll
+    return round(entry * 0.90, 2)
 
 
 def above_entry_plan(piv: dict, opt_type: str, price: float = 0.0):
@@ -4716,7 +4719,7 @@ def above_entry_plan(piv: dict, opt_type: str, price: float = 0.0):
     if lvl == "S1" and price > 0 and price <= g("S1") and g("S2") > 0.05 and price > g("S2"):
         lvl = "S2"      # below S1 but still running above S2: the trade is from S2 (AJ, 21 Dec)
     entry, s3 = g(lvl), g("S3")
-    if entry <= 0.05 or s3 <= 0 or s3 >= entry:
+    if entry <= 0.05:
         return None
     ladder = ["S1", "P", "R1", "R2", "R3"] if lvl == "S2" else ["P", "R1", "R2", "R3"]
     tg = [g(k) for k in ladder if g(k) > entry]
@@ -6329,7 +6332,7 @@ class FeedEngine:
             if tracker.has_trade_today(symbol, opt, stk, exp, "BUY", day):
                 # an above-entry trade an earlier build booked as "SL Hit" at S3, not the LL: redo it
                 plan0 = above_entry_plan(piv, opt) if (piv and CATCH_UP_ABOVE_ENTRY) else None
-                if not plan0 or not tracker.drop_s3_sl_hit(symbol, opt, stk, exp, plan0[1], plan0[2], day):
+                if not plan0 or plan0[2] <= 0 or not tracker.drop_s3_sl_hit(symbol, opt, stk, exp, plan0[1], plan0[2], day):
                     continue
             if not piv:
                 continue

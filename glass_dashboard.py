@@ -14,6 +14,7 @@ The existing web_server.py dashboard and the Tk launcher are separate and are no
 import json
 import os
 import subprocess
+import sys
 import threading
 import time
 import traceback
@@ -64,7 +65,15 @@ def launcher_pids():
         return _LAUNCHER["pids"]
     pids = []
     try:
-        out = subprocess.run(["pgrep", "-f", "Options-angel_live-ok.py"], capture_output=True, text=True, timeout=3).stdout
+        if sys.platform == "win32":
+            # Windows has no pgrep: list python processes whose command line names the launcher.
+            ps = ("Get-CimInstance Win32_Process -Filter \"Name like 'python%'\" | "
+                  "Where-Object { $_.CommandLine -like '*Options-angel_live-ok.py*' } | "
+                  "ForEach-Object { $_.ProcessId }")
+            out = subprocess.run(["powershell", "-NoProfile", "-Command", ps], capture_output=True, text=True,
+                                 timeout=10, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0)).stdout
+        else:
+            out = subprocess.run(["pgrep", "-f", "Options-angel_live-ok.py"], capture_output=True, text=True, timeout=3).stdout
         me = os.getpid()
         pids = [int(x) for x in out.split() if x.strip().isdigit() and int(x) != me]
     except Exception:

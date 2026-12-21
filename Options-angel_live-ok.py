@@ -1840,6 +1840,17 @@ def trigger_immediate_alert(title: str, message: str, sound: bool = True):
     _alert_history[message] = now
 
     def _notify():
+        if sys.platform == "win32":
+            # Windows: no osascript / afplay; a short system beep instead of the macOS banner.
+            if sound:
+                try:
+                    import winsound
+                    winsound.MessageBeep(winsound.MB_ICONASTERISK)
+                except Exception:
+                    pass
+            return
+        if sys.platform != "darwin":
+            return
         try:
             safe_title = title.replace('"', '\\"')
             safe_msg   = message.replace('"', '\\"')

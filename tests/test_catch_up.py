@@ -91,8 +91,8 @@ done = f.catch_up_missed_entries("CRUDEOIL", now=NOW, fetch_bars=lambda s, e, k,
 
 by = {int(t["Strike"]): t for t in done}
 d = by.get(7350, {})
-check(d.get("SL") == LLV and d.get("Status") != "CLOSED",
-      f"7350 PE: old S3 SL-hit redone, SL now the LL {LLV} ({d.get('SL')}, {d.get('Status')})")
+check(d.get("Initial_SL") == LLV and d.get("Status") != "CLOSED",
+      f"7350 PE: old S3 SL-hit redone, SL now the LL {LLV} ({d.get('Initial_SL')}, trailed to {d.get('SL')}, {d.get('Status')})")
 check(old["Trade_ID"] not in open(os.path.join(W, "ft.csv")).read() or d.get("Trade_ID") == old["Trade_ID"],
       "the old S3 SL-hit row is gone")
 by.pop(7350, None)
@@ -106,9 +106,9 @@ check(all(t.get("Trade_ID") != old2["Trade_ID"] or t.get("SL") != piv["S3"]
 check(not any(t.get("SL") == piv["S3"] for t in f.forward_tracker.get_active_trades()), "no live trade has SL S3")
 check(set(by) == {7600, 7750, 7450}, f"two setups + one above-entry strike added ({sorted(by)})")
 a = by.get(7450, {})
-check(a.get("Entry_Price") == round(S1, 2) and a.get("SL") == round(round(S1, 2) * 0.9, 2) and a.get("SL") != piv["S3"] and a.get("Target_1") == piv["P"]
+check(a.get("Entry_Price") == round(S1, 2) and a.get("Initial_SL") == round(round(S1, 2) * 0.9, 2) and a.get("SL") != piv["S3"] and a.get("Target_1") == piv["P"]
       and str(a.get("Order_ID", "")).startswith("ADDED ABOVE ENTRY") and a.get("Status") != "CLOSED",
-      f"7450 PE above entry: from S1 {a.get('Entry_Price')}, never below entry so SL 10% under entry, not S3 ({a.get('SL')}), T1 P {a.get('Target_1')}")
+      f"7450 PE above entry: from S1 {a.get('Entry_Price')}, never below entry so SL 10% under entry, not S3 ({a.get('Initial_SL')}; trailed to cost after T1: {a.get('SL')}), T1 P {a.get('Target_1')}")
 check(a.get("Entry_Time", "").startswith("10:00"), f"above-entry trade starts at the first minute above entry ({a.get('Entry_Time')})")
 t = by.get(7600, {})
 check(t.get("Status") not in ("CLOSED",) and abs(t.get("Entry_Price", 0) - round(S1, 2)) < 0.6,

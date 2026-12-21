@@ -1901,9 +1901,10 @@ FORWARD_TEST_FILE = os.path.join(DATA_DIR, "forward_test_trades.csv")
 
 # ── Intraday EOD rules ─────────────────────────────────────
 EOD_SQUARE_OFF_TIME  = dt_time(15, 0, 0)    # close all open intraday trades at CMP
-# Trailing SL (T1 -> entry, T2 -> T1 ...) is OFF (AJ, 13 Oct): every trade keeps the SL it was
-# entered with, the sweep LL for BUY and the HH for SELL, until SL, T5 or the 3 PM exit.
-TRAIL_SL = False
+# Trailing SL ON again (AJ, 21 Dec), every trade, BUY and SELL, NIFTY and Crude: entered with the
+# LL (BUY) / HH (SELL); after T1 the SL moves to cost (entry), after T2 to T1, after T3 to T2,
+# after T4 to T3. The broker SL order follows (OrderEngine.on_tick).
+TRAIL_SL = True
 NEXT_DAY_LEVELS_TIME = dt_time(15, 45, 0)   # compute next-day levels after close
 
 # ── Multi-symbol forward test (other symbols from calculator) ──

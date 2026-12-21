@@ -103,7 +103,7 @@ When the entry is confirmed:
 
 ## 5. Exits (forward test and paper orders)
 - **SL hit:** the trade closes at LTP.
-- **No trailing SL (AJ, 13 Oct):** the SL stays the LL (BUY) / HH (SELL) the trade was entered with through every target. A trade ends only at that SL, at T5 or at the 3 PM exit.
+- **Trailing SL (AJ, 21 Dec), every trade, BUY and SELL, NIFTY and Crude:** entered with the LL (BUY) / HH (SELL); after T1 the SL moves to cost (entry), after T2 to T1, after T3 to T2, after T4 to T3. The broker SL order follows.
 - **3:00 PM:** every open trade closes at LTP.
 - **Re-entry:** after the first SL hit on a strike, one re-entry is allowed with a new LL/HH SL. A second SL hit blocks that strike for the day.
 - Active trades are no longer force-closed mid-session. The old "stale reset" is off.

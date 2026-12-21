@@ -132,6 +132,13 @@ hh = app.post_entry_extreme(f.forward_tracker, st_hh, "BUY", "CRUDEOIL", "CE", 7
 check(hh == round(tr["Trade_High"], 2) and hh < 300, f"HH after entry {hh} (trade high), not the day high 999")
 check(app.post_entry_extreme(f.forward_tracker, st_hh, "BUY", "CRUDEOIL", "PE", 7300, EXP) == 0.0,
       "no trade: HH stays the day high (0 from the helper)")
+# an open BUY with a first SL tighter than the whole LL (day low before entry) is widened at START
+tr7600 = f.forward_tracker.active_trades[("CRUDEOIL", "CE", 7600, EXP)]
+want_ll = min(b[3] for b in up[:4])
+tr7600["Initial_SL"] = tr7600["SL"] = round(want_ll + 2, 2); tr7600["Target_Hit"] = 0
+f.catch_up_missed_entries("CRUDEOIL", now=NOW, fetch_bars=lambda s, e, k, o, d, tok, ex: BARS[k])
+check(tr7600["Initial_SL"] == round(want_ll, 2) and tr7600["SL"] == round(want_ll, 2),
+      f"open 7600 CE: first SL widened to the whole LL {want_ll:.2f} ({tr7600['Initial_SL']})")
 again = f.catch_up_missed_entries("CRUDEOIL", now=NOW, fetch_bars=lambda s, e, k, o, d, tok, ex: BARS[k])
 check(again == [], "a second run adds nothing")
 

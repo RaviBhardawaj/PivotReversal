@@ -48,6 +48,18 @@ for px, m in ticks:
 check(st.state == "CONFIRMED_BUY" and st.entry_sl == round(S1 - 6, 2) and st.entry_sl not in (round(S3, 2), round(S2, 2)),
       f"NIFTY PE BUY at S1: SL = sweep LL {S1 - 6:.2f} ({st.state}, SL {st.entry_sl})")
 
+# 1b. whole LL: a deep dip in the morning, then a later shallow touch + reclaim -> SL = the morning low
+st2 = app.StrategyStrikeState("CE", 26050, expiry=EXP, mode="BUY")
+day_low = 0
+seq = [(230, 9, 30), (150, 9, 40), (200, 9, 50), (225, 10, 0), (S1 - 1, 10, 5), (S1 + 1, 10, 6), (S1 + 1.5, 10, 6), (S1 + 2, 10, 7)]
+for px, h, m in seq:
+    day_low = px if not day_low else min(day_low, px)
+    st2.update_tick(px, piv, datetime(2026, 12, 21, h, m), opt_low=day_low)
+    if st2.state == "CONFIRMED_BUY":
+        break
+check(st2.state == "CONFIRMED_BUY" and st2.entry_sl == 150.0,
+      f"whole LL: SL is the day's low 150 before the reclaim, not the last touch {S1 - 1:.2f} ({st2.state}, SL {st2.entry_sl})")
+
 # 2. NIFTY trade in the tracker: trailing T1 -> cost, T2 -> T1, T3 -> T2
 ft = app.ForwardTestTracker(os.path.join(W, "ft.csv")); ft.paper_only = True
 t = ft.log_entry("NIFTY", "PE", 26000, "BUY", 100.0, 80.0, 120.0, 140.0, 160.0, 180.0, 200.0,

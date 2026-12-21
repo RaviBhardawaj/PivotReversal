@@ -1,7 +1,7 @@
 """Late START catch-up (AJ, 21 Dec): a setup that fired before the app was started is replayed
 from the day's 1-minute candles and added to the live trades at its entry price (no broker
 order); one that already hit its SL is booked as closed; a strike above its entry level that never
-set up is added from the entry level (SL at the day's LL, S3 if it never went below entry); one below its entry level gets nothing.
+set up is added from the entry level (SL at the day's LL, never S3); one below its entry level gets nothing.
 Run: python3 tests/test_catch_up.py"""
 import sys, os, types, importlib.util, tempfile
 from datetime import datetime
@@ -84,23 +84,31 @@ BARS = {7600: up, 7750: down, 7450: flat, 7400: low, 7350: dip, 7300: lower}
 old = f.forward_tracker.log_entry("CRUDEOIL", "PE", 7350, "BUY", round(S1, 2), piv["S3"], P, piv["R1"],
                                   token="5", exchange="MCX", expiry=EXP, place_order=False)
 f.forward_tracker.manual_close("PE", 7350, piv["S3"] - 1, reason="SL Hit", expiry=EXP, symbol="CRUDEOIL")
+# and an older above-entry 7450 PE still OPEN with SL S3: redone with the LL rule
+old2 = f.forward_tracker.log_entry("CRUDEOIL", "PE", 7450, "BUY", round(S1, 2), piv["S3"], P, piv["R1"],
+                                   token="3", exchange="MCX", expiry=EXP, place_order=False)
 done = f.catch_up_missed_entries("CRUDEOIL", now=NOW, fetch_bars=lambda s, e, k, o, d, tok, ex: BARS[k])
 
 by = {int(t["Strike"]): t for t in done}
 d = by.get(7350, {})
-check(d.get("SL") == LLV and d.get("Status") != "CLOSED",
-      f"7350 PE: old S3 SL-hit redone, SL now the LL {LLV} ({d.get('SL')}, {d.get('Status')})")
+check(d.get("Initial_SL") == LLV and d.get("Status") != "CLOSED",
+      f"7350 PE: old S3 SL-hit redone, SL now the LL {LLV} ({d.get('Initial_SL')}, trailed to {d.get('SL')}, {d.get('Status')})")
 check(old["Trade_ID"] not in open(os.path.join(W, "ft.csv")).read() or d.get("Trade_ID") == old["Trade_ID"],
       "the old S3 SL-hit row is gone")
 by.pop(7350, None)
 e = by.pop(7400, {})
 check(e.get("Entry_Price") == round(piv["S2"], 2) and e.get("Target_1") == round(S1, 2) and e.get("Status") != "CLOSED",
       f"7400 PE below S1 but above S2: added from S2 {e.get('Entry_Price')}, T1 S1 {e.get('Target_1')}")
+check(all(t.get("Trade_ID") != old2["Trade_ID"] or t.get("SL") != piv["S3"]
+          for t in f.forward_tracker.get_active_trades()) and old2["Trade_ID"] not in
+      [t.get("Trade_ID") for t in f.forward_tracker.get_active_trades() if t.get("SL") == piv["S3"]],
+      "open 7450 PE with SL S3 redone (no open trade left with SL S3)")
+check(not any(t.get("SL") == piv["S3"] for t in f.forward_tracker.get_active_trades()), "no live trade has SL S3")
 check(set(by) == {7600, 7750, 7450}, f"two setups + one above-entry strike added ({sorted(by)})")
 a = by.get(7450, {})
-check(a.get("Entry_Price") == round(S1, 2) and a.get("SL") == piv["S3"] and a.get("Target_1") == piv["P"]
+check(a.get("Entry_Price") == round(S1, 2) and a.get("Initial_SL") == round(round(S1, 2) * 0.9, 2) and a.get("SL") != piv["S3"] and a.get("Target_1") == piv["P"]
       and str(a.get("Order_ID", "")).startswith("ADDED ABOVE ENTRY") and a.get("Status") != "CLOSED",
-      f"7450 PE above entry: from S1 {a.get('Entry_Price')}, SL S3 {a.get('SL')}, T1 P {a.get('Target_1')}")
+      f"7450 PE above entry: from S1 {a.get('Entry_Price')}, never below entry so SL 10% under entry, not S3 ({a.get('Initial_SL')}; trailed to cost after T1: {a.get('SL')}), T1 P {a.get('Target_1')}")
 check(a.get("Entry_Time", "").startswith("10:00"), f"above-entry trade starts at the first minute above entry ({a.get('Entry_Time')})")
 t = by.get(7600, {})
 check(t.get("Status") not in ("CLOSED",) and abs(t.get("Entry_Price", 0) - round(S1, 2)) < 0.6,

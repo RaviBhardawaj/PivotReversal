@@ -3,6 +3,8 @@
 # Already have the folder (git clone or GitHub ZIP)? Double-click "Setup Windows.bat" in it instead.
 # Otherwise open PowerShell (Start menu > type "PowerShell" > Enter) and paste ONE line:
 #   irm https://raw.githubusercontent.com/RaviBhardawaj/PivotReversal/main/windows_install/install.ps1 | iex
+# If raw.githubusercontent.com is blocked, use the GitHub archive instead (one line):
+#   $t="$env:TEMP\pivot_src"; Remove-Item -Recurse -Force $t -EA 0; irm https://codeload.github.com/RaviBhardawaj/PivotReversal/zip/refs/heads/main -OutFile "$t.zip"; Expand-Archive "$t.zip" $t -Force; $env:SRC=(Get-ChildItem $t -Directory)[0].FullName; iex (Get-Content -Raw "$env:SRC\windows_install\install.ps1")
 #
 # What it does:
 #   1. Finds Python 3.12 / 3.11 (installs Python 3.12 with winget when none is found).
@@ -69,7 +71,7 @@ Say "Python: $Py ($(& $Py --version 2>&1))"
 
 # Run from a downloaded / cloned folder ("Setup Windows.bat"): set up that folder, download nothing.
 $Local = $false
-if ($PSCommandPath) {
+if ($PSCommandPath -and -not $env:SRC) {
     $here = Split-Path -Parent (Split-Path -Parent $PSCommandPath)
     if (Test-Path (Join-Path $here 'Options-angel_live-ok.py')) { $App = $here; $Local = $true; $First = $true }
 }
@@ -78,6 +80,10 @@ if ($Local) { Say "Setting up this folder: $App" } else {
 $Tmp = Join-Path $env:TEMP ("pivot_" + [guid]::NewGuid().ToString('N'))
 New-Item -ItemType Directory -Path $Tmp | Out-Null
 $Zip = Join-Path $Tmp 'app.zip'
+if ($env:SRC) {
+    # already unpacked (the codeload line in the README, for when raw.githubusercontent.com is blocked)
+    Copy-Item -Recurse -Path $env:SRC -Destination (Join-Path $Tmp 'src')
+} else {
 Say "Downloading $Repo ($Branch)..."
 try {
     Invoke-WebRequest -UseBasicParsing -Uri "https://codeload.github.com/$Repo/zip/refs/heads/$Branch" -OutFile $Zip -ErrorAction Stop
@@ -86,6 +92,7 @@ try {
     catch { Warn "Download failed: $_. Nothing was changed."; return }
 }
 Expand-Archive -Path $Zip -DestinationPath $Tmp -Force
+}
 $Src = Get-ChildItem -Path $Tmp -Directory | Select-Object -First 1
 if (-not $Src -or -not (Test-Path (Join-Path $Src.FullName 'Options-angel_live-ok.py'))) {
     Warn 'Download looks incomplete. Nothing was changed.'; return

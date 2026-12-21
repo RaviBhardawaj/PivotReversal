@@ -1,3 +1,21 @@
+## Install or update (any Mac or Windows PC)
+
+Everything is on GitHub `main`. These lines install the whole app the first time and update it later. Your `.env`, `credentials.json`, `token.pickle`, settings (`*.json`) and trade CSVs are never replaced.
+
+**Mac** (Terminal):
+```
+T=$(mktemp -d) && curl -fsSL https://codeload.github.com/RaviBhardawaj/PivotReversal/tar.gz/refs/heads/main | tar -xz -C "$T" --strip-components=1 && SRC="$T" bash "$T/mac_install/install.sh"
+```
+**Windows** (PowerShell):
+```
+irm https://raw.githubusercontent.com/RaviBhardawaj/PivotReversal/main/windows_install/install.ps1 | iex
+```
+If raw.githubusercontent.com is blocked on Windows:
+```
+$t="$env:TEMP\pivot_src"; Remove-Item -Recurse -Force $t -EA 0; irm https://codeload.github.com/RaviBhardawaj/PivotReversal/zip/refs/heads/main -OutFile "$t.zip"; Expand-Archive "$t.zip" $t -Force; $env:SRC=(Get-ChildItem $t -Directory)[0].FullName; iex (Get-Content -Raw "$env:SRC\windows_install\install.ps1")
+```
+On a new machine, fill in `.env` (or copy `.env`, `credentials.json` and `token.pickle` from the other machine) into the app folder. Then open http://127.0.0.1:8780 and press START. Use the NIFTY | CRUDE OIL switch in the header for Crude.
+
 # PivotReversal
 
 Buy at LL, Sell at HH. A live NIFTY / BANKNIFTY / SENSEX option-chain dashboard that trades the

@@ -1,7 +1,8 @@
 #!/bin/bash
 # One-step update for the Pivot Reversal app on the Mac.
 #   curl -fsSL https://raw.githubusercontent.com/RaviBhardawaj/PivotReversal/main/mac_install/install.sh | bash
-# If raw.githubusercontent.com is blocked by the ISP, use the repo archive instead (SRC = unpacked folder):
+# It installs the whole app from the GitHub archive (codeload.github.com). If raw.githubusercontent.com
+# is blocked by the ISP, start it from the archive instead (SRC = unpacked folder):
 #   T=$(mktemp -d) && curl -fsSL https://codeload.github.com/RaviBhardawaj/PivotReversal/tar.gz/refs/heads/main | tar -xz -C "$T" --strip-components=1 && SRC="$T" bash "$T/mac_install/install.sh"
 # Installs (incl. S1-first BUY: S1 first try, S2 second try): advanced strategy removed (fixes the startup crash), faster dashboards,
 # current-expiry orders only, strike deletes that stick until Restore, and the redesigned
@@ -27,26 +28,38 @@
 set -e
 APP="${APP:-$HOME/Downloads/Pivot Reversal Strategy}"
 BRANCH="${BRANCH:-main}"
-BASE="https://raw.githubusercontent.com/RaviBhardawaj/PivotReversal/$BRANCH"
-FILES="Options-angel_live-ok.py setup_insights.py insights_runner.py ai_analyst.py tests/test_setup_insights.py tests/run_insights_demo.py entry_logic.md dhan_data.py dhan_api_check.py dhan_api_check.command setup_mac.command requirements.txt eod_planner.py README.md .env.example tests/test_dhan_data.py tests/test_live_entries.py replay_s1_continuation.py tests/test_s1_continuation.py tests/test_entry_levels.py tests/test_strategy_rules.py tests/test_buy_chase.py brokers/engine.py brokers/smart_execution.py backfill_missed_entries.py deleted_strikes.py glass_dashboard.py web_server.py web/app.js glass_web/glass.js glass_web/glass_sort.js glass_web/glass.css glass_web/index.html tests/test_backfill_expiries.py tests/test_eod_plan_expiries.py tests/test_next_day_levels.py tests/test_next_expiry_gate.py tests/test_glass_current_expiry.py tests/test_engine.py tests/test_adapters.py tests/test_strike_pivots.py trading_calendar.py next_day_orders.py tests/test_next_day_orders.py glass_server.py brokers/base.py brokers/angel.py brokers/dhan.py brokers/xts.py mapped_strikes_manager.py tests/test_crude_mcx.py tests/test_catch_up.py tests/test_mcx_square_off.py"
 
+mkdir -p "$APP"
 cd "$APP" || { echo "Folder not found: $APP"; exit 1; }
 echo "Updating: $APP"
 
-# 1. Download everything first; change nothing unless every file arrived and compiles.
-TMP="$(mktemp -d)"
-for f in $FILES; do
-  mkdir -p "$TMP/$(dirname "$f")"
-  if [ -n "$SRC" ]; then
-    cp "$SRC/$f" "$TMP/$f" || { echo "Missing in download: $f. Nothing was changed."; exit 1; }
-  else
-    curl -fsSL "$BASE/$f" -o "$TMP/$f" || { echo "Download failed: $f. Nothing was changed."; exit 1; }
-  fi
-done
+# 1. Get the whole app (GitHub archive from codeload.github.com, which works where
+#    raw.githubusercontent.com is blocked); change nothing unless it arrived and compiles.
+if [ -z "$SRC" ]; then
+  SRC="$(mktemp -d)"
+  curl -fsSL "https://codeload.github.com/RaviBhardawaj/PivotReversal/tar.gz/refs/heads/$BRANCH" | tar -xz -C "$SRC" --strip-components=1 \
+    || curl -fsSL "https://github.com/RaviBhardawaj/PivotReversal/archive/refs/heads/$BRANCH.tar.gz" | tar -xz -C "$SRC" --strip-components=1 \
+    || { echo "Download failed. Nothing was changed."; exit 1; }
+fi
+[ -f "$SRC/Options-angel_live-ok.py" ] || { echo "Download looks incomplete. Nothing was changed."; exit 1; }
+# Every app file, minus old snapshots, Windows-only files and repo settings. Your own settings
+# (.json files already in the folder), .env, credentials.json and token.pickle are never replaced.
+ALL=()
+while IFS= read -r -d '' f; do
+  f="${f#./}"
+  case "$f" in
+    "PIVOT PROJECT FINAL BACKUP"/*|windows_install/*|.github/*|.vscode/*|LiveOptionChain.app/*|*.bat|.git/*) continue;;
+    .env|credentials.json|token.pickle) continue;;
+    *.csv|*.pkl|*.pickle|*.log|*.pyc|*__pycache__/*|instances/*|reports/*|_backup_*|.DS_Store) continue;;   # your data stays
+  esac
+  case "$f" in *.json) [ -e "$APP/$f" ] && continue;; esac
+  ALL+=("$f")
+done < <(cd "$SRC" && find . -type f -print0)
+TMP="$SRC"
 PY="$(command -v python3)"
 for p in /Library/Frameworks/Python.framework/Versions/3.12/bin/python3 /Library/Frameworks/Python.framework/Versions/3.11/bin/python3; do [ -x "$p" ] && PY="$p" && break; done
-for f in $FILES; do
-  case "$f" in *.py) "$PY" -m py_compile "$TMP/$f" || { echo "Check failed: $f. Nothing was changed."; exit 1; };; esac
+for f in Options-angel_live-ok.py glass_server.py glass_dashboard.py trading_calendar.py headless_tk.py brokers/engine.py; do
+  "$PY" -m py_compile "$TMP/$f" || { echo "Check failed: $f. Nothing was changed."; exit 1; }
 done
 
 # Packages for the Dhan + Angel data (websocket-client and certifi for the Dhan live feed).
@@ -60,15 +73,23 @@ done
 # 2. Back up, then install.
 BK="_backup_$(date +%Y%m%d_%H%M%S)_oneclick"
 mkdir -p "$BK"
-for f in $FILES; do
-  if [ -e "$f" ]; then mkdir -p "$BK/$(dirname "$f")"; cp -p "$f" "$BK/$f"; fi
+for f in "${ALL[@]}"; do
+  if [ -e "$f" ]; then
+    cmp -s "$f" "$TMP/$f" && continue      # unchanged
+    mkdir -p "$BK/$(dirname "$f")"; cp -p "$f" "$BK/$f"
+  fi
   mkdir -p "$(dirname "$f")"; cp "$TMP/$f" "$f"
 done
+chmod +x ./*.command 2>/dev/null || true
+if [ ! -f .env ] && [ -f .env.example ]; then
+  cp .env.example .env
+  echo "Created .env: fill in your Angel One / Dhan keys (or copy .env, credentials.json, token.pickle from your other Mac)."
+fi
 # tests/test_feed_failover.py tested a Dhan backup feed that is not in this app: it can only fail.
 for f in run_crude_dashboard.command "Start Crude Oil.bat" nse_feed.py tests/test_nse_feed.py advanced_strategy advanced_strategy_* tests/test_advanced_strategy.py tests/test_feed_failover.py tests/test_buy_at_s1_only.py; do
   [ -e "$f" ] && mv "$f" "$BK/" && echo "Moved $f to $BK/"
 done
-rm -rf "$TMP"
+echo "Installed ${#ALL[@]} files (from GitHub $BRANCH)."
 echo "Installed. Old files are in: $APP/$BK"
 
 # 3. Restart the scanner app if it is running, so the new code is the one in use.

@@ -52,13 +52,18 @@ f.token_to_meta = {"1": {"symbol": "CRUDEOIL", "strike": 7600, "opt_type": "CE",
                    "3": {"symbol": "CRUDEOIL", "strike": 7450, "opt_type": "PE", "expiry": EXP, "token": "3"},
                    "4": {"symbol": "CRUDEOIL", "strike": 7400, "opt_type": "PE", "expiry": EXP, "token": "4"},
                    "5": {"symbol": "CRUDEOIL", "strike": 7350, "opt_type": "PE", "expiry": EXP, "token": "5"},
-                   "6": {"symbol": "CRUDEOIL", "strike": 7300, "opt_type": "PE", "expiry": EXP, "token": "6"}}
+                   "6": {"symbol": "CRUDEOIL", "strike": 7300, "opt_type": "PE", "expiry": EXP, "token": "6"},
+                   "7": {"symbol": "CRUDEOIL", "strike": 7250, "opt_type": "PE", "expiry": EXP, "token": "7"}}
 for t, m in f.token_to_meta.items():
     f.strike_pivots[t] = dict(piv, token=t, opt_type=m["opt_type"], strike=m["strike"], expiry=EXP)
-foc = {"all_4": [7600, 7450, 7400, 7350, 7300], "buy_pairs": [("CE", 7600), ("PE", 7450), ("PE", 7400), ("PE", 7350), ("PE", 7300)]}
+foc = {"all_4": [7600, 7450, 7400, 7350, 7300, 7250], "buy_pairs": [("CE", 7600), ("PE", 7450), ("PE", 7400), ("PE", 7350), ("PE", 7300), ("PE", 7250)]}
 foc1h = {"all_4": [7750], "buy_pairs": [("CE", 7750)]}
 f.focus_15m, f.focus_1h = foc, foc1h
-f.daily_focus = {"15M": foc, "1H": foc1h, "focus_pairs": [("CE", 7600), ("CE", 7750), ("PE", 7450), ("PE", 7400), ("PE", 7350), ("PE", 7300)]}
+f.daily_focus = {"15M": foc, "1H": foc1h, "focus_pairs": [("CE", 7600), ("CE", 7750), ("PE", 7450), ("PE", 7400), ("PE", 7350), ("PE", 7300), ("PE", 7250)]}
+
+def _safe(x):
+    try: return float(x)
+    except Exception: return 0.0
 
 def bar(h, m, o, hi, lo, c):
     return (datetime(2026, 12, 21, h, m), o, hi, lo, c)
@@ -76,9 +81,11 @@ LLV = round(piv["S3"] - 15, 2)
 dip = [bar(9, 0, 240, 241, LLV, 300), bar(9, 1, 300, 302, 299, 301)] + [bar(10, i, 300, 302, 299, 301) for i in range(30)]
 # 7400 PE: below S1 but still running above S2 -> added from S2
 low = [bar(10, i, 185, 187, 184, 186) for i in range(30)]
+# 7250 PE: dipped to 180, ran above S1 at 10:05, now back below S1 (still above its LL): its trade is kept
+faded = [bar(10, 0, 185, 186, 180, 185), bar(10, 5, 190, 200, 189, 199)] + [bar(10, 10 + i, 186, 187, 185, 186) for i in range(10)]
 # 7300 PE: below S2 -> nothing
 lower = [bar(10, i, 150, 152, 149, 151) for i in range(30)]
-BARS = {7600: up, 7750: down, 7450: flat, 7400: low, 7350: dip, 7300: lower}
+BARS = {7600: up, 7750: down, 7450: flat, 7400: low, 7350: dip, 7300: lower, 7250: faded}
 
 # an earlier build booked 7350 PE above-entry with SL S3 and an SL hit: it is redone with the LL
 old = f.forward_tracker.log_entry("CRUDEOIL", "PE", 7350, "BUY", round(S1, 2), piv["S3"], P, piv["R1"],
@@ -99,17 +106,15 @@ by.pop(7350, None)
 e = by.pop(7400, {})
 check(e.get("Entry_Price") == round(piv["S2"], 2) and e.get("Target_1") == round(S1, 2) and e.get("Status") != "CLOSED",
       f"7400 PE below S1 but above S2: added from S2 {e.get('Entry_Price')}, T1 S1 {e.get('Target_1')}")
-check(all(t.get("Trade_ID") != old2["Trade_ID"] or t.get("SL") != piv["S3"]
-          for t in f.forward_tracker.get_active_trades()) and old2["Trade_ID"] not in
-      [t.get("Trade_ID") for t in f.forward_tracker.get_active_trades() if t.get("SL") == piv["S3"]],
-      "open 7450 PE with SL S3 redone (no open trade left with SL S3)")
-check(not any(t.get("SL") == piv["S3"] for t in f.forward_tracker.get_active_trades()), "no live trade has SL S3")
-check(set(by) == {7600, 7750, 7450}, f"two setups + one above-entry strike added ({sorted(by)})")
-a = by.get(7450, {})
-check(a.get("Entry_Price") == round(S1, 2) and a.get("Initial_SL") == round(round(S1, 2) * 0.9, 2) and a.get("SL") != piv["S3"] and a.get("Target_1") == piv["P"]
-      and str(a.get("Order_ID", "")).startswith("ADDED ABOVE ENTRY") and a.get("Status") != "CLOSED",
-      f"7450 PE above entry: from S1 {a.get('Entry_Price')}, never below entry so SL 10% under entry, not S3 ({a.get('Initial_SL')}; trailed to cost after T1: {a.get('SL')}), T1 P {a.get('Target_1')}")
-check(a.get("Entry_Time", "").startswith("10:00"), f"above-entry trade starts at the first minute above entry ({a.get('Entry_Time')})")
+live = {t.get("Trade_ID"): t for t in f.forward_tracker.get_active_trades()}
+a = live.get(old2["Trade_ID"], {})
+check(a.get("Status") == "ACTIVE" and a.get("Initial_SL") == round(round(S1, 2) * 0.9, 2),
+      f"open 7450 PE with SL S3 KEPT open, only its SL fixed (never below entry: 10% under entry) ({a.get('Initial_SL')}, {a.get('SL')})")
+check(not any(_safe(t.get("Initial_SL")) == piv["S3"] for t in live.values()), "no live trade has SL S3")
+g = by.pop(7250, {})
+check(g.get("Entry_Price") in (round(S1, 2), round(piv["S2"], 2)) and g.get("Status") == "ACTIVE",
+      f"7250 PE went above entry earlier, now below it but above the LL: trade still added ({g.get('Entry_Price')}, SL {g.get('Initial_SL')}, {g.get('Status')})")
+check(set(by) == {7600, 7750}, f"two setups added; 7450 open trade kept, not re-added ({sorted(by)})")
 t = by.get(7600, {})
 check(t.get("Status") not in ("CLOSED",) and abs(t.get("Entry_Price", 0) - round(S1, 2)) < 0.6,
       f"7600 CE live from its entry price near S1 {S1} ({t.get('Entry_Price')}, {t.get('Status')})")

@@ -61,7 +61,6 @@ Run the same line again to update; replaced files are backed up and your `.json`
 | Windows launcher | Mac equivalent |
 |---|---|
 | `Start Glass Dashboard.bat` (Desktop: Trap Reversal) | `run_glass_dashboard.command` |
-| `Start Crude Oil.bat` | `run_crude_dashboard.command` |
 | `Start Option Chain.bat` | `run_option_chain.command` / `run.sh` |
 | `Dhan API Check.bat` | `dhan_api_check.command` |
 | `Test Connections.bat` | `test_connections.command` |
@@ -81,10 +80,12 @@ the same targets, entry levels, strike zones and order settings), on MCX's own c
 | Square-off / no new entries | 15:00 | 30 min before the close (23:25 now) |
 | Next session's levels and orders | 15:45 | 3 min after the close (23:58 now) |
 
-Start it next to the NIFTY dashboard: **`run_crude_dashboard.command`** (Mac) or **`Start Crude Oil.bat`**
-(Windows). It opens http://127.0.0.1:8781 with CRUDEOIL selected and keeps its own trades, orders, levels
-and plans in `instances/CRUDEOIL/` and its own Google Sheet tabs (`Forward Test CRUDE`, `Orders Log CRUDE`, ...).
-Press START, then turn AUTO-TRADE on when you want live orders.
+It is in the **same dashboard**: start Trap Reversal as usual (`run_glass_dashboard.command` /
+`Start Glass Dashboard.bat`) and switch with the **NIFTY | CRUDE OIL** buttons in the header. Each market has
+its own engine (the Crude one runs next to NIFTY's on http://127.0.0.1:8781 and starts and stops with it), so
+Crude keeps its own trades, orders, levels and plans in `instances/CRUDEOIL/` and its own Google Sheet tabs
+(`Forward Test CRUDE`, `Orders Log CRUDE`, ...). On the CRUDE OIL page press START, then turn AUTO-TRADE on
+when you want live orders. `GLASS_WITH_CRUDE=0` starts NIFTY only.
 
 - Order quantity for MCX is sent as a number of **lots** (1 = one 100-barrel lot). If your broker rejects
   it as "not a multiple of the lot size", set `MCX_QTY_IN_UNITS=1` in `.env`. Crude option prices use the 0.10 tick.

@@ -4005,9 +4005,10 @@ class Session:
         cls.scrip_df = df
 
         try:
-            with open(cache_path + ".tmp", "wb") as f:
+            _tmp = f"{cache_path}.{os.getpid()}.tmp"      # NIFTY and Crude engines may save at once
+            with open(_tmp, "wb") as f:
                 _pkl.dump(df, f)
-            os.replace(cache_path + ".tmp", cache_path)
+            os.replace(_tmp, cache_path)
             print(f"   ScripMaster cached → {cache_path}")
         except Exception as e:
             print(f"   Cache save failed: {e}")

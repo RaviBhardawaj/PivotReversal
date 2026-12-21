@@ -21,12 +21,14 @@
 # Entry levels (5 Dec): CE BUY / PE BUY at S1 (default), S2, S1 then S2, or off; SELL at R2, R1 or off,
 # set on the glass dashboard (card "Entry levels").
 # With RUN_REPLAY=1 it also replays the last 5 trading days (old rule vs new) into ~/Desktop/replay_s1_continuation.md.
+# Crude Oil (21 Dec): MCX Crude Oil options with the same strategy, in the same dashboard (NIFTY / CRUDE OIL
+# switch in the header; Crude's engine runs next to NIFTY's on port 8781 with its own trades and orders).
 # Every replaced file is backed up first; advanced_strategy* files are moved to the backup.
 set -e
 APP="${APP:-$HOME/Downloads/Pivot Reversal Strategy}"
 BRANCH="${BRANCH:-main}"
 BASE="https://raw.githubusercontent.com/RaviBhardawaj/PivotReversal/$BRANCH"
-FILES="Options-angel_live-ok.py setup_insights.py insights_runner.py ai_analyst.py tests/test_setup_insights.py tests/run_insights_demo.py entry_logic.md dhan_data.py dhan_api_check.py dhan_api_check.command setup_mac.command requirements.txt eod_planner.py README.md .env.example tests/test_dhan_data.py tests/test_live_entries.py replay_s1_continuation.py tests/test_s1_continuation.py tests/test_entry_levels.py tests/test_strategy_rules.py tests/test_buy_chase.py brokers/engine.py brokers/smart_execution.py backfill_missed_entries.py deleted_strikes.py glass_dashboard.py web_server.py web/app.js glass_web/glass.js glass_web/glass_sort.js glass_web/glass.css glass_web/index.html tests/test_backfill_expiries.py tests/test_eod_plan_expiries.py tests/test_next_day_levels.py tests/test_next_expiry_gate.py tests/test_glass_current_expiry.py tests/test_engine.py tests/test_adapters.py tests/test_strike_pivots.py trading_calendar.py next_day_orders.py tests/test_next_day_orders.py"
+FILES="Options-angel_live-ok.py setup_insights.py insights_runner.py ai_analyst.py tests/test_setup_insights.py tests/run_insights_demo.py entry_logic.md dhan_data.py dhan_api_check.py dhan_api_check.command setup_mac.command requirements.txt eod_planner.py README.md .env.example tests/test_dhan_data.py tests/test_live_entries.py replay_s1_continuation.py tests/test_s1_continuation.py tests/test_entry_levels.py tests/test_strategy_rules.py tests/test_buy_chase.py brokers/engine.py brokers/smart_execution.py backfill_missed_entries.py deleted_strikes.py glass_dashboard.py web_server.py web/app.js glass_web/glass.js glass_web/glass_sort.js glass_web/glass.css glass_web/index.html tests/test_backfill_expiries.py tests/test_eod_plan_expiries.py tests/test_next_day_levels.py tests/test_next_expiry_gate.py tests/test_glass_current_expiry.py tests/test_engine.py tests/test_adapters.py tests/test_strike_pivots.py trading_calendar.py next_day_orders.py tests/test_next_day_orders.py glass_server.py brokers/base.py brokers/angel.py brokers/dhan.py brokers/xts.py mapped_strikes_manager.py tests/test_crude_mcx.py"
 
 cd "$APP" || { echo "Folder not found: $APP"; exit 1; }
 echo "Updating: $APP"
@@ -63,7 +65,7 @@ for f in $FILES; do
   mkdir -p "$(dirname "$f")"; cp "$TMP/$f" "$f"
 done
 # tests/test_feed_failover.py tested a Dhan backup feed that is not in this app: it can only fail.
-for f in nse_feed.py tests/test_nse_feed.py advanced_strategy advanced_strategy_* tests/test_advanced_strategy.py tests/test_feed_failover.py tests/test_buy_at_s1_only.py; do
+for f in run_crude_dashboard.command "Start Crude Oil.bat" nse_feed.py tests/test_nse_feed.py advanced_strategy advanced_strategy_* tests/test_advanced_strategy.py tests/test_feed_failover.py tests/test_buy_at_s1_only.py; do
   [ -e "$f" ] && mv "$f" "$BK/" && echo "Moved $f to $BK/"
 done
 rm -rf "$TMP"

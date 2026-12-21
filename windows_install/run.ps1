@@ -1,6 +1,6 @@
 # Windows launcher used by the .bat files next to the app (keeps the PC awake, restarts after a crash).
 #   glass    -> glass_server.py   (dashboard on http://127.0.0.1:8780)
-#   crude    -> glass_server.py for MCX Crude Oil options (http://127.0.0.1:8781, own data in instances\CRUDEOIL)
+#   crude    -> Crude Oil (MCX) engine only, http://127.0.0.1:8781 (glass also starts it next to NIFTY)
 #   scanner  -> Options-angel_live-ok.py (Tk launcher window)
 #   dhan     -> dhan_api_check.py (read-only Dhan check)
 #   test     -> test_connections.py (logins only)

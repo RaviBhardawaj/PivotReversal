@@ -990,6 +990,8 @@ def _make_handler(dash):
                     return self._send(200, dash.ai_state())
                 if u.path == "/api/health":
                     return self._send(200, {"ok": True})
+                if u.path == "/api/markets":
+                    return self._send(200, markets_info())
                 return self._static(u.path)
             except Exception as e:
                 traceback.print_exc()
@@ -1059,6 +1061,25 @@ def _make_handler(dash):
                 data = f.read()
             return self._send(200, data, STATIC_TYPES.get(os.path.splitext(full)[1], "application/octet-stream"))
     return Handler
+
+
+MARKET_LABELS = {"CRUDEOIL": "CRUDE OIL"}
+
+
+def markets_info():
+    """The markets in this dashboard (NIFTY on 8780, Crude Oil on 8781, started together by
+    glass_server.py) for the switch in the header. GLASS_PEERS lists the other one(s) as
+    [{"label": ..., "url": ..., "order": n}]."""
+    me = (os.getenv("PIVOT_SYMBOL") or "NIFTY").strip().upper()
+    label = MARKET_LABELS.get(me, me)
+    try:
+        peers = json.loads(os.getenv("GLASS_PEERS", "[]") or "[]")
+    except ValueError:
+        peers = []
+    mine = {"label": label, "url": "", "active": True, "order": 1 if me == "CRUDEOIL" else 0}
+    rows = [mine] + [dict(p, active=False) for p in peers if isinstance(p, dict) and p.get("url")]
+    rows.sort(key=lambda r: r.get("order", 9))
+    return {"ok": True, "self": label, "markets": rows}
 
 
 def start(app, module, port=None):

@@ -14,10 +14,15 @@ Run it instead of the launcher, not next to it: both would stream the same feed 
 same sheet and order files. While the launcher is running, START and AUTO-TRADE here are refused.
 
 Settings: GLASS_DASHBOARD_PORT (default 8780), GLASS_NO_BROWSER=1 (don't open the browser).
+Crude Oil (MCX) options start with it as a second engine on GLASS_CRUDE_PORT (8781); the page
+switches between NIFTY and CRUDE OIL. GLASS_WITH_CRUDE=0 starts NIFTY only.
 """
 
+import atexit
 import importlib.util
+import json
 import os
+import subprocess
 import sys
 import threading
 import time
@@ -71,7 +76,104 @@ def load_scrip(m):
         return False
 
 
+CRUDE_ENV = {"PIVOT_SYMBOL": "CRUDEOIL", "PIVOT_EXCHANGE": "MCX",
+             "PIVOT_DATA_DIR": os.path.join("instances", "CRUDEOIL"), "PIVOT_SHEET_SUFFIX": "CRUDE"}
+
+
+def start_crude_companion(main_port: int):
+    """Crude Oil (MCX) options in the same dashboard: a second engine for CRUDEOIL runs next to
+    NIFTY's (the engine trades one symbol per process) on GLASS_CRUDE_PORT (8781), with its own
+    trades, orders, levels and sheet tabs. The page switches between them with the NIFTY /
+    CRUDE OIL buttons. It restarts after a crash and stops with this dashboard.
+    GLASS_WITH_CRUDE=0 turns it off."""
+    crude_port = int(os.getenv("GLASS_CRUDE_PORT", "8781") or 8781)
+    os.environ["GLASS_PEERS"] = json.dumps([{"label": "CRUDE OIL", "url": f"http://127.0.0.1:{crude_port}/", "order": 1}])
+    env = dict(os.environ, **CRUDE_ENV)
+    env.update({"GLASS_DASHBOARD_PORT": str(crude_port), "GLASS_NO_BROWSER": "1",
+                "GLASS_PARENT_PID": str(os.getpid()), "GLASS_WITH_CRUDE": "0",
+                "GLASS_PEERS": json.dumps([{"label": "NIFTY", "url": f"http://127.0.0.1:{main_port}/", "order": 0}])})
+    env.pop("GLASS_RUN_SECONDS", None)
+    state = {"proc": None, "stop": False}
+
+    def pump(proc):
+        for line in iter(proc.stdout.readline, ""):
+            sys.stdout.write("[CRUDE] " + line)
+        proc.stdout.close()
+
+    def run():
+        while not state["stop"]:
+            print(f"   🛢️  Starting Crude Oil (MCX) engine on port {crude_port}...")
+            try:
+                proc = subprocess.Popen([sys.executable or "python3", os.path.join(BASE_DIR, "glass_server.py")],
+                                        cwd=BASE_DIR, env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                                        text=True, bufsize=1, encoding="utf-8", errors="replace")
+            except Exception as e:
+                print(f"   ⚠️  Crude Oil engine did not start: {e}")
+                return
+            state["proc"] = proc
+            pump(proc)
+            code = proc.wait()
+            if state["stop"] or code in (0, 130):
+                return
+            print(f"   ⚠️  Crude Oil engine exited with code {code}; restarting in 10 s")
+            time.sleep(10)
+
+    def stop():
+        state["stop"] = True
+        p = state["proc"]
+        if p and p.poll() is None:
+            try:
+                p.terminate()
+                p.wait(timeout=10)
+            except Exception:
+                try:
+                    p.kill()
+                except Exception:
+                    pass
+
+    threading.Thread(target=run, daemon=True).start()
+    atexit.register(stop)
+    return stop
+
+
+def watch_parent():
+    """The Crude Oil engine stops when the NIFTY dashboard that started it is gone."""
+    ppid = os.getenv("GLASS_PARENT_PID")
+    if not ppid:
+        return
+
+    def alive(pid):
+        if os.name == "nt":      # os.kill(pid, 0) would end the process on Windows
+            import ctypes
+            k = ctypes.windll.kernel32
+            h = k.OpenProcess(0x1000, False, pid)          # PROCESS_QUERY_LIMITED_INFORMATION
+            if not h:
+                return False
+            code = ctypes.c_ulong()
+            ok = k.GetExitCodeProcess(h, ctypes.byref(code))
+            k.CloseHandle(h)
+            return bool(ok) and code.value == 259          # STILL_ACTIVE
+        try:
+            os.kill(pid, 0)
+        except OSError:
+            return False
+        return os.getppid() == pid
+
+    def run():
+        while True:
+            time.sleep(5)
+            try:
+                ok = alive(int(ppid))
+            except Exception:
+                ok = True
+            if not ok:
+                print("NIFTY dashboard stopped: stopping the Crude Oil engine.")
+                os._exit(0)
+    threading.Thread(target=run, daemon=True).start()
+
+
 def main():
+    watch_parent()
     print("Loading the strategy engine...")
     m = load_engine()
     print("Logging in to Angel One...")
@@ -95,6 +197,9 @@ def main():
     headless_tk.SINK.append(lambda kind, title, msg: srv.dash.note(f"{title}: {msg}" if title else msg,
                                                                    "error" if kind in ("error", "warning") else "info"))
     url = f"http://127.0.0.1:{srv.server_address[1]}/"
+    stop_crude = None
+    if not os.getenv("PIVOT_SYMBOL") and os.getenv("GLASS_WITH_CRUDE", "1") != "0":
+        stop_crude = start_crude_companion(srv.server_address[1])
     if os.getenv("GLASS_NO_BROWSER") != "1":
         threading.Timer(1.0, lambda: webbrowser.open(url)).start()
     print(f"\n✨ Glass dashboard ready: {url}   (Ctrl+C to stop)\n")
@@ -111,6 +216,8 @@ def main():
             m.feed.stop_ws()
         except Exception:
             pass
+        if stop_crude:
+            stop_crude()
         srv.shutdown()
 
 

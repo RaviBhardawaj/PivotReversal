@@ -1161,3 +1161,25 @@ $("rep-copy").addEventListener("click", () => {
   if (!r) return toast("No report yet", true);
   navigator.clipboard.writeText(JSON.stringify(r, null, 2)).then(() => toast("Report JSON copied"), () => toast("Copy was blocked", true));
 });
+
+
+// ── NIFTY / CRUDE OIL switch (each market is its own engine; glass_server.py starts both) ──
+async function loadMarkets() {
+  let r;
+  try { r = await api("/api/markets"); } catch (e) { return; }
+  const rows = (r && r.markets) || [];
+  if (rows.length < 2) return;
+  const nav = $("mkt-switch");
+  nav.innerHTML = rows.map((m) => m.active
+    ? `<a class="on" aria-current="page">${esc(m.label)}</a>`
+    : `<a href="${esc(m.url)}" data-url="${esc(m.url)}" title="Open the ${esc(m.label)} dashboard">${esc(m.label)}</a>`).join("");
+  nav.hidden = false;
+  if (r.self && r.self !== "NIFTY") document.title = `Trap Reversal · ${r.self}`;
+  const ping = () => nav.querySelectorAll("a[data-url]").forEach((a) => {
+    fetch(a.dataset.url + "api/health", {mode: "no-cors", cache: "no-store"})
+      .then(() => { a.classList.remove("down"); a.title = `Open the ${a.textContent} dashboard`; })
+      .catch(() => { a.classList.add("down"); a.title = `${a.textContent} is starting…`; });
+  });
+  ping(); setInterval(ping, 15000);
+}
+loadMarkets();

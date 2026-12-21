@@ -4810,6 +4810,7 @@ class FeedEngine:
         self.exchange = exchange   # store for log_entry calls
         # Started after the open: setups that already fired today go into the live trades
         if is_live_market_open() and datetime.now().time() > _t_add(market_open_time(), 1):
+            self._catch_up_day = datetime.now().strftime("%Y-%m-%d")
             self.catch_up_async(symbol)
         return all_filter_dfs[0], primary_atm, step
 
@@ -7675,6 +7676,13 @@ class FeedEngine:
                     status_cb(
                         f"● LIVE | spot:{spot} ({sp_zone}) | {len(all_watch)} active watch | {now_str}"
                     )
+
+                # ── Catch-up once a session (also when the scanner was already running before an
+                #    update): setups that fired / strikes already above entry join the live trades
+                if (getattr(self, "_catch_up_day", None) != today_date and is_live_market_open(now_dt)
+                        and now_dt.time() < eod_square_off_time() and self.strike_pivots):
+                    self._catch_up_day = today_date
+                    self.catch_up_async(symbol)
 
                 # ── 3:00 PM intraday square-off: close all open trades at CMP ──
                 _is_weekday = now_dt.weekday() < 5

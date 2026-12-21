@@ -97,11 +97,18 @@ st=run(PIV,[(at(9,25),S2*1.05),(at(9,30,10),S2*0.97),(at(9,31),S2*0.955),(at(9,3
 assert st.state=="CONFIRMED_BUY" and st.trigger_level=="S2" and st.targets[0]==S1, (st.state,st.trigger_level,st.targets)
 print("6 S2 setup unchanged: OK")
 
-# 7. same as S2: a confirmation high above P still enters, with T1 = the next level above (R1)
-st=run(PIV,[(at(9,16),P*1.05),(at(9,25),S1*1.03),(at(9,30,10),S1*0.99),(at(9,31),S1*0.98),(at(9,32),P*1.01),(at(9,34),S1*1.01),
-            (at(9,35),S1*1.005),(at(9,36),P*1.02)])
+# 7. a confirmation high at/above P (the S1 first target) is too far from S1: no trade (21 Dec)
+_t7=[(at(9,16),P*1.05),(at(9,25),S1*1.03),(at(9,30,10),S1*0.99),(at(9,31),S1*0.98),(at(9,32),P*1.01),(at(9,34),S1*1.01),
+     (at(9,35),S1*1.005),(at(9,36),P*1.02)]
+st=run(PIV,_t7)
+assert st.state!="CONFIRMED_BUY" and st.trade_status!="Active" and "too far" in st.signal, (st.state,st.targets,st.signal)
+print("7 confirmation high above P: too far from S1, no trade: OK")
+# 7b. with the far-entry skip off, the old rule: enters with T1 = the next level above (R1)
+app.BUY_SKIP_FAR_ENTRY=False
+st=run(PIV,_t7)
+app.BUY_SKIP_FAR_ENTRY=True
 assert st.trade_status=="Active" and st.targets[0]==R1, (st.state,st.targets,st.signal)
-print("7 confirmation high above P: enters like S2 does, T1 = R1: OK")
+print("7b far-entry skip off: enters, T1 = R1: OK")
 
 # 8. one-way down after the S1 trade starts is the normal SL; strike state machine does not stack a 2nd S1 entry
 st=run(PIV,OPEN+SWEEP+RETEST+BREAK+[(at(9,40),S1*1.05),(at(9,45),S1*0.99),(at(9,50),S1*1.03)])

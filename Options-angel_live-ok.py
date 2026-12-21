@@ -241,6 +241,10 @@ def at_entry_price(ltp: float, entry_px: float, side: str) -> bool:
 # entry, and still below T1. The trade is recorded at the real LTP.
 BUY_CHASE_RISK_FRAC = 0.30
 
+# Far entry (AJ, 21 Dec): a BUY is skipped when the confirmation candle's high is already at or
+# above the level's first target (P for S1, S1 for S2). 25600 PE: S1 28.26, P 78.45, entry 94.80.
+BUY_SKIP_FAR_ENTRY = True
+
 
 def buy_entry_ok(ltp: float, entry_px: float, ll: float = 0.0, t1: float = 0.0) -> bool:
     """True when a BUY may be taken at this LTP: inside the 1% entry band, or above it by at
@@ -1148,6 +1152,19 @@ class StrategyStrikeState:
                 _t1 = _levels_up[0] if _levels_up else round(_ladder[0], 2)
                 if start_favor and not _levels_up:
                     self.signal = f"★ {self.opt_type} {active_lvl} Confirmation high {_ep0:.2f} is above every target level — no room, no trade"
+                    start_favor = False
+                elif start_favor and BUY_SKIP_FAR_ENTRY and _ladder[0] and _ep0 >= round(_ladder[0], 2):
+                    # Entry must be near the level (AJ, 21 Dec: 25600 PE S1 28.26, confirmation high
+                    # 94.80 above P 78.45 -> bought at 94.80). When the confirmation candle's high is
+                    # already at/above the level's first target (P for S1, S1 for S2), the move is
+                    # done: no trade from this setup.
+                    self.signal = (f"★ {self.opt_type} {active_lvl} Confirmation high {_ep0:.2f} is at/above the first "
+                                   f"target {_ladder[0]:.2f} — too far from the level, no trade")
+                    if not getattr(self, "_far_logged", False):
+                        self._far_logged = True
+                        print(f"[BUY SKIP] {self.opt_type} {self.strike} {self.expiry} {now.strftime('%H:%M:%S')}: "
+                              f"{active_lvl} {fs_sup:.2f}, confirmation high {_ep0:.2f} is at/above first target "
+                              f"{_ladder[0]:.2f} (LL {self.ll:.2f}) — no trade")
                     start_favor = False
                 elif start_favor and not buy_entry_ok(ltp, _ep0, self.ll, _t1 if _levels_up else 0.0):
                     # price has run away from the entry: no chasing; wait for it to come back

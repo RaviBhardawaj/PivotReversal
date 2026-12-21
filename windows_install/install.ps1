@@ -1,6 +1,7 @@
 # Pivot Reversal (Trap Reversal) - install or update on Windows 10 / 11.
 #
-# Open PowerShell (Start menu > type "PowerShell" > Enter) and paste ONE line:
+# Already have the folder (git clone or GitHub ZIP)? Double-click "Setup Windows.bat" in it instead.
+# Otherwise open PowerShell (Start menu > type "PowerShell" > Enter) and paste ONE line:
 #   irm https://raw.githubusercontent.com/RaviBhardawaj/PivotReversal/main/windows_install/install.ps1 | iex
 #
 # What it does:
@@ -66,6 +67,13 @@ if (-not $Py) {
 }
 Say "Python: $Py ($(& $Py --version 2>&1))"
 
+# Run from a downloaded / cloned folder ("Setup Windows.bat"): set up that folder, download nothing.
+$Local = $false
+if ($PSCommandPath) {
+    $here = Split-Path -Parent (Split-Path -Parent $PSCommandPath)
+    if (Test-Path (Join-Path $here 'Options-angel_live-ok.py')) { $App = $here; $Local = $true; $First = $true }
+}
+if ($Local) { Say "Setting up this folder: $App" } else {
 # 2. Download the app (zip of the branch) and check it before changing anything
 $Tmp = Join-Path $env:TEMP ("pivot_" + [guid]::NewGuid().ToString('N'))
 New-Item -ItemType Directory -Path $Tmp | Out-Null
@@ -110,6 +118,7 @@ Get-ChildItem -Path $Src.FullName -Recurse -File -Force | ForEach-Object {
 Remove-Item -Recurse -Force $Tmp -ErrorAction SilentlyContinue
 Say "Installed $n files into: $App"
 if (Test-Path $Bk) { Say "Old files are in: $Bk" }
+}
 
 # 4. Python packages
 Say 'Installing Python packages (first time: a few minutes)...'

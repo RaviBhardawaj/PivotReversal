@@ -41,7 +41,12 @@ For the Google Sheet log, put your own `credentials.json` (Google OAuth client) 
 
 ## Run it on Windows 10 / 11
 
-Open PowerShell (Start menu, type `PowerShell`, Enter) and paste one line:
+**Already have the folder** (git clone, or GitHub's *Code > Download ZIP* and then *Extract All*)?
+Double-click `Setup Windows.bat` in it once, then `Start Glass Dashboard.bat`. The `.command` and `.sh`
+files are Mac-only and do not open on Windows. If Windows shows "Windows protected your PC", click
+*More info > Run anyway*.
+
+Or, without downloading anything first, open PowerShell (Start menu, type `PowerShell`, Enter) and paste one line:
 
 ```powershell
 irm https://raw.githubusercontent.com/RaviBhardawaj/PivotReversal/main/windows_install/install.ps1 | iex

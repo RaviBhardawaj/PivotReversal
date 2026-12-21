@@ -53,6 +53,8 @@ from brokers import (OrderEngine, ADAPTERS, BROKER_LABELS, ALL_LEVELS, LEVEL_LAB
                      TIMEFRAMES, tf_levels, strike_selection_reason)
 from dhan_data import (DhanFeed, is_plan_error as is_dhan_plan_error,          # Dhan market data
                        intraday_candles as dhan_intraday_candles, INDEX_IDS as DHAN_INDEX_IDS)
+import trading_calendar as tcal                                                 # sessions, closes, holidays
+import next_day_orders                                                          # next session's orders
 
 # ── Exchange config ───────────────────────────────────────
 EXCHANGE_CONFIG = {
@@ -3935,18 +3937,12 @@ _ANGEL_RATE_ERRORS = ("AB1004", "AB1019", "EXCEEDING ACCESS RATE", "TOO MANY REQ
 LEVELS_ROLL_TIME = dt_time(15, 35)   # after this the app shows the next session's levels
 
 
-def pivot_session_date(now: datetime = None) -> date:
-    """The session the strike levels are for. During the trading day (until 15:35 on a weekday)
-    that is today; after the close, at the weekend or on a holiday it is the next weekday, so
-    every strike already shows the levels built from the day that just closed."""
-    now = now or datetime.now()
-    d = now.date()
-    if d.weekday() < 5 and now.time() < LEVELS_ROLL_TIME:
-        return d
-    d += timedelta(days=1)
-    while d.weekday() >= 5:
-        d += timedelta(days=1)
-    return d
+def pivot_session_date(now: datetime = None, symbol: str = None) -> date:
+    """The session the strike levels are for. During the trading day (until 5 minutes after the
+    symbol's close, 15:35 for NSE) that is today; after the close, at the weekend or on an
+    exchange holiday it is the next trading day (trading_calendar), so every strike already
+    shows the levels built from the day that just closed."""
+    return tcal.session_date(now or datetime.now(), symbol)
 
 
 def expiry_is_past(expiry, on_day: date = None) -> bool:
@@ -3992,11 +3988,8 @@ def expected_candle_day(mode: str = "session", now: datetime = None) -> date:
     (pivot_session_date) for "session"; today (last weekday at the weekend) for "next"."""
     now = now or datetime.now()
     if mode == "next":
-        d = now.date()
-        while d.weekday() >= 5:
-            d -= timedelta(days=1)
-        return d
-    return prev_weekday(pivot_session_date(now))
+        return tcal.last_trading_day(now.date())
+    return tcal.prev_trading_day(pivot_session_date(now))
 
 
 def pick_pivot_candle(rows, mode: str = "session", now: datetime = None, day: date = None):
@@ -4329,37 +4322,49 @@ def write_json_file(path: str, data: dict):
     os.replace(tmp, path)
 
 
-def load_next_day_plan(symbol: str) -> dict:
-    """Load next-day plan for a symbol from next_day_plans.json or next_day_plan_*.json."""
+def load_next_day_plan(symbol: str, now: datetime = None) -> dict:
+    """The next-day plan (orders) of a symbol for the session the app is showing now
+    (pivot_session_date: today until the close, the next trading day after it), from
+    next_day_plans.json or next_day_plan_*.json.
+    Until 21 Dec this returned the FIRST plan of the symbol in the file, which is the oldest
+    one, so the dashboard showed the orders and levels of an old session. A plan for an
+    earlier session than today is never returned now."""
+    now = now or datetime.now()
+    want = pivot_session_date(now, symbol).isoformat()
+    today = now.date().isoformat()
+    sym = str(symbol or "").upper()
+    cands = []          # (session date, plan)
     try:
         nd_file = os.path.join(BASE_DIR, "next_day_plans.json")
         if os.path.exists(nd_file):
             with open(nd_file, "r") as f:
                 all_plans = json.load(f)
-            # 1. Exact match on symbol attribute
-            for k, plan in all_plans.items():
-                if plan.get("symbol") == symbol:
-                    prune_plan_expired(plan)   # never show orders of an expiry that has passed
-                    return plan
-            # 2. Key prefix match (e.g. NIFTY_2026-10-05)
-            for k, plan in all_plans.items():
-                if k == symbol or k.startswith(f"{symbol}_"):
-                    prune_plan_expired(plan)
-                    return plan
-        # Fallback to single-symbol files next_day_plan_*.json
+            for k, plan in (all_plans or {}).items():
+                if not isinstance(plan, dict):
+                    continue
+                if str(plan.get("symbol", "")).upper() == sym or k.upper().startswith(f"{sym}_"):
+                    d = str(plan.get("target_trading_date") or k.rsplit("_", 1)[-1])[:10]
+                    cands.append((d, plan))
         import glob
-        pattern = os.path.join(BASE_DIR, "next_day_plan_*.json")
-        for fpath in sorted(glob.glob(pattern), reverse=True):
-            if os.path.basename(fpath) == "next_day_plans.json":
+        for fpath in glob.glob(os.path.join(BASE_DIR, "next_day_plan_*.json")):
+            try:
+                with open(fpath, "r") as f:
+                    data = json.load(f)
+            except Exception:
                 continue
-            with open(fpath, "r") as f:
-                data = json.load(f)
-            if data.get("symbol") == symbol or ("pivots" in data and not symbol):
-                prune_plan_expired(data)
-                return data
+            if str(data.get("symbol", "")).upper() == sym:
+                cands.append((str(data.get("for_date") or data.get("target_trading_date") or "")[:10], data))
     except Exception as e:
         print(f"[PLAN] Error loading next day plan for {symbol}: {e}")
-    return {}
+    # the session's own plan first (one with orders before one without), else the latest
+    # plan that is not for a past session
+    cands = [c for c in cands if c[0] >= today]
+    cands.sort(key=lambda c: (c[0] == want, c[0], bool(c[1].get("setups"))), reverse=True)
+    if not cands:
+        return {}
+    plan = cands[0][1]
+    prune_plan_expired(plan)   # never show orders of an expiry that has passed
+    return plan
 
 
 # ═══════════════════════════════════════════════════════════
@@ -4868,6 +4873,8 @@ class FeedEngine:
                             for (sym, exp) in jobs:
                                 self.fetch_and_map_all_strikes(sym, exp, force_fetch=True)
                             continue
+                    if self.upgrade_next_session_levels(now):
+                        continue
                     for (sym, exp), miss in jobs.items():
                         if miss:
                             print(f"[STRIKE PIVOTS] Retrying {len(miss)} strike(s) without levels ({sym} {exp})")
@@ -4922,20 +4929,20 @@ class FeedEngine:
                 return
             self._next_levels_date = today
         try:
-            print(f"\n[EOD] ⏰ 15:45 → Calculating NEXT-DAY levels for {symbol}...")
+            print(f"\n[EOD] ⏰ {symbol} closed → Calculating NEXT-DAY levels and orders...")
             _mtf = get_tv_multi_timeframe_pivots(symbol, force_refresh=True)
             if _mtf:
                 with self.lock:
                     self.mtf_pivots = _mtf
-            nd = datetime.now().date() + timedelta(days=1)
-            while nd.weekday() >= 5:
-                nd += timedelta(days=1)
+            nd = tcal.next_trading_day(datetime.now().date(), symbol)
             # Daily plan: the CURRENT expiry only (next / far expiry orders only on request)
             exps = (self.upcoming_expiries(symbol, 1, from_day=nd) or [None])[:1]
             for exp in exps:
                 _mapped = self.fetch_and_map_all_strikes(symbol, exp, force_fetch=True, mode="next")
                 print(f"[EOD] ✅ Next-day strike levels {symbol} {exp or 'nearest'}: {len(_mapped or {})} strikes "
                       f"→ strike_pivot_cache_next.json")
+                self.build_next_day_orders(symbol, exp, _mtf)
+            self._next_orders_job = (symbol, exps[0])
         except Exception as _nd_err:
             print(f"[EOD] next-day level calc error: {_nd_err}")
         try:
@@ -4946,6 +4953,67 @@ class FeedEngine:
             print("[EOD] eod_planner.py started (output: eod_planner_output.log)\n")
         except Exception as _ep_err:
             print(f"[EOD] eod_planner auto-run error: {_ep_err}")
+
+    def upgrade_next_session_levels(self, now: datetime = None, min_gap: float = 900) -> bool:
+        """After the close (checked by the pivot watchdog, at most every 15 minutes): next-session
+        levels that were rebuilt from 1-minute candles, or are still missing, are fetched again;
+        as soon as the official daily candle is out they are replaced by it and the next-day
+        orders are rebuilt, so both end up exactly TradingView's. True when it ran."""
+        now = now or datetime.now()
+        job = getattr(self, "_next_orders_job", None)
+        if not job or not tcal.is_after_close(now, job[0]):
+            return False
+        if time.time() - getattr(self, "_last_next_upgrade", 0) <= min_gap:
+            return False
+        nj = read_json_file(STRIKE_PIVOT_NEXT_CACHE)
+        prov = [v for v in (nj.get("strikes") or {}).values()
+                if isinstance(v, dict) and v.get("source") in ONE_MIN_SOURCES]
+        missing = (self.next_day_plan.get(job[0]) or {}).get("missing_levels")
+        if nj.get("symbol") != job[0] or not (prov or missing):
+            return False
+        self._last_next_upgrade = time.time()
+        print(f"[NEXT-DAY ORDERS] {job[0]}: {len(prov)} provisional / {len(missing or [])} missing "
+              "next-session level(s) — checking for the official daily candle")
+        self.fetch_and_map_all_strikes(job[0], job[1], force_fetch=False, mode="next")
+        self.build_next_day_orders(job[0], job[1])
+        return True
+
+    def build_next_day_orders(self, symbol: str, expiry=None, mtf: dict = None) -> dict:
+        """The next session's orders for symbol, from the next-session strike levels
+        (strike_pivot_cache_next.json, the official daily candle of the day that just closed)
+        and the next session's 15M / 1H focus strikes, with the current Entry levels. Stored in
+        next_day_plans.json as {symbol}_{session}, which the Next-Day Plan shows. Runs after
+        the close and again whenever provisional levels are upgraded to the official candle."""
+        try:
+            now = datetime.now()
+            target = tcal.next_trading_day(now.date(), symbol) if tcal.is_after_close(now, symbol) \
+                else now.date()
+            nj = read_json_file(STRIKE_PIVOT_NEXT_CACHE)
+            if nj.get("symbol") != symbol or nj.get("basis_key") != f"{target.isoformat()}:next":
+                print(f"[NEXT-DAY ORDERS] {symbol}: no next-session levels for {target} yet")
+                return {}
+            mtf = mtf or self.mtf_pivots or get_tv_multi_timeframe_pivots(symbol)
+            step = get_symbol_step(symbol, get_symbol_exchange(symbol))
+            focus = select_daily_4_focus_strikes(mtf, step)
+            plan = next_day_orders.build_plan(
+                symbol, target.isoformat(), expiry or nj.get("expiry") or "", mtf, focus,
+                drop_expired(nj.get("strikes") or {}, target), get_entry_levels(),
+                spot=self.spot_price.get(symbol, 0.0) or _safe_float((mtf.get("Daily") or {}).get("C")), now=now)
+            nd_file = os.path.join(BASE_DIR, "next_day_plans.json")
+            plans = read_json_file(nd_file)
+            keep_from = (now.date() - timedelta(days=7)).isoformat()
+            plans = {k: v for k, v in plans.items()
+                     if isinstance(v, dict) and str(v.get("target_trading_date", "9999"))[:10] >= keep_from}
+            plans[f"{symbol}_{target.isoformat()}"] = plan
+            write_json_file(nd_file, plans)
+            with self.lock:
+                self.next_day_plan[symbol] = plan
+            print(f"[NEXT-DAY ORDERS] ✅ {symbol} {target}: {len(plan['setups'])} order(s) stored"
+                  + (f", waiting for levels of {', '.join(plan['missing_levels'])}" if plan["missing_levels"] else ""))
+            return plan
+        except Exception as e:
+            print(f"[NEXT-DAY ORDERS] {symbol} error: {e}")
+            return {}
 
     def fetch_and_map_all_strikes(self, symbol=None, expiry=None, force_fetch=True, mode="session") -> dict:
         """
@@ -5039,20 +5107,18 @@ class FeedEngine:
                 }
 
             _now = datetime.now()
-            _after_close = _now.weekday() >= 5 or _now.time() >= dt_time(15, 30)
-            _in_session = (not _after_close) and _now.time() >= dt_time(9, 15)
+            _after_close = tcal.is_after_close(_now, symbol)
+            _in_session = (not _after_close) and _now.time() >= tcal.market_open_time(symbol)
             if mode == "next":
                 if not _after_close:
-                    print("[STRIKE MAPPER] Next-session levels are built after 15:30 (today's candle is not complete yet)")
+                    print(f"[STRIKE MAPPER] Next-session levels are built after the {tcal.market_close_time(symbol):%H:%M} "
+                          "close (today's candle is not complete yet)")
                     return {}
                 cache_file = STRIKE_PIVOT_NEXT_CACHE
-                nd = _now.date() + timedelta(days=1)
-                while nd.weekday() >= 5:
-                    nd += timedelta(days=1)
-                level_date = nd
+                level_date = tcal.next_trading_day(_now.date(), symbol)
             else:
                 cache_file = STRIKE_PIVOT_CACHE
-                level_date = pivot_session_date(_now)
+                level_date = pivot_session_date(_now, symbol)
             basis_key = f"{level_date.isoformat()}:{mode}"
 
             cd = read_json_file(cache_file)
@@ -7267,7 +7333,7 @@ class FeedEngine:
                     self.backfill_abandoned_async(delay=120)   # 1-min data up to 15:00 is in by then
 
                 # ── 3:45 PM: next-day levels + eod_planner.py (once per day, non-blocking) ──
-                _after_close = _is_weekday and now_dt.time() >= NEXT_DAY_LEVELS_TIME
+                _after_close = tcal.is_next_day_build_time(now_dt, symbol)
                 if _after_close and getattr(self, '_eod_planner_done_date', None) != today_date:
                     self._eod_planner_done_date = today_date
 
@@ -9136,7 +9202,7 @@ class ControlPanel:
                 print(f"[EOD UI 3PM] Square-off error: {_sq_err}")
 
         # 2. 3:45 PM: Calculate next-day levels + run eod_planner.py
-        _after_close_ui = _is_weekday and _now_eod.time() >= NEXT_DAY_LEVELS_TIME
+        _after_close_ui = tcal.is_next_day_build_time(_now_eod, self.symbol_var.get().strip().upper() or "NIFTY")
         if _after_close_ui and getattr(self, '_ui_eod_planner_done', None) != _eod_date:
             self._ui_eod_planner_done = _eod_date
 

@@ -12,6 +12,8 @@ Usage:
 
 import json, os, sys, glob, requests
 from datetime import datetime, date, timedelta
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import trading_calendar as tcal
 
 SYMBOL    = "NIFTY"
 STEP      = 50
@@ -98,7 +100,7 @@ def generate_plan(symbol=SYMBOL):
     # After the 15:30 close today's candle is complete, so tomorrow's plan is built from it;
     # before the close (or on a holiday morning) the last completed day is the one before.
     now     = datetime.now()
-    closed  = now.weekday() >= 5 or now.hour * 60 + now.minute >= 15 * 60 + 30
+    closed  = tcal.is_after_close(now, symbol)
     past    = [c for c in candles if (c["date"] <= today if closed else c["date"] < today)]
     if not past:
         print("[EOD] No historical data — check the Dhan / Angel One logins in .env"); return {}
@@ -106,9 +108,7 @@ def generate_plan(symbol=SYMBOL):
     prev = past[-1]
     pv   = calc_fib_pivots(prev["high"], prev["low"], prev["close"])
 
-    nd = today + timedelta(days=1)
-    if nd.weekday() == 5: nd += timedelta(days=2)
-    if nd.weekday() == 6: nd += timedelta(days=1)
+    nd = tcal.next_trading_day(today, symbol) if closed else today
     next_date = nd.strftime("%Y-%m-%d")
 
     s2,s1,p,r1,r2 = pv["S2"],pv["S1"],pv["P"],pv["R1"],pv["R2"]
@@ -161,11 +161,9 @@ def generate_plan(symbol=SYMBOL):
     return plan
 
 
-def next_session_date(today=None):
-    nd = (today or date.today()) + timedelta(days=1)
-    while nd.weekday() >= 5:
-        nd += timedelta(days=1)
-    return nd.strftime("%Y-%m-%d")
+def next_session_date(today=None, symbol=SYMBOL):
+    """The next trading day after today (weekends and exchange holidays skipped)."""
+    return tcal.next_trading_day(today or date.today(), symbol).strftime("%Y-%m-%d")
 
 
 def load_app_next_levels(symbol=SYMBOL):
@@ -176,7 +174,7 @@ def load_app_next_levels(symbol=SYMBOL):
             d = json.load(f)
     except Exception:
         return {}
-    if d.get("symbol") != symbol or d.get("basis_key") != f"{next_session_date()}:next":
+    if d.get("symbol") != symbol or d.get("basis_key") != f"{next_session_date(symbol=symbol)}:next":
         return {}
     return d.get("strikes") or {}
 

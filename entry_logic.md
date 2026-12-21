@@ -19,6 +19,15 @@ Source: `Options-angel_live-ok.py`. `StrategyStrikeState` runs the state machine
   - The candle must be of exactly the expected trading day; an older candle is never used.
   - Dhan's daily candle first (Angel as backup). If the daily candle isn't published yet, the day is rebuilt from Dhan's 1-minute candles and replaced by the official candle later.
   - From 15:35 (and at weekends/holidays) every strike shows the **next** session's levels, built from the day that just closed.
+  - **Next-day levels and orders (21 Dec).** At 15:45 (any time at weekends / holidays) the app builds the next
+    session's strike levels from the day that just closed and, from them, the next session's **orders** (`next_day_orders.py`:
+    15M + 1H focus strikes, the Entry levels card's BUY / SELL level, planned SL = the level below, targets as below),
+    stored as `NIFTY_<session>` in `next_day_plans.json` and shown in the Next-Day Plan. When the official daily candle is
+    not out yet the levels are rebuilt from 1-minute candles; every 15 minutes the app checks again and replaces them with
+    the official candle (what TradingView's Fibonacci pivots use) and rebuilds the orders. The Next-Day Plan shows the plan
+    of the session on screen, never an older one (before 21 Dec it showed the oldest plan in the file).
+  - Sessions, closes and holidays are in `trading_calendar.py` (NSE / BSE close 15:30; 25 Dec 2026 listed; add more in
+    `market_holidays.json` as `{"NSE": ["2027-01-26"]}`), so a plan made on 24 Dec is for 28 Dec, not the holiday.
 - They are fixed for the whole session. New ones are never derived from today's running high/low.
 - **Level lock:** a strike keeps the levels it first saw. They change only if the strike's levels actually change.
   - If that happens while a trade is open, the trade keeps its entry, SL and targets until it exits.

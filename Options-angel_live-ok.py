@@ -2421,7 +2421,7 @@ def replay_trade_bars(trade, bars, eod=None):
         if tn <= start:
             continue                      # the entry minute itself: the part after entry is unknown
         if tn.time() >= eod:
-            done = (o, eod.strftime('%H:%M:%S'), 'EOD 3PM Square-off @ CMP', None)
+            done = (o, eod.strftime('%H:%M:%S'), (f'EOD {hhmm(eod)} Square-off @ CMP' if hhmm(eod) != '15:00' else 'EOD 3PM Square-off @ CMP'), None)
             break
         path = (o, l, h, c) if c >= o else (o, h, l, c)
         for i, px in enumerate(path):
@@ -2441,7 +2441,7 @@ def replay_trade_bars(trade, bars, eod=None):
     if not done:
         if last_px is None or not bars or bars[-1][0].replace(tzinfo=None).time() < _t_add(eod, -1):
             return None                   # the day's candles do not reach the exit yet
-        done = (last_px, eod.strftime('%H:%M:%S'), 'EOD 3PM Square-off @ CMP', None)
+        done = (last_px, eod.strftime('%H:%M:%S'), (f'EOD {hhmm(eod)} Square-off @ CMP' if hhmm(eod) != '15:00' else 'EOD 3PM Square-off @ CMP'), None)
     fill, when, reason, _ = done
     trade['Trade_High'] = round(max(trade['Trade_High'], fill), 2)
     trade['Trade_Low'] = round(min(trade['Trade_Low'], fill), 2)
@@ -2994,6 +2994,54 @@ class ForwardTestTracker:
             if c.get('Date', today) == today:
                 out[c.get('Trade_ID')] = c
         return list(out.values())
+
+    def drop_s3_sl_hit(self, symbol, opt_type, strike, expiry, entry, s3, day=None) -> bool:
+        """Remove today's closed above-entry BUY of this contract that an earlier build put its SL at
+        S3 (not the LL) and booked as "SL Hit", so the catch-up adds it again with the LL.
+        True when a row was removed."""
+        day = day or datetime.now().strftime('%Y-%m-%d')
+        strike = int(strike)
+        try:
+            with open(self.filepath, 'r', newline='') as f:
+                rows = list(csv.reader(f))
+        except Exception:
+            return False
+        if len(rows) < 2:
+            return False
+        head, keep, gone = rows[0], [rows[0]], []
+        for r in rows[1:]:
+            d = dict(zip(head, r))
+            if (d.get('Date') == day and d.get('Action') == 'BUY' and d.get('Type') == opt_type
+                    and int(_safe_float(d.get('Strike', 0))) == strike and d.get('Status') == 'CLOSED'
+                    and 'SL Hit' in str(d.get('Exit_Reason', ''))
+                    and (not expiry or f"_{expiry}_" in str(d.get('Trade_ID', '')))
+                    and (not symbol or d.get('Symbol') == symbol)
+                    and abs(_safe_float(d.get('Entry_Price', 0)) - entry) < 0.02
+                    and abs(_safe_float(d.get('SL', 0)) - s3) < 0.02):
+                gone.append(d)
+            else:
+                keep.append(r)
+        if not gone:
+            return False
+        try:
+            tmp = self.filepath + ".tmp"
+            with open(tmp, 'w', newline='') as f:
+                csv.writer(f).writerows(keep)
+            os.replace(tmp, self.filepath)
+        except Exception as e:
+            print(f"[FWD TEST] Could not redo {opt_type} {strike}: {e}")
+            return False
+        ids = {d.get('Trade_ID') for d in gone}
+        self._closed_today = [c for c in self._closed_today if c.get('Trade_ID') not in ids]
+        for k in [k for k in self._closed_keys_today
+                  if opt_type in k and strike in k and 'BUY' in k and day in k]:
+            self._closed_keys_today.discard(k)
+        for k in [k for k in self._sl_hit_count if opt_type in k and strike in k and 'BUY' in k and day in k]:
+            self._sl_hit_count.pop(k, None)
+        print(f"♻️  [FWD TEST] {opt_type} {strike} had SL S3 {s3} instead of the LL and was booked as SL hit — "
+              f"redone with the LL")
+        self._save_snapshot()
+        return True
 
     def has_trade_today(self, symbol, opt_type, strike, expiry, action="BUY", day=None) -> bool:
         """True when this contract already has a trade on that side today (open or closed)."""
@@ -4624,13 +4672,22 @@ CATCH_UP_NOTE = "CAUGHT UP: entry {t} before START (rule replay of 1-min candles
 # not fire today (price never swept the level), is also added to the live trades from that entry
 # price: SL = S3, targets as for the level, no broker order. False = only setups that fired.
 CATCH_UP_ABOVE_ENTRY = True
-ABOVE_ENTRY_NOTE = "ADDED ABOVE ENTRY at START {t} (no sweep today, SL S3, no broker order)"
+ABOVE_ENTRY_NOTE = "ADDED ABOVE ENTRY at START {t} (no sweep today, SL at the LL, no broker order)"
+
+
+def above_entry_sl(bars, upto: int, entry: float, s3: float) -> float:
+    """SL of an above-entry BUY: the LL, the lowest low of the day's candles up to the entry
+    minute, when it is below the entry. S3 when the strike never traded below its entry."""
+    lows = [_safe_float(b[3]) for b in (bars or [])[:upto + 1] if _safe_float(b[3]) > 0]
+    ll = round(min(lows), 2) if lows else 0.0
+    return ll if 0 < ll < entry else s3
 
 
 def above_entry_plan(piv: dict, opt_type: str):
-    """(level, entry, SL, [T1..T5]) for a BUY taken straight from the strike's entry level
-    (the CE / PE BUY entry level; S1 for "S1 then S2"), SL at S3. None when BUYs are off or the
-    levels are missing."""
+    """(level, entry, S3, [T1..T5]) for a BUY taken straight from the strike's entry level
+    (the CE / PE BUY entry level; S1 for "S1 then S2"). The SL is the day's LL below the entry
+    (above_entry_sl); S3 only when the strike never traded below its entry. None when BUYs are
+    off or the levels are missing."""
     lvl = entry_level(opt_type)
     if lvl == "OFF":
         return None
@@ -6246,9 +6303,12 @@ class FeedEngine:
             if mapped_strikes_mgr and mapped_strikes_mgr.is_restricted_mode() \
                     and not mapped_strikes_mgr.is_strike_active(symbol, stk, opt):
                 continue
-            if tracker.has_trade_today(symbol, opt, stk, exp, "BUY", day):
-                continue
             piv = self.strike_pivots.get(str(tok))
+            if tracker.has_trade_today(symbol, opt, stk, exp, "BUY", day):
+                # an above-entry trade an earlier build booked as "SL Hit" at S3, not the LL: redo it
+                plan0 = above_entry_plan(piv, opt) if (piv and CATCH_UP_ABOVE_ENTRY) else None
+                if not plan0 or not tracker.drop_s3_sl_hit(symbol, opt, stk, exp, plan0[1], plan0[2], day):
+                    continue
             if not piv:
                 continue
             try:
@@ -6286,11 +6346,12 @@ class FeedEngine:
                 plan = above_entry_plan(piv, opt) if CATCH_UP_ABOVE_ENTRY else None
                 if not plan or bars[-1][4] <= plan[1]:
                     continue
-                lvl, entry, sl_px, tg = plan
+                lvl, entry, s3_px, tg = plan
                 # from the first minute that traded at/above the entry (the open when it opened above)
                 fire_i = next((i for i, b in enumerate(bars) if b[4] >= entry or b[1] >= entry), None)
                 if fire_i is None:
                     continue
+                sl_px = above_entry_sl(bars, fire_i, entry, s3_px)   # the LL, as the live setups
                 t_fire = bars[fire_i][0]
                 note = ABOVE_ENTRY_NOTE
                 st.trigger_level = f"{lvl} (above entry)"
@@ -6311,7 +6372,7 @@ class FeedEngine:
             trade['Order_ID'] = note.format(t=t_fire.strftime('%H:%M'))
             trade['Entry_Reason'] = f"BUY {st.trigger_level or ''} Reclaim ({tf}) - caught up after START".replace("  ", " ")
             walk = dict(trade)
-            res = replay_trade_bars(walk, bars[fire_i:], eod=eod_square_off_time())
+            res = replay_trade_bars(walk, bars[fire_i:], eod=trade_square_off_time(trade))
             if res:
                 trade.update({k: res[k] for k in ('Trade_High', 'Trade_Low', 'Max_Pts', 'Target_Hit', 'SL', 'Exit_Price',
                                                   'Exit_Time', 'Exit_Reason', 'PnL_Pts', 'Live_PnL', 'Status') if k in res})

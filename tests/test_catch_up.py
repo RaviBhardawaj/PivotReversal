@@ -51,13 +51,14 @@ f.token_to_meta = {"1": {"symbol": "CRUDEOIL", "strike": 7600, "opt_type": "CE",
                    "2": {"symbol": "CRUDEOIL", "strike": 7750, "opt_type": "CE", "expiry": EXP, "token": "2"},
                    "3": {"symbol": "CRUDEOIL", "strike": 7450, "opt_type": "PE", "expiry": EXP, "token": "3"},
                    "4": {"symbol": "CRUDEOIL", "strike": 7400, "opt_type": "PE", "expiry": EXP, "token": "4"},
-                   "5": {"symbol": "CRUDEOIL", "strike": 7350, "opt_type": "PE", "expiry": EXP, "token": "5"}}
+                   "5": {"symbol": "CRUDEOIL", "strike": 7350, "opt_type": "PE", "expiry": EXP, "token": "5"},
+                   "6": {"symbol": "CRUDEOIL", "strike": 7300, "opt_type": "PE", "expiry": EXP, "token": "6"}}
 for t, m in f.token_to_meta.items():
     f.strike_pivots[t] = dict(piv, token=t, opt_type=m["opt_type"], strike=m["strike"], expiry=EXP)
-foc = {"all_4": [7600, 7450, 7400, 7350], "buy_pairs": [("CE", 7600), ("PE", 7450), ("PE", 7400), ("PE", 7350)]}
+foc = {"all_4": [7600, 7450, 7400, 7350, 7300], "buy_pairs": [("CE", 7600), ("PE", 7450), ("PE", 7400), ("PE", 7350), ("PE", 7300)]}
 foc1h = {"all_4": [7750], "buy_pairs": [("CE", 7750)]}
 f.focus_15m, f.focus_1h = foc, foc1h
-f.daily_focus = {"15M": foc, "1H": foc1h, "focus_pairs": [("CE", 7600), ("CE", 7750), ("PE", 7450), ("PE", 7400), ("PE", 7350)]}
+f.daily_focus = {"15M": foc, "1H": foc1h, "focus_pairs": [("CE", 7600), ("CE", 7750), ("PE", 7450), ("PE", 7400), ("PE", 7350), ("PE", 7300)]}
 
 def bar(h, m, o, hi, lo, c):
     return (datetime(2026, 12, 21, h, m), o, hi, lo, c)
@@ -73,9 +74,11 @@ flat = [bar(10, i, 260, 262, 258, 261) for i in range(30)]
 # 7350 PE: dipped below S3 in the morning (LL), no sweep-reclaim setup, now above entry -> SL at that LL
 LLV = round(piv["S3"] - 15, 2)
 dip = [bar(9, 0, 240, 241, LLV, 300), bar(9, 1, 300, 302, 299, 301)] + [bar(10, i, 300, 302, 299, 301) for i in range(30)]
-# 7400 PE: stays below S1 (no sweep back up) -> nothing
+# 7400 PE: below S1 but still running above S2 -> added from S2
 low = [bar(10, i, 185, 187, 184, 186) for i in range(30)]
-BARS = {7600: up, 7750: down, 7450: flat, 7400: low, 7350: dip}
+# 7300 PE: below S2 -> nothing
+lower = [bar(10, i, 150, 152, 149, 151) for i in range(30)]
+BARS = {7600: up, 7750: down, 7450: flat, 7400: low, 7350: dip, 7300: lower}
 
 # an earlier build booked 7350 PE above-entry with SL S3 and an SL hit: it is redone with the LL
 old = f.forward_tracker.log_entry("CRUDEOIL", "PE", 7350, "BUY", round(S1, 2), piv["S3"], P, piv["R1"],
@@ -90,6 +93,9 @@ check(d.get("SL") == LLV and d.get("Status") != "CLOSED",
 check(old["Trade_ID"] not in open(os.path.join(W, "ft.csv")).read() or d.get("Trade_ID") == old["Trade_ID"],
       "the old S3 SL-hit row is gone")
 by.pop(7350, None)
+e = by.pop(7400, {})
+check(e.get("Entry_Price") == round(piv["S2"], 2) and e.get("Target_1") == round(S1, 2) and e.get("Status") != "CLOSED",
+      f"7400 PE below S1 but above S2: added from S2 {e.get('Entry_Price')}, T1 S1 {e.get('Target_1')}")
 check(set(by) == {7600, 7750, 7450}, f"two setups + one above-entry strike added ({sorted(by)})")
 a = by.get(7450, {})
 check(a.get("Entry_Price") == round(S1, 2) and a.get("SL") == piv["S3"] and a.get("Target_1") == piv["P"]
@@ -111,7 +117,7 @@ tr = f.forward_tracker.active_trades[("CRUDEOIL", "CE", 7600, EXP)]
 st_hh = app.StrategyStrikeState("CE", 7600, expiry=EXP, mode="BUY"); st_hh.day_high = 999.0
 hh = app.post_entry_extreme(f.forward_tracker, st_hh, "BUY", "CRUDEOIL", "CE", 7600, EXP)
 check(hh == round(tr["Trade_High"], 2) and hh < 300, f"HH after entry {hh} (trade high), not the day high 999")
-check(app.post_entry_extreme(f.forward_tracker, st_hh, "BUY", "CRUDEOIL", "PE", 7400, EXP) == 0.0,
+check(app.post_entry_extreme(f.forward_tracker, st_hh, "BUY", "CRUDEOIL", "PE", 7300, EXP) == 0.0,
       "no trade: HH stays the day high (0 from the helper)")
 again = f.catch_up_missed_entries("CRUDEOIL", now=NOW, fetch_bars=lambda s, e, k, o, d, tok, ex: BARS[k])
 check(again == [], "a second run adds nothing")

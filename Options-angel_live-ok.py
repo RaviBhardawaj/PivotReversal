@@ -4703,7 +4703,7 @@ def above_entry_sl(bars, upto: int, entry: float, s3: float) -> float:
     return ll if 0 < ll < entry else s3
 
 
-def above_entry_plan(piv: dict, opt_type: str):
+def above_entry_plan(piv: dict, opt_type: str, price: float = 0.0):
     """(level, entry, S3, [T1..T5]) for a BUY taken straight from the strike's entry level
     (the CE / PE BUY entry level; S1 for "S1 then S2"). The SL is the day's LL below the entry
     (above_entry_sl); S3 only when the strike never traded below its entry. None when BUYs are
@@ -4713,6 +4713,8 @@ def above_entry_plan(piv: dict, opt_type: str):
         return None
     lvl = "S1" if lvl == "S1S2" else lvl
     g = lambda k: round(_safe_float((piv or {}).get(k, 0)), 2)
+    if lvl == "S1" and price > 0 and price <= g("S1") and g("S2") > 0.05 and price > g("S2"):
+        lvl = "S2"      # below S1 but still running above S2: the trade is from S2 (AJ, 21 Dec)
     entry, s3 = g(lvl), g("S3")
     if entry <= 0.05 or s3 <= 0 or s3 >= entry:
         return None
@@ -6363,7 +6365,7 @@ class FeedEngine:
             note = CATCH_UP_NOTE
             if fire_i is None or not st.targets:
                 # no setup today: a strike already above its entry level joins from that price
-                plan = above_entry_plan(piv, opt) if CATCH_UP_ABOVE_ENTRY else None
+                plan = above_entry_plan(piv, opt, bars[-1][4]) if CATCH_UP_ABOVE_ENTRY else None
                 if not plan or bars[-1][4] <= plan[1]:
                     continue
                 lvl, entry, s3_px, tg = plan

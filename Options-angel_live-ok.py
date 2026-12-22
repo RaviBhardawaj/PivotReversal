@@ -1011,6 +1011,12 @@ class StrategyStrikeState:
             if self.trade_status == "Waiting" and self.state == "WAITING":
                 self.signal = "★ Market Closed — Monitoring Setup"
             return
+        # ── No setup / entry in the first minute(s) after the open (AJ, 22 Dec): the opening
+        #    ticks are wild and five NIFTY BUYs fired at 09:15:xx and were stopped within seconds.
+        if self.trade_status == "Waiting" and now.time() < _t_add(market_open_time(), ENTRY_WARMUP_MIN):
+            if self.state == "WAITING":
+                self.signal = f"★ Opening minute — setups start at {hhmm(_t_add(market_open_time(), ENTRY_WARMUP_MIN))}"
+            return
 
         # ── Do NOT reset immediately after SL/Target; only reset when a fresh new sweep begins ──
         if "Closed" in self.trade_status:
@@ -1907,6 +1913,8 @@ EOD_SQUARE_OFF_TIME  = dt_time(15, 0, 0)    # close all open intraday trades at 
 # LL (BUY) / HH (SELL); after T1 the SL moves to cost (entry), after T2 to T1, after T3 to T2,
 # after T4 to T3. The broker SL order follows (OrderEngine.on_tick).
 TRAIL_SL = True
+# Minutes after the open with no new setup or entry (opening ticks are not used as a sweep / LL).
+ENTRY_WARMUP_MIN = 1
 NEXT_DAY_LEVELS_TIME = dt_time(15, 45, 0)   # compute next-day levels after close
 
 # ── Multi-symbol forward test (other symbols from calculator) ──
@@ -5684,8 +5692,11 @@ class FeedEngine:
                 s_live, s_high, s_low = curr.get("s_live", False), curr.get("s_high", 0.0), curr.get("s_low", 0.0)
             traded_now = traded_today_tick(message, ltp, curr.get("ltp", 0) if curr.get("s_date") == today_s else 0)
             if traded_now and ltp > 0:
-                hi_c = [ltp] + ([high] if high > 0 else []) + ([s_high] if s_high > 0 else [])
-                lo_c = [ltp] + ([low] if low > 0 else []) + ([s_low] if s_low > 0 else [])
+                # built from traded prices only (AJ, 22 Dec): at 09:15 the packet's day high / low
+                # can still be yesterday's or the pre-open's, which made fake sweeps and instant
+                # BUYs at 09:15:00 with an SL that was not a real LL
+                hi_c = [ltp] + ([s_high] if s_high > 0 else [])
+                lo_c = [ltp] + ([s_low] if s_low > 0 else [])
                 s_high, s_low, s_live = max(hi_c), min(lo_c), True
             elif s_live and ltp > 0:
                 s_high, s_low = max(s_high, ltp), min(s_low, ltp) if s_low > 0 else ltp
@@ -6430,7 +6441,9 @@ class FeedEngine:
                     continue
                 lvl, entry, s3_px, tg = plan
                 # from the first minute that traded at/above the entry (the open when it opened above)
-                fire_i = next((i for i, b in enumerate(bars) if b[4] >= entry or b[1] >= entry), None)
+                _warm = _t_add(market_open_time(), ENTRY_WARMUP_MIN)     # not in the opening minute
+                fire_i = next((i for i, b in enumerate(bars) if b[0].time() >= _warm
+                               and (b[4] >= entry or b[1] >= entry)), None)
                 if fire_i is None:
                     continue
                 sl_px = above_entry_sl(bars, fire_i, entry, s3_px)   # the LL, as the live setups

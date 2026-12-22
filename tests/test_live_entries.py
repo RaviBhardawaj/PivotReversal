@@ -51,8 +51,10 @@ def tick(ts,ltp,hi,lo,ltt):
 d=tick(at(9,15,0),235.5,335.0,226.6,datetime.fromtimestamp(yday))
 assert d["s_live"] is False and d["s_high"]==0, d
 d=tick(at(9,15,1),240.0,240.0,238.0,at(9,15,1))
-assert d["s_live"] and d["s_high"]==240.0 and d["s_low"]==238.0, d
-print("B feed parsing: yesterday's high 335 ignored, today's range 238-240: OK")
+assert d["s_live"] and d["s_high"]==240.0 and d["s_low"]==240.0, d   # traded prices only (22 Dec)
+d=tick(at(9,15,2),238.0,240.0,238.0,at(9,15,2))
+assert d["s_high"]==240.0 and d["s_low"]==238.0, d
+print("B feed parsing: yesterday's high 335 / packet low ignored, today's range from trades 238-240: OK")
 
 # C. replay of the bad open: no setup, no entry
 def run(seq, side="SELL"):

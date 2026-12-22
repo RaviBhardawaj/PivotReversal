@@ -60,6 +60,15 @@ for px, h, m in seq:
 check(st2.state == "CONFIRMED_BUY" and st2.entry_sl == 150.0,
       f"whole LL: SL is the day's low 150 before the reclaim, not the last touch {S1 - 1:.2f} ({st2.state}, SL {st2.entry_sl})")
 
+# 1c. 22 Dec open: a dip below S1 and back inside 09:15:xx is NOT a setup (opening minute)
+st3 = app.StrategyStrikeState("CE", 26100, expiry=EXP, mode="BUY")
+lo3 = 0
+for sec, px in enumerate((S1 + 3, S1 - 4, S1 + 1, S1 + 1.5, S1 + 2)):
+    lo3 = px if not lo3 else min(lo3, px)
+    st3.update_tick(px, piv, datetime(2026, 12, 22, 9, 15, sec), opt_low=lo3)
+check(st3.state != "CONFIRMED_BUY" and st3.trade_status == "Waiting",
+      f"no BUY in the opening minute 09:15 ({st3.state}, {st3.trade_status})")
+
 # 2. NIFTY trade in the tracker: trailing T1 -> cost, T2 -> T1, T3 -> T2
 ft = app.ForwardTestTracker(os.path.join(W, "ft.csv")); ft.paper_only = True
 t = ft.log_entry("NIFTY", "PE", 26000, "BUY", 100.0, 80.0, 120.0, 140.0, 160.0, 180.0, 200.0,

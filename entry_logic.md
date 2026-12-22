@@ -87,7 +87,7 @@ already moved away from the entry. Log lines start with `[CATCH-UP]`.
 **Above entry at START (AJ, 21 Dec, `CATCH_UP_ABOVE_ENTRY`, on).** A ticked BUY strike with no setup today that is
 already trading above its entry level (the CE/PE BUY level; S1 for "S1 then S2") is also added at START, from that
 entry price: SL = the LL (the lowest low of the day up to the entry minute, as the live setups; never S3: 10% under the entry only when it never traded below it), targets from S2: S1, P, R1, R2, R3; from S1: P, R1, R2, R3, R3 + 5%. Entry time is the first
-minute it traded at or above the entry (Order_ID `ADDED ABOVE ENTRY ...`); no broker order. A trade an earlier build booked as "SL Hit" at S3 is redone with the LL at the next START. With the S1 setting, a strike below S1 that is still running above S2 is added from S2 (targets S1, P, R1, R2, R3).
+minute it traded at or above the entry (Order_ID `ADDED ABOVE ENTRY ...`); no broker order. A trade an earlier build booked as "SL Hit" at S3 is redone with the LL at the next START. With the S1 setting, a strike below S1 that is still running above S2 is added from S2 (targets S1, P, R1, R2, R3). NIFTY and Crude (AJ, 22 Dec): only from a minute after the session's first minute (09:16 NIFTY, 09:01 Crude) that really traded at the entry price (low ≤ entry ≤ high, close at or above it); a strike that stayed above its entry all day gets no trade.
 
 ## 4. SELL entry, resistance side (mirror image)
 1. **Sweep.** LTP goes above R2, or comes within 1% of it. The highest price is recorded as **HH**.

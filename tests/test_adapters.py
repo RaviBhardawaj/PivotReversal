@@ -33,6 +33,15 @@ def check(c, m):
     n += 1
 
 # ── Dhan ──
+# Offline: the small instrument file below must be the one used, never Dhan's real list
+# (on a machine with internet the download would replace it and the lot-size check could not be tested).
+import types as _types
+import brokers.dhan as _dhan_mod
+_offline = _types.ModuleType("requests")
+_offline.__dict__.update(_dhan_mod.requests.__dict__)
+def _no_download(*a, **k): raise OSError("offline test")
+_offline.get = _no_download
+_dhan_mod.requests = _offline
 tmp = tempfile.mkdtemp()
 with open(os.path.join(tmp, "dhan_scrip_cache.csv"), "w") as f:
     f.write("SEM_EXM_EXCH_ID,SEM_SEGMENT,SEM_SMST_SECURITY_ID,SEM_INSTRUMENT_NAME,SEM_EXPIRY_CODE,SEM_TRADING_SYMBOL,SEM_LOT_UNITS,SEM_CUSTOM_SYMBOL,SEM_EXPIRY_DATE,SEM_STRIKE_PRICE,SEM_OPTION_TYPE,SEM_TICK_SIZE,SEM_EXPIRY_FLAG,SEM_EXCH_INSTRUMENT_TYPE,SEM_SERIES,SM_SYMBOL_NAME\n")

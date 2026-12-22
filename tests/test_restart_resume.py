@@ -18,7 +18,7 @@ class FakeDT(datetime):
     @classmethod
     def now(cls,tz=None): return cls.v
 app.datetime=FakeDT
-app.TRAIL_SL=True   # these cases cover the trailing-SL path (off in the app since 13 Oct)
+app.TRAIL_SL=True; app.TRAIL_SL_EXCHANGES={"NFO","BFO","MCX"}   # these cases cover the trailing-SL path (NIFTY does not trail since 22 Dec)
 os.environ.pop("FORCE_MARKET_OPEN",None)
 
 D=tempfile.mkdtemp(); F=os.path.join(D,"forward_test_trades.csv")

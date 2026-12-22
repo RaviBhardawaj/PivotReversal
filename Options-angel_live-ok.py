@@ -1615,23 +1615,23 @@ class StrategyStrikeState:
                         self.signal = f"★ BUY {self.opt_type} All Targets Hit! Final T5:{self.targets[4]:.1f} @ {ltp:.2f}"
                     elif len(self.targets) > 3 and (high_px >= self.targets[3] or cur_rank >= 4):
                         self.trade_status = "Target 4 Hit"
-                        if TRAIL_SL and (len(self.targets) > 2 and self.targets[2] > self.sl):
+                        if trail_enabled() and (len(self.targets) > 2 and self.targets[2] > self.sl):
                             self.sl = round(self.targets[2], 2)   # trail SL to T3
                         t5_val = self.targets[4] if len(self.targets) > 4 else round(self.targets[3] * 1.05, 2)
                         self.signal = f"★ BUY {self.opt_type} Target 4 Hit @ {high_px:.2f} | Support Sustained → Aiming T5:{t5_val:.1f} | SL:{self.sl:.1f}"
                     elif len(self.targets) > 2 and (high_px >= self.targets[2] or cur_rank >= 3):
                         self.trade_status = "Target 3 Hit"
-                        if TRAIL_SL and (len(self.targets) > 1 and self.targets[1] > self.sl):
+                        if trail_enabled() and (len(self.targets) > 1 and self.targets[1] > self.sl):
                             self.sl = round(self.targets[1], 2)   # trail SL to T2
                         self.signal = f"★ BUY {self.opt_type} Target 3 Hit @ {high_px:.2f} | Support Sustained → Aiming T4:{self.targets[3]:.1f} | SL:{self.sl:.1f}"
                     elif len(self.targets) > 1 and (high_px >= self.targets[1] or cur_rank >= 2):
                         self.trade_status = "Target 2 Hit"
-                        if TRAIL_SL and (self.targets[0] > self.sl):
+                        if trail_enabled() and (self.targets[0] > self.sl):
                             self.sl = round(self.targets[0], 2)   # trail SL to T1
                         self.signal = f"★ BUY {self.opt_type} Target 2 Hit @ {high_px:.2f} | Support Sustained → Aiming T3:{self.targets[2]:.1f} | SL:{self.sl:.1f}"
                     elif ltp >= self.targets[0] or cur_rank >= 1:
                         self.trade_status = "Target 1 Hit"
-                        if TRAIL_SL and (self.entry_price > self.sl):
+                        if trail_enabled() and (self.entry_price > self.sl):
                             self.sl = round(self.entry_price, 2)  # trail SL to Entry (breakeven)
                         self.signal = f"★ BUY {self.opt_type} Target 1 Hit @ {high_px:.2f} | Support Sustained → Aiming T2:{self.targets[1]:.1f} | SL:{self.sl:.1f}"
             elif "SELL" in self.signal:
@@ -1647,23 +1647,23 @@ class StrategyStrikeState:
                         self.signal = f"▼ SELL {self.opt_type} All Targets Hit! Final T5:{self.targets[4]:.1f} @ {ltp:.2f}"
                     elif len(self.targets) > 3 and (low_px <= self.targets[3] or cur_rank >= 4):
                         self.trade_status = "Target 4 Hit"
-                        if TRAIL_SL and (len(self.targets) > 2 and (self.sl == 0 or self.targets[2] < self.sl)):
+                        if trail_enabled() and (len(self.targets) > 2 and (self.sl == 0 or self.targets[2] < self.sl)):
                             self.sl = round(self.targets[2], 2)
                         t5_val = self.targets[4] if len(self.targets) > 4 else round(self.targets[3] * 0.95, 2)
                         self.signal = f"▼ SELL {self.opt_type} Target 4 Hit @ {low_px:.2f} | Resistance Sustained → Aiming T5:{t5_val:.1f} | SL:{self.sl:.1f}"
                     elif len(self.targets) > 2 and (low_px <= self.targets[2] or cur_rank >= 3):
                         self.trade_status = "Target 3 Hit"
-                        if TRAIL_SL and (len(self.targets) > 1 and (self.sl == 0 or self.targets[1] < self.sl)):
+                        if trail_enabled() and (len(self.targets) > 1 and (self.sl == 0 or self.targets[1] < self.sl)):
                             self.sl = round(self.targets[1], 2)
                         self.signal = f"▼ SELL {self.opt_type} Target 3 Hit @ {low_px:.2f} | Resistance Sustained → Aiming T4:{self.targets[3]:.1f} | SL:{self.sl:.1f}"
                     elif len(self.targets) > 1 and (low_px <= self.targets[1] or cur_rank >= 2):
                         self.trade_status = "Target 2 Hit"
-                        if TRAIL_SL and (self.sl == 0 or self.targets[0] < self.sl):
+                        if trail_enabled() and (self.sl == 0 or self.targets[0] < self.sl):
                             self.sl = round(self.targets[0], 2)
                         self.signal = f"▼ SELL {self.opt_type} Target 2 Hit @ {low_px:.2f} | Resistance Sustained → Aiming T3:{self.targets[2]:.1f} | SL:{self.sl:.1f}"
                     elif ltp <= self.targets[0] or cur_rank >= 1:
                         self.trade_status = "Target 1 Hit"
-                        if TRAIL_SL and (self.sl == 0 or self.entry_price < self.sl):
+                        if trail_enabled() and (self.sl == 0 or self.entry_price < self.sl):
                             self.sl = round(self.entry_price, 2)
                         self.signal = f"▼ SELL {self.opt_type} Target 1 Hit @ {low_px:.2f} | Resistance Sustained → Aiming T2:{self.targets[1]:.1f} | SL:{self.sl:.1f}"
 
@@ -1913,6 +1913,19 @@ EOD_SQUARE_OFF_TIME  = dt_time(15, 0, 0)    # close all open intraday trades at 
 # LL (BUY) / HH (SELL); after T1 the SL moves to cost (entry), after T2 to T1, after T3 to T2,
 # after T4 to T3. The broker SL order follows (OrderEngine.on_tick).
 TRAIL_SL = True
+# Trailing only on these exchanges (AJ, 22 Dec): NIFTY (NFO/BFO) keeps the LL as its SL until it is
+# hit, T5 or the square-off; Crude (MCX) trails T1 -> cost, T2 -> T1, T3 -> T2.
+TRAIL_SL_EXCHANGES = {"MCX"}
+
+
+def trail_enabled(trade=None) -> bool:
+    """Does this trade's SL trail at the targets? By the trade's exchange (else this instance's)."""
+    if not TRAIL_SL:
+        return False
+    ex = ""
+    if trade:
+        ex = str(trade.get('Exchange') or '').upper() or get_symbol_exchange(trade.get('Symbol', ''))
+    return (ex or ACTIVE_EXCHANGE or "NFO").upper() in TRAIL_SL_EXCHANGES
 # Minutes after the open with no new setup or entry (opening ticks are not used as a sweep / LL).
 ENTRY_WARMUP_MIN = 1
 NEXT_DAY_LEVELS_TIME = dt_time(15, 45, 0)   # compute next-day levels after close
@@ -2328,6 +2341,7 @@ def fwd_exit_check(trade, ltp, opt_type=None, strike=None):
     strike = trade.get('Strike') if strike is None else strike
     entry = trade['Entry_Price']
     target_hit = trade.get('Target_Hit', 0)
+    _trail = trail_enabled(trade)
     closed, exit_reason, exit_pnl = False, '', 0.0
     if trade['Action'] == 'BUY':
         t_high = max(float(trade.get('Trade_High', entry) or 0.0), ltp)
@@ -2343,25 +2357,25 @@ def fwd_exit_check(trade, ltp, opt_type=None, strike=None):
         elif trade.get('Target_4', 0) > 0 and (ltp >= trade['Target_4'] or t_high >= trade['Target_4']):
             if target_hit < 4:
                 trade['Target_Hit'] = 4
-                if TRAIL_SL and (trade.get('Target_3', 0) > trade['SL']):
+                if _trail and (trade.get('Target_3', 0) > trade['SL']):
                     trade['SL'] = trade['Target_3']   # trail SL to T3
                 print(f"🎯 [FWD TEST] T4 Hit — {trade['Action']} {opt_type} {strike} @ {ltp:.2f} | PnL:+{ltp-entry:.2f} | Support Sustained → Next: T5:{trade.get('Target_5',0):.1f} | SL:{trade['SL']:.1f}")
         elif trade.get('Target_3', 0) > 0 and (ltp >= trade['Target_3'] or t_high >= trade['Target_3']):
             if target_hit < 3:
                 trade['Target_Hit'] = 3
-                if TRAIL_SL and (trade.get('Target_2', 0) > trade['SL']):
+                if _trail and (trade.get('Target_2', 0) > trade['SL']):
                     trade['SL'] = trade['Target_2']   # trail SL to T2
                 print(f"🎯 [FWD TEST] T3 Hit — {trade['Action']} {opt_type} {strike} @ {ltp:.2f} | PnL:+{ltp-entry:.2f} | Support Sustained → Next: T4:{trade.get('Target_4',0):.1f} | SL:{trade['SL']:.1f}")
         elif trade.get('Target_2', 0) > 0 and (ltp >= trade['Target_2'] or t_high >= trade['Target_2']):
             if target_hit < 2:
                 trade['Target_Hit'] = 2
-                if TRAIL_SL and (trade.get('Target_1', 0) > trade['SL']):
+                if _trail and (trade.get('Target_1', 0) > trade['SL']):
                     trade['SL'] = trade['Target_1']   # trail SL to T1
                 print(f"🎯 [FWD TEST] T2 Hit — {trade['Action']} {opt_type} {strike} @ {ltp:.2f} | PnL:+{ltp-entry:.2f} | Support Sustained → Next: T3:{trade.get('Target_3',0):.1f} | SL:{trade['SL']:.1f}")
         elif trade.get('Target_1', 0) > 0 and (ltp >= trade['Target_1'] or t_high >= trade['Target_1']):
             if target_hit < 1:
                 trade['Target_Hit'] = 1
-                if TRAIL_SL and (entry > trade['SL']):
+                if _trail and (entry > trade['SL']):
                     trade['SL'] = round(entry, 2)     # trail SL to Entry (breakeven)
                 print(f"🎯 [FWD TEST] T1 Hit — {trade['Action']} {opt_type} {strike} @ {ltp:.2f} | PnL:+{ltp-entry:.2f} | Support Sustained → Next: T2:{trade.get('Target_2',0):.1f} | SL:{trade['SL']:.1f}")
     else:   # SELL
@@ -2378,25 +2392,25 @@ def fwd_exit_check(trade, ltp, opt_type=None, strike=None):
         elif trade.get('Target_4', 0) > 0 and (ltp <= trade['Target_4'] or t_low <= trade['Target_4']):
             if target_hit < 4:
                 trade['Target_Hit'] = 4
-                if TRAIL_SL and (trade['SL'] == 0 or trade.get('Target_3', 0) < trade['SL']):
+                if _trail and (trade['SL'] == 0 or trade.get('Target_3', 0) < trade['SL']):
                     trade['SL'] = trade['Target_3']
                 print(f"🎯 [FWD TEST] T4 Hit — {trade['Action']} {opt_type} {strike} @ {ltp:.2f} | PnL:+{entry-ltp:.2f} | Resistance Sustained → Next: T5:{trade.get('Target_5',0):.1f} | SL:{trade['SL']:.1f}")
         elif trade.get('Target_3', 0) > 0 and (ltp <= trade['Target_3'] or t_low <= trade['Target_3']):
             if target_hit < 3:
                 trade['Target_Hit'] = 3
-                if TRAIL_SL and (trade['SL'] == 0 or trade.get('Target_2', 0) < trade['SL']):
+                if _trail and (trade['SL'] == 0 or trade.get('Target_2', 0) < trade['SL']):
                     trade['SL'] = trade['Target_2']
                 print(f"🎯 [FWD TEST] T3 Hit — {trade['Action']} {opt_type} {strike} @ {ltp:.2f} | PnL:+{entry-ltp:.2f} | Resistance Sustained → Next: T4:{trade.get('Target_4',0):.1f} | SL:{trade['SL']:.1f}")
         elif trade.get('Target_2', 0) > 0 and (ltp <= trade['Target_2'] or t_low <= trade['Target_2']):
             if target_hit < 2:
                 trade['Target_Hit'] = 2
-                if TRAIL_SL and (trade['SL'] == 0 or trade.get('Target_1', 0) < trade['SL']):
+                if _trail and (trade['SL'] == 0 or trade.get('Target_1', 0) < trade['SL']):
                     trade['SL'] = trade['Target_1']
                 print(f"🎯 [FWD TEST] T2 Hit — {trade['Action']} {opt_type} {strike} @ {ltp:.2f} | PnL:+{entry-ltp:.2f} | Resistance Sustained → Next: T3:{trade.get('Target_3',0):.1f} | SL:{trade['SL']:.1f}")
         elif trade.get('Target_1', 0) > 0 and (ltp <= trade['Target_1'] or t_low <= trade['Target_1']):
             if target_hit < 1:
                 trade['Target_Hit'] = 1
-                if TRAIL_SL and (trade['SL'] == 0 or entry < trade['SL']):
+                if _trail and (trade['SL'] == 0 or entry < trade['SL']):
                     trade['SL'] = round(entry, 2)
                 print(f"🎯 [FWD TEST] T1 Hit — {trade['Action']} {opt_type} {strike} @ {ltp:.2f} | PnL:+{entry-ltp:.2f} | Resistance Sustained → Next: T2:{trade.get('Target_2',0):.1f} | SL:{trade['SL']:.1f}")
     return closed, exit_reason, exit_pnl
@@ -2503,6 +2517,7 @@ class ForwardTestTracker:
         self._restored_ids      = self._restore_snapshot()
         self._init_file()
         self._void_early_square_offs()
+        self._reopen_trailed_exits()
 
     def set_allowed_expiries(self, expiries):
         """Restrict new entries to these expiries (None or empty = no restriction), and take
@@ -2576,6 +2591,55 @@ class ForwardTestTracker:
             os.replace(tmp, self.state_file)
         except Exception as e:
             print(f"[FWD TEST] Could not save open trades: {e}")
+
+    def _reopen_trailed_exits(self):
+        """Today's trades closed by a trailed SL on an exchange that no longer trails (NIFTY,
+        AJ 22 Dec) go back to open at their entry with the LL as SL: the LL was not hit."""
+        now = datetime.now()
+        day = now.strftime('%Y-%m-%d')
+        try:
+            with open(self.filepath, 'r', newline='') as f:
+                rows = list(csv.DictReader(f))
+        except Exception:
+            return []
+        back = []
+        for r in rows:
+            if (r.get('Date') != day or r.get('Status') != 'CLOSED'
+                    or 'Trailing SL Hit' not in str(r.get('Exit_Reason', ''))):
+                continue
+            t = dict(r)
+            t['Exchange'] = get_symbol_exchange(t.get('Symbol', ''))
+            if trail_enabled(t) or now.time() >= trade_square_off_time(t):
+                continue
+            for k in ('Entry_Price', 'SL', 'Target_1', 'Target_2', 'Target_3', 'Target_4', 'Target_5',
+                      'Trade_High', 'Trade_Low', 'Max_Pts', 'Exit_Price'):
+                t[k] = _safe_float(r.get(k, 0))
+            t['Strike'] = int(_safe_float(r.get('Strike', 0)))
+            t['Expiry'] = trade_expiry(t.get('Trade_ID'))
+            e, ll = t['Entry_Price'], t['SL']          # the CSV keeps the entry SL (the LL)
+            if not (0 < ll < e) if t.get('Action') == 'BUY' else not (ll > e > 0):
+                continue
+            hi = t['Trade_High'] if t.get('Action') == 'BUY' else t['Trade_Low']
+            hit = sum(1 for i in range(1, 6) if t.get(f'Target_{i}', 0) > 0 and (
+                hi >= t[f'Target_{i}'] if t.get('Action') == 'BUY' else hi <= t[f'Target_{i}']))
+            px = t['Exit_Price'] or e
+            pnl = round((px - e) if t.get('Action') == 'BUY' else (e - px), 2)
+            t.update({'Initial_SL': ll, 'SL': ll, 'Status': 'ACTIVE', 'Target_Hit': min(hit, 4),
+                      'Exit_Price': '', 'Exit_Time': '', 'Exit_Reason': '', 'Current_Price': px,
+                      'PnL_Pts': pnl, 'Live_PnL': pnl})
+            for k in self._trade_keys(t):
+                self.active_trades.setdefault(k, t)
+            self._update_trade_in_file(t)
+            self._closed_today = [c for c in self._closed_today if c.get('Trade_ID') != t.get('Trade_ID')]
+            for k in [k for k in self._closed_keys_today
+                      if t.get('Type') in k and t['Strike'] in k and t.get('Action') in k and day in k]:
+                self._closed_keys_today.discard(k)
+            back.append(t)
+            print(f"♻️  [FWD TEST] {t.get('Symbol')} {t.get('Action')} {t.get('Type')} {t['Strike']} reopened: it was closed "
+                  f"by a trailed SL, but NIFTY does not trail — open again at {e} with SL LL {ll}")
+        if back:
+            self._save_snapshot()
+        return back
 
     def _void_early_square_offs(self):
         """Undo today's square-offs that came before the trade's own exchange time, such as a
@@ -2685,7 +2749,7 @@ class ForwardTestTracker:
                 continue
             if not t.get('Initial_SL'):
                 t['Initial_SL'] = entry_sl.get(t.get('Trade_ID')) or t.get('SL', 0)
-            if not TRAIL_SL and _safe_float(t.get('Initial_SL', 0)) > 0:
+            if not trail_enabled(t) and _safe_float(t.get('Initial_SL', 0)) > 0:
                 t['SL'] = _safe_float(t['Initial_SL'])   # a stop trailed before the switch goes back to the LL / HH
             for k in self._trade_keys(t):
                 if k not in self.active_trades:

@@ -209,7 +209,7 @@ function renderPositions(s) {
     {h: p.target ? f2(p.target) : "-"},
     {h: p.entry ? `<span class="${p.pnl >= 0 ? "up" : "dn"}">${Number(p.pnl).toLocaleString("en-IN", {maximumFractionDigits: 0})}</span>` : "-"},
     {h: esc(p.state) + (p.reason ? `<span class="sub">${esc(p.reason)}</span>` : "") + (p.note ? `<span class="sub dn">${esc(p.note)}</span>` : ""), c: "l small"},
-    {h: p.can_exit ? `<button class="btn kill sm" data-exit="${esc(p.id)}">Exit</button>` : ""},
+    {h: p.can_exit ? `<button class="btn sm" data-edit="${esc(p.id)}">Edit</button> <button class="btn kill sm" data-exit="${esc(p.id)}">Exit</button>` : ""},
   ]}));
   syncRows($("po-body"), items, "po", `<tr class="empty"><td colspan="10">No Dhan orders today</td></tr>`);
 }
@@ -264,6 +264,33 @@ $("mo-place").addEventListener("click", async () => {
   const res = await api("/api/orders/manual", body);
   res.ok === false ? message("Order not sent", res.error || res.message || "Not sent") : toast(res.message || "Order sent");
   poll();
+});
+let editId = "";
+$("po-body").addEventListener("click", (e) => {
+  const b = e.target.closest("[data-edit]"); if (!b) return;
+  const p = (((S || {}).orders || {}).positions || []).find((x) => x.id === b.dataset.edit);
+  if (!p) return;
+  editId = p.id;
+  const manual = p.source === "Manual", pendingLimit = manual && p.state === "Pending";
+  $("me-title").textContent = `Edit ${p.strike} ${p.type} (${p.source})`;
+  $("me-info").textContent = `LTP ${f2(p.ltp)} · entry ${p.entry ? f2(p.entry) : "not filled"} · qty ${p.filled}/${p.qty}` +
+    (manual ? "" : " · strategy trade: the new SL is also used by the strategy");
+  $("me-price-l").hidden = !pendingLimit; $("me-price").value = "";
+  $("me-target-l").hidden = !manual; $("me-target").value = p.target || "";
+  $("me-sl").value = p.sl || "";
+  openModal("m-edit");
+});
+$("me-ok").addEventListener("click", async () => {
+  const p = (((S || {}).orders || {}).positions || []).find((x) => x.id === editId) || {};
+  const body = {id: editId};
+  const v = (id) => $(id).value.trim();
+  if (v("me-sl") !== "" && Number(v("me-sl")) !== Number(p.sl)) body.sl = parseFloat(v("me-sl"));
+  if (!$("me-target-l").hidden && Number(v("me-target") || 0) !== Number(p.target || 0)) body.target = parseFloat(v("me-target") || "0");
+  if (!$("me-price-l").hidden && v("me-price") !== "") body.price = parseFloat(v("me-price"));
+  if (Object.keys(body).length === 1) { closeModal("m-edit"); return; }
+  const res = await api("/api/orders/modify", body);
+  if (res.ok === false) { toast(res.error || "Not changed", true); return; }
+  closeModal("m-edit"); toast(res.message || "Updated"); poll();
 });
 $("po-body").addEventListener("click", async (e) => {
   const b = e.target.closest("[data-exit]"); if (!b) return;
@@ -757,6 +784,7 @@ const ORDER_ROWS = [
   ["Trade timeframes", "tf"], ["Take SELL setups (short)", "check", "take_sell_setups"],
   ["Max trades per day", "num", "max_trades"], ["Max loss per day (₹)", "num", "max_loss_rs"],
   ["Max value per order (₹, 0 = no cap)", "num", "max_order_value"],
+  ["At T5: book half, run the rest with SL at T4", "check", "t5_runner"],
 ];
 
 async function openSettings() {

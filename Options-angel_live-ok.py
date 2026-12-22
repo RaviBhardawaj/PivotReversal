@@ -2228,6 +2228,19 @@ class LiveOrderManager:
     def exit_position(self, trade_id, reason="Manual exit"):
         return self.engine.exit_position(trade_id, reason)
 
+    def modify_position(self, trade_id, sl=None, target=None, price=None):
+        """Dashboard edit of an open position. A strategy trade's new SL also becomes the forward
+        test's SL, so the strategy exits at the same level the Dhan SL order sits at."""
+        ok, msg = self.engine.modify_position(trade_id, sl=sl, target=target, price=price)
+        if ok and sl is not None and not str(trade_id).startswith("M"):
+            try:
+                for t in list(feed.forward_tracker.active_trades.values()):
+                    if t.get('Trade_ID') == trade_id:
+                        t['SL'] = round(float(sl), 2)
+            except Exception as e:
+                print(f"[ORDERS] Could not update the forward-test SL for {trade_id}: {e}")
+        return ok, msg
+
     def order_ref(self, trade_id):
         return self.engine.order_ref(trade_id)
 

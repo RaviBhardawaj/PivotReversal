@@ -211,6 +211,17 @@
   <div class="row end"><button class="btn" data-close>Cancel</button><button class="btn danger" id="mc-ok">Continue</button></div>
 </div></div>
 
+<div class="modal" id="m-edit" hidden><div class="glass dialog narrow">
+  <h2 id="me-title">Edit position</h2>
+  <div class="small" id="me-info"></div>
+  <div class="mo-form">
+    <label id="me-price-l">Entry price (LIMIT, not filled)<input id="me-price" type="number" min="0" step="0.05"></label>
+    <label>SL at Dhan<input id="me-sl" type="number" min="0" step="0.05"></label>
+    <label id="me-target-l">Target<input id="me-target" type="number" min="0" step="0.05" placeholder="0 = none"></label>
+  </div>
+  <div class="row end"><button class="btn" data-close>Cancel</button><button class="btn go" id="me-ok">Update at Dhan</button></div>
+</div></div>
+
 <div class="modal" id="m-msg" hidden><div class="glass dialog narrow">
   <h2 id="mm-title">Info</h2><pre id="mm-text"></pre>
   <div class="row end"><button class="btn" data-close>OK</button></div>

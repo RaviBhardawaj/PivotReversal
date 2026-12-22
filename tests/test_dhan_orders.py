@@ -327,4 +327,114 @@ p = eng.positions["R3"]; check(wait(lambda: p["sl_oid"]), "open")
 b.tick("R3", 160.0); eng.exit(dict(trade("R3"), T4=150.0), "Target 5 Hit", 160.0); settle(eng)
 check(wait(lambda: p["state"] == "CLOSED") and p["filled"] == 150, "runner off: all exits at T5")
 
+# ── 22 Dec: mid-price entry, 1-second steps toward the ask, price cap, speed log ──
+from brokers.smart_execution import smart_execution as SX
+ot, px, why = SX.compute_buy_entry_price(ltp=100.0, bid=99.0, ask=101.0, signal_ep=100.0)
+check(ot == "LIMIT" and px == 100.0, f"wide spread: mid price {px} {why}")
+ot, px, why = SX.compute_buy_entry_price(ltp=100.0, bid=100.0, ask=100.4, signal_ep=100.0)
+check(px == 100.2, f"tight spread now also starts at the mid, not the ask {px}")
+ot, px, why = SX.compute_buy_entry_price(ltp=100.0, bid=100.0, ask=100.05, signal_ep=100.0)
+check(px == 100.05, f"one-tick spread: mid rounds to the ask (fills at once) {px}")
+
+eng, b = make()                                   # defaults: SMART_LIMIT, 1 s steps, 2% cap
+check(eng.settings["entry_type"] == "SMART_LIMIT" and eng.settings["chase_after_s"] == 1
+      and eng.settings["entry_cap_pct"] == 2.0, f"defaults {eng.settings['chase_after_s']} {eng.settings['entry_cap_pct']}")
+eng.set_auto(True, confirmed=True)
+b.tick("M1", 101.0)                               # sellers at 101, nobody sells at the mid
+eng.enter(dict(trade("M1"), Bid=99.0, Ask=101.0), inst("M1")); settle(eng, 0.1)
+p = eng.positions["M1"]
+check(b.calls[0][:5] == ("place", "BUY", 75, "LIMIT", 100.0), f"first price is the mid {b.calls[0]}")
+p["bid"], p["ask"] = 99.0, 101.0
+check(wait(lambda: any(c[0] == "modify" for c in b.calls), 2.5), "stepped after ~1 s")
+m = [c for c in b.calls if c[0] == "modify"][0]
+check(m[2] == "LIMIT" and m[3] == 100.5, f"step 1: half way to the ask {m}")
+check(wait(lambda: p["state"] == "OPEN", 3), "filled at the ask on the next step")
+mods = [c[3] for c in b.calls if c[0] == "modify" and c[1] == p["entry_oid"]]
+check(mods == sorted(mods) and max(mods) <= 101.0, f"steps only go up and never past the ask {mods}")
+check(p["entry_px"] == 101.0 and p["slip"] == 1.0, f"paid 101 = +1.00 vs signal {p['entry_px']} {p.get('slip')}")
+check(isinstance(p.get("send_ms"), int) and isinstance(p.get("fill_ms"), int) and p["fill_ms"] < 3000,
+      f"speed log {p.get('send_ms')} {p.get('fill_ms')}")
+row = [r for r in eng.positions_view() if r["id"] == "M1"][0]
+check(row["fill_ms"] == p["fill_ms"] and row["slip"] == 1.0, "dashboard gets the speed numbers")
+fill_rec = [r for r in eng.order_log if r.get("status") == "FILLED"] if hasattr(eng, "order_log") else []
+# fills at the mid right away when someone sells there
+eng, b = make()
+eng.set_auto(True, confirmed=True)
+b.tick("M2", 100.0)
+eng.enter(dict(trade("M2"), Bid=99.0, Ask=101.0), inst("M2")); settle(eng)
+p = eng.positions["M2"]
+check(p["state"] == "OPEN" and p["entry_px"] == 100.0 and not any(c[0] == "modify" for c in b.calls), "filled at the mid, no step")
+
+# cap: price at order time 100, ask runs to 105 → steps stop at 102, entry cancelled, nothing bought
+eng, b = make()
+eng.set_auto(True, confirmed=True)
+b.tick("M3", 105.0)
+eng.enter(dict(trade("M3"), Bid=99.9, Ask=100.1), inst("M3")); settle(eng, 0.1)
+p = eng.positions["M3"]; p["bid"], p["ask"] = 104.9, 105.1
+check(wait(lambda: p["state"] == "FAILED", 7), f"cancelled when the price ran past the cap {p['state']}")
+mods = [c for c in b.calls if c[0] == "modify"]
+check(mods and all(c[2] == "LIMIT" and c[3] <= 102.0 for c in mods), f"never above the cap 102 {mods}")
+check(not any(c[2] == "MARKET" for c in mods) and b.pos.get("M3", 0) == 0, "no MARKET order, nothing bought")
+check(eng.pop_forced_close("M3") == (100.0, "Not filled (price cap)") and "cap" in p["note"], f"reason shown {p['note']}")
+# a gap past the level (9 Nov rule) is still taken: cap counts from the price when the order went out
+eng, b = make()
+eng.set_auto(True, confirmed=True)
+b.tick("M4", 103.5)
+eng.enter(dict(trade("M4"), Bid=102.5, Ask=103.5), inst("M4")); settle(eng, 0.1)
+p = eng.positions["M4"]
+check(eng._entry_cap(p) == 105.05, f"cap from the order-time price 103 +2% {eng._entry_cap(p)}")
+check(wait(lambda: p["state"] == "OPEN", 4) and p["entry_px"] == 103.5, f"gap entry filled {p['state']}")
+# partly filled when the cap is hit: the filled part stays open with its SL
+eng, b = make({"lots": 2})
+eng.set_auto(True, confirmed=True)
+b.tick("M5", 110.0)                               # away from the mid 100: rests unfilled
+eng.enter(dict(trade("M5"), Bid=99.9, Ask=100.1), inst("M5")); settle(eng, 0.1)
+p = eng.positions["M5"]; o = b.book[p["entry_oid"]]
+check(o["status"] == PENDING, "M5 resting")
+with b.lock:
+    o["filled"], o["avg"] = 75, 100.0                 # 1 of 2 lots filled, then the price runs
+    b.pos["M5"] = 75
+p["bid"], p["ask"] = 109.9, 110.1
+check(wait(lambda: p["state"] != "OPENING", 7), "decided")
+check(p["state"] == "OPEN" and p["filled"] == 75, f"part fill kept {p['state']} {p['filled']}")
+check(wait(lambda: p.get("sl_oid"), 2), "SL placed for the part fill")
+
+# live order updates: a push from Dhan wakes the monitor at once
+eng, b = make({"entry_type": "MARKET", "smart_execution": False})
+eng.poll_s = 30                                   # polling alone would take 30 s
+time.sleep(0.2)
+eng.set_auto(True, confirmed=True)
+eng.enter(trade("W1"), inst("W1")); settle(eng, 0.1)
+p = eng.positions["W1"]
+check(p["state"] == "OPENING", "MARKET waits (no price yet)")
+b.tick("W1", 100.0)
+t0 = time.time(); eng.on_order_update({"orderNo": p["entry_oid"], "status": "TRADED"})
+check(wait(lambda: p["state"] == "OPEN", 2) and time.time() - t0 < 1.0, f"fill seen right after the push {time.time() - t0:.2f}s")
+check(eng.ws_updates == 1, "push counted")
+
+# keep-alive: one cheap call while flat in market hours, none at night
+class KA(FakeDhan):
+    pings = 0
+    def keepalive(self):
+        KA.pings += 1; return 1.0
+    warmed = 0
+    def warm(self):
+        KA.warmed += 1
+BRK.clear()
+class F2:
+    env_keys = []
+    def __new__(cls, creds, log=print, **kw):
+        return BRK.setdefault("b", KA(creds, log))
+E.ADAPTERS["DHAN"] = F2
+tmp = tempfile.mkdtemp()
+clk = Clock()
+eng = E.OrderEngine(tmp, log=lambda *a: None, alert=lambda *a: None, clock=clk, start_threads=False)
+eng.connect()
+check(KA.warmed == 1, "contract list loaded at connect")
+eng.keepalive_s = 0; eng._keepalive(); eng._keepalive()
+check(KA.pings == 2, f"keep-alive calls {KA.pings}")
+clk.t = datetime(2026, 12, 22, 23, 50); eng._keepalive()
+check(KA.pings == 2, "no keep-alive after 23:30")
+E.ADAPTERS["DHAN"] = make.__globals__["E"].ADAPTERS["DHAN"]
+
 print(f"DHAN ORDER TESTS PASSED ({n} checks)")

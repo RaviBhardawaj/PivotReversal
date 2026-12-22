@@ -9877,7 +9877,7 @@ class ControlPanel:
             ("Lots for 1H (0 = same)", "spin", "lots_1h", (0, s["max_lots"])),
             ("Entry order", "radio", "entry_type", (("LIMIT", "Limit, then market"), ("MARKET", "Market"))),
             ("Limit buffer %", "entry", "limit_buffer_pct", None),
-            ("Go to market after (s)", "spin", "chase_after_s", (3, 60)),
+            ("Price step every (s)", "spin", "chase_after_s", (1, 60)),
             ("Product", "radio", "product", (("INTRADAY", "Intraday"), ("CARRY", "Carry"))),
             ("Stop-loss order at broker", "check", "sl_at_broker", None),
             ("SL limit gap %", "entry", "sl_limit_gap_pct", None),

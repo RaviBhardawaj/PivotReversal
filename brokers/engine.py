@@ -32,7 +32,7 @@ import threading
 import time
 from datetime import datetime, time as dt_time
 
-from .base import (FILLED, PENDING, REJECTED, CANCELLED, tick_round)
+from .base import (FILLED, PENDING, REJECTED, CANCELLED, tick_round, inst_tick)
 from .dhan import DhanAdapter
 from .smart_execution import smart_execution
 
@@ -55,7 +55,8 @@ DEFAULT_SETTINGS = {
     "entry_type":        "SMART_LIMIT",  # SMART_LIMIT (Bid/Ask depth), LIMIT or MARKET
     "smart_execution":   True,     # Best bid/ask execution calculation
     "limit_buffer_pct":  0.5,
-    "chase_after_s":     3,        # 3 seconds fast chase timeout
+    "chase_after_s":     1,        # seconds between entry price steps (mid → half way → ask → cap)
+    "entry_cap_pct":     2.0,      # never pay more than the price at order time + this % (0 = no cap, MARKET last)
     "product":           "INTRADAY",
     "sl_at_broker":      True,     # place a stop-loss order at the broker
     "sl_limit_gap_pct":  5.0,      # SL-limit price this far beyond the trigger, so it fills on a gap
@@ -143,6 +144,7 @@ def strike_selection_reason(s, trade, inst):
     return ""
 
 ENTRY_CUTOFF = dt_time(15, 0)   # no new entries from 3:00 PM (the strategy squares off then)
+MAX_CHASE_STEPS = 4             # unfilled entry: 3 steps toward the ask, then the last step (cap / MARKET)
 MCX_SQUARE_OFF = dt_time(23, 25)
 
 
@@ -215,6 +217,12 @@ class OrderEngine:
         self.clock = clock
         self.poll_s = poll_s
         self.reconcile_s = reconcile_s
+        self._wake = threading.Event()            # set by the Dhan order-update feed: poll now
+        self._stream_stop = None
+        self.keepalive_s = 45.0
+        self._last_keepalive = 0.0
+        self.ws_updates = 0
+        self.ws_last = 0.0
 
         self.settings_file = os.path.join(base_dir, "order_settings.json")
         self.state_file = os.path.join(base_dir, "order_state.json")
@@ -240,6 +248,7 @@ class OrderEngine:
         self._missing = {}           # trade_id -> consecutive reconcile misses
         self._limit_note = ""
         self._load_state()
+        self._start_threads = start_threads
         if start_threads:
             threading.Thread(target=self._worker, name="order-worker", daemon=True).start()
             threading.Thread(target=self._monitor, name="order-monitor", daemon=True).start()
@@ -256,6 +265,9 @@ class OrderEngine:
                     self.settings[k] = v
             if self.settings.get("broker") not in ADAPTERS:
                 self.settings["broker"] = "DHAN"      # orders go to Dhan only
+            if not saved.get("fast_exec_v1"):
+                # 22 Dec: faster entries (1 s steps) and the overpay cap, also for saved settings
+                self.settings["chase_after_s"] = min(float(self.settings.get("chase_after_s") or 1), 1)
             if not saved.get("sell_default_v2"):
                 # SELL setups used to be off by default; from 8 Oct they are traded like BUY setups
                 self.settings["take_sell_setups"] = True
@@ -272,7 +284,7 @@ class OrderEngine:
             self.settings["lots"] = max(1, min(int(self.settings["lots"]), int(self.settings["max_lots"])))
             tmp = self.settings_file + ".tmp"
             with open(tmp, "w") as f:
-                json.dump(dict(self.settings, sell_default_v2=True), f, indent=2)
+                json.dump(dict(self.settings, sell_default_v2=True, fast_exec_v1=True), f, indent=2)
             os.replace(tmp, self.settings_file)
 
     def _today(self):
@@ -350,12 +362,37 @@ class OrderEngine:
             if self.settings.get("broker") != target:
                 self.save_settings({"broker": target})
         self.log(f"[ORDERS] {self.status_msg}")
+        self._start_fast_path(adapter)
         self._sync_with_broker(startup=True)
         if self._resume_auto:
             self._resume_auto = False
             self.set_auto(True, confirmed=True)
             self.log("[ORDERS] Auto-trading resumed after restart")
         return True, self.status_msg
+
+    def _start_fast_path(self, adapter):
+        """Contract list loaded before the first signal, and live order updates from Dhan."""
+        if hasattr(adapter, "warm"):
+            t0 = time.time()
+            try:
+                adapter.warm()
+                self.log(f"[ORDERS] Contracts ready in {int((time.time() - t0) * 1000)} ms")
+            except Exception as e:
+                self.log(f"[ORDERS] Contract warm-up failed ({e}); it loads on the first order")
+        if self._stream_stop is not None:
+            self._stream_stop.set()                # an older feed (reconnect) stops
+            self._stream_stop = None
+        if self._start_threads and hasattr(adapter, "order_stream"):
+            stop = threading.Event()
+            self._stream_stop = stop
+            threading.Thread(target=adapter.order_stream, args=(self.on_order_update, stop),
+                             daemon=True, name="dhan-order-updates").start()
+
+    def on_order_update(self, data=None):
+        """Dhan pushed an order change: read the order book now instead of at the next poll."""
+        self.ws_updates += 1
+        self.ws_last = time.time()
+        self._wake.set()
 
     def test_connection(self, name, sample_inst=None):
         """Log in with a broker without switching to it: login, funds, and one instrument lookup."""
@@ -439,7 +476,8 @@ class OrderEngine:
         """
         if not self.auto_trade:
             return "NO ORDER (auto-trading off)"
-        self._jobs.put(("new", (dict(trade), dict(inst))))
+        trade = dict(trade, _t_signal=time.time())
+        self._jobs.put(("new", (trade, dict(inst))))
         return "QUEUED"
 
     def _job_new(self, arg):
@@ -474,11 +512,13 @@ class OrderEngine:
                 "bid": float(trade.get("Bid") or inst.get("bid") or 0.0),
                 "ask": float(trade.get("Ask") or inst.get("ask") or 0.0),
                 "state": "OPENING", "entry_oid": "", "entry_tag": self._tag("E"), "entry_px": 0.0,
-                "filled": 0, "placed_at": time.time(), "chased": False, "chase_steps": 0, "chased_at": 0.0,
+                "filled": 0, "placed_at": time.time(), "t_signal": trade.get("_t_signal") or time.time(), "chased": False, "chase_steps": 0, "chased_at": 0.0,
                 "sl_oid": "", "sl_tag": "", "sl_trigger": 0.0,
                 "exit_oid": "", "exit_tag": "", "exit_px": 0.0, "exit_reason": "", "exit_tries": 0,
                 "exit_placed_at": 0.0, "exit_chased": False, "note": "",
             }
+            if float(inst.get("ltp") or trade.get("LTP") or 0) > 0:
+                pos["last_ltp"] = float(inst.get("ltp") or trade.get("LTP"))
             why = self._value_block(pos["signal_px"] or pos["ask"], pos["qty"], pos["mult"])
             if why:
                 self.skipped[tid] = why
@@ -547,7 +587,7 @@ class OrderEngine:
                 "target": target, "manual_type": otype, "manual_px": price,
                 "bid": float(inst.get("bid") or 0), "ask": float(inst.get("ask") or 0), "last_ltp": float(inst.get("ltp") or 0),
                 "state": "OPENING", "entry_oid": "", "entry_tag": self._tag("E"), "entry_px": 0.0,
-                "filled": 0, "placed_at": time.time(), "chased": False, "chase_steps": 0, "chased_at": 0.0,
+                "filled": 0, "placed_at": time.time(), "t_signal": time.time(), "chased": False, "chase_steps": 0, "chased_at": 0.0,
                 "sl_oid": "", "sl_tag": "", "sl_trigger": 0.0,
                 "exit_oid": "", "exit_tag": "", "exit_px": 0.0, "exit_reason": "", "exit_tries": 0,
                 "exit_placed_at": 0.0, "exit_chased": False, "note": "",
@@ -692,6 +732,7 @@ class OrderEngine:
                 "exit": round(float(p.get("exit_px") or 0), 2), "reason": p.get("exit_reason", ""),
                 "state": self.order_status_for(p["trade_id"]), "can_exit": p["state"] in ("OPENING", "OPEN"),
                 "pnl": round(pnl, 2), "note": p.get("note", ""),
+                "send_ms": p.get("send_ms"), "fill_ms": p.get("fill_ms"), "slip": p.get("slip"), "manual": bool(p.get("manual")),
             })
         return out
 
@@ -928,6 +969,12 @@ class OrderEngine:
             price = pos["manual_px"] if otype == "LIMIT" else 0.0
         elif s.get("smart_execution", True) or s.get("entry_type") in ("SMART_LIMIT", "LIMIT"):
             otype, price, rationale = smart_execution.compute_buy_entry_price(ltp=ltp, bid=bid, ask=ask, signal_ep=px)
+            mid = (float(bid) + float(ask)) / 2 if bid and ask else 0.0
+            refs = [float(v) for v in (px, ltp, mid) if v]
+            pos["cap_ref"] = (max if pos["side"] == "BUY" else min)(refs) if refs else 0.0
+            cap = self._entry_cap(pos)
+            if cap and price > cap:
+                price, rationale = cap, f"{rationale}; capped at signal +{s.get('entry_cap_pct')}% ({cap:.2f})"
             pos["exec_rationale"] = rationale
             self.log(f"[SMART-EXEC] {pos['inst'].get('tsym')} Entry: {rationale}")
         elif s["entry_type"] == "LIMIT":
@@ -944,10 +991,38 @@ class OrderEngine:
                 return self._entry_failed(pos, str(e))
         pos["entry_oid"] = oid
         pos["placed_at"] = time.time()
+        pos["send_ms"] = int((pos["placed_at"] - float(pos.get("t_signal") or pos["placed_at"])) * 1000)
         pos["entry_order_px"] = price
         self._record(pos, pos["side"], pos["qty"], price or px, oid, "PLACED",
-                     f"{otype} {pos['lots']} lot(s) | {pos['timeframe']}")
+                     f"{otype} {pos['lots']} lot(s) | {pos['timeframe']} | sent in {pos['send_ms']} ms")
         self.log(f"✅ [ORDER] {pos['side']} {pos['inst'].get('tsym')} x{pos['qty']} {otype} {price or ''} → {oid}")
+
+    def _job_cap_cancel(self, pos):
+        if pos["state"] == "OPENING" and pos["entry_oid"]:
+            self._cancel_entry(pos, f"Not filled at the cap {self._entry_cap(pos):.2f}: price ran away")
+
+    def _cancel_entry(self, pos, msg):
+        """Cancel an unfilled entry; a part fill stays open (with its SL), nothing filled = failed."""
+        pos["cancel_reason"] = msg
+        try:
+            self.broker.cancel(pos["entry_oid"], pos["inst"], pos["entry_tag"])
+        except Exception as e:
+            self.log(f"[ORDERS] Entry cancel {pos['entry_oid']} raised {e}; checking its status")
+        st = self._wait_final(pos["entry_oid"])
+        if st and st.status == PENDING:
+            pos["note"] = "Entry cancel not confirmed; check Dhan"
+            return
+        if st and (st.status == FILLED or st.filled_qty):
+            return self._apply_entry_status(pos, st)
+        self._entry_not_filled(pos)
+
+    def _entry_not_filled(self, pos):
+        msg = pos.get("cancel_reason") or "Not filled"
+        self._record(pos, pos["side"], pos["qty"], pos.get("entry_order_px", 0), pos["entry_oid"], "CANCELLED", msg)
+        pos["state"] = "FAILED"
+        pos["note"] = msg
+        self._force_close(pos, pos["signal_px"], "Not filled (price cap)")
+        self.log(f"⏭ [ORDER] {pos['inst'].get('tsym')}: {msg}")
 
     def _entry_failed(self, pos, msg):
         pos["state"] = "FAILED"
@@ -1113,29 +1188,70 @@ class OrderEngine:
         pos["exit_oid"], pos["exit_placed_at"], pos["exit_chased"] = oid, time.time(), False
         self._record(pos, exit_side, pos["filled"], price or ltp, oid, "EXIT PLACED", f"{otype} | {pos['exit_reason']}")
 
+    def _entry_cap(self, pos):
+        """Highest price a strategy entry may pay (price at order time + entry_cap_pct), 0 = no cap."""
+        pct = float(self.settings.get("entry_cap_pct") or 0)
+        if pct <= 0 or pos.get("manual") or not pos.get("signal_px"):
+            return 0.0
+        tick = inst_tick(pos["inst"])
+        # measured from the price when the order went out (a gap past the level is still taken,
+        # 9 Nov rule), so only a further run-away is refused
+        ref = float(pos.get("cap_ref") or pos["signal_px"])
+        px = ref * (1 + pct / 100) if pos["side"] == "BUY" else ref * (1 - pct / 100)
+        return tick_round(px, tick)
+
     def _job_chase(self, pos):
-        """Step limit price or modify to MARKET for unfilled entry/exit."""
+        """Unfilled entry, every chase_after_s: 1st step half way to the ask, 2nd and 3rd at the ask
+        (it may have moved), never past the cap; the last step is a LIMIT at the cap (or MARKET with no cap).
+        If the ask is already past the cap the entry is cancelled: no overpaying. Exit: MARKET."""
         if pos["state"] == "OPENING" and pos["entry_oid"]:
             oid, side, qty, tag = pos["entry_oid"], pos["side"], pos["qty"], pos["entry_tag"]
-            curr_px = pos.get("entry_order_px", pos["signal_px"])
-            bid = pos.get("bid", 0.0)
-            ask = pos.get("ask", 0.0)
-            ltp = pos.get("last_ltp", pos["signal_px"])
-            new_px, rationale = smart_execution.compute_chase_modification(side, curr_px, bid=bid, ask=ask, ltp=ltp)
+            buy = side == "BUY"
+            tick = inst_tick(pos["inst"])
+            curr_px = float(pos.get("entry_order_px") or pos["signal_px"])
+            ask, bid = float(pos.get("ask") or 0), float(pos.get("bid") or 0)
+            ltp = float(pos.get("last_ltp") or pos["signal_px"])
+            cap = self._entry_cap(pos)
+            steps = int(pos.get("chase_steps", 1))
+            far = ask if buy else bid                    # the side that fills now
             try:
-                # Step limit price towards market quote first for guaranteed option fill;
-                # if that step is still unfilled at the next chase, go to MARKET.
-                if int(pos.get("chase_steps", 1)) <= 1 and new_px > 0 and abs(new_px - curr_px) >= 0.05:
-                    self.broker.modify(oid, pos["inst"], side, qty, "LIMIT", price=new_px, product=self.settings["product"], tag=tag)
-                    pos["entry_order_px"] = new_px
-                    self._record(pos, side, qty, new_px, oid, "MODIFIED", f"Chase: {rationale}")
-                    self.log(f"[SMART-EXEC] Chase step {oid} -> {new_px} ({rationale})")
+                if steps < MAX_CHASE_STEPS:
+                    if far > 0:
+                        gap = (far - curr_px) if buy else (curr_px - far)
+                        # 1st step: half way to the ask; later steps: the (new) ask itself
+                        move = (max(tick, gap / 2) if steps <= 1 else gap) if gap > 0 else 0
+                        new_px = curr_px + move if buy else curr_px - move
+                        new_px = min(new_px, far) if buy else max(new_px, far)
+                        why = f"step {steps}: {'half way to' if steps <= 1 else 'at'} the {'ask' if buy else 'bid'} {far:.2f}"
+                    else:
+                        new_px, why = smart_execution.compute_chase_modification(side, curr_px, bid=bid, ask=ask, ltp=ltp)
+                    if cap:
+                        new_px = min(new_px, cap) if buy else max(new_px, cap)
+                    new_px = tick_round(new_px, tick)
+                    if (buy and new_px >= curr_px + tick / 2) or (not buy and 0 < new_px <= curr_px - tick / 2):
+                        self.broker.modify(oid, pos["inst"], side, qty, "LIMIT", price=new_px,
+                                           product=self.settings["product"], tag=tag)
+                        pos["entry_order_px"] = new_px
+                        self._record(pos, side, qty, new_px, oid, "MODIFIED", f"Chase {why}")
+                        self.log(f"[SMART-EXEC] Chase {oid} -> {new_px} ({why})")
+                    return
+                # last step
+                if cap:
+                    if far > 0 and ((buy and far > cap) or (not buy and far < cap)):
+                        return self._cancel_entry(pos, f"Not filled: price ran past the cap {cap:.2f} (ask {far:.2f})")
+                    if abs(cap - curr_px) >= tick / 2:
+                        self.broker.modify(oid, pos["inst"], side, qty, "LIMIT", price=cap,
+                                           product=self.settings["product"], tag=tag)
+                        pos["entry_order_px"] = cap
+                        self._record(pos, side, qty, cap, oid, "MODIFIED", f"last step: LIMIT at the cap {cap:.2f}")
+                    pos["cap_deadline"] = time.time() + float(self.settings["chase_after_s"]) * 2
                 else:
                     self.broker.modify(oid, pos["inst"], side, qty, "MARKET", product=self.settings["product"], tag=tag)
                     self._record(pos, side, qty, 0, oid, "MODIFIED", "unfilled LIMIT → MARKET")
             except Exception as e:
                 self.log(f"[ORDERS] Could not chase {oid}: {e}")
-        elif pos["state"] == "CLOSING" and pos["exit_oid"]:
+            return
+        if pos["state"] == "CLOSING" and pos["exit_oid"]:
             oid, side, qty, tag = pos["exit_oid"], ("SELL" if pos["side"] == "BUY" else "BUY"), pos["filled"], pos["exit_tag"]
             try:
                 self.broker.modify(oid, pos["inst"], side, qty, "MARKET", product=self.settings["product"], tag=tag)
@@ -1157,11 +1273,19 @@ class OrderEngine:
             pos["entry_px"] = st.avg_price or pos["signal_px"]
             if not from_exit and pos["state"] == "OPENING":
                 pos["state"] = "OPEN"
-                self._record(pos, pos["side"], pos["filled"], pos["entry_px"], pos["entry_oid"], "FILLED")
+                pos["fill_ms"] = int((time.time() - float(pos.get("placed_at") or time.time())) * 1000)
+                ref = float(pos.get("signal_px") or 0)
+                pos["slip"] = round((pos["entry_px"] - ref) * (1 if pos["side"] == "BUY" else -1), 2) if ref else 0.0
+                self._record(pos, pos["side"], pos["filled"], pos["entry_px"], pos["entry_oid"], "FILLED",
+                             f"signal→sent {pos.get('send_ms', 0)} ms, sent→fill {pos['fill_ms']} ms, "
+                             f"vs signal {pos['slip']:+.2f}")
                 self.log(f"🎯 [ORDER] Entry FILLED for {pos['inst'].get('tsym')} @ {pos['entry_px']:.2f}. Immediately placing broker Stop-Loss (trig {pos['sl_want']})...")
                 self._jobs.put(("place_sl", pos["trade_id"]))
         elif st.status in (CANCELLED, REJECTED) and not from_exit:
-            self._entry_failed(pos, st.message or st.status.lower())
+            if st.status == CANCELLED and pos.get("cancel_reason"):
+                self._entry_not_filled(pos)
+            else:
+                self._entry_failed(pos, st.message or st.status.lower())
 
     def _closed_by_sl(self, pos, st):
         pos["exit_oid"] = pos["sl_oid"]
@@ -1172,6 +1296,23 @@ class OrderEngine:
                      pos["sl_oid"], "SL FILLED", pos.get("exit_reason") or "broker stop-loss")
         if not pos.get("exit_reason") and not pos.get("manual"):
             self._force_close(pos, pos["exit_px"], "SL Hit (broker)")
+
+    def _keepalive(self):
+        """Market hours with nothing open: one cheap call every keepalive_s keeps the HTTPS
+        connection to Dhan warm (the next order skips the TLS handshake) and checks the token."""
+        now = time.time()
+        if self.broker is None or not hasattr(self.broker, "keepalive") or now - self._last_keepalive < self.keepalive_s:
+            return
+        t = self.clock().time()
+        if not (dt_time(9, 0) <= t <= dt_time(23, 30)):
+            return
+        self._last_keepalive = now
+        if any(p["state"] in OPEN_STATES for p in list(self.positions.values())):
+            return                                 # the order-book polls already keep it warm
+        try:
+            self.broker.keepalive()
+        except Exception as e:
+            self.log(f"[ORDERS] Dhan keep-alive failed: {e}")
 
     def poll_once(self):
         with self._lock:
@@ -1189,11 +1330,14 @@ class OrderEngine:
                     # a second one (another chase_after_s later) converts it to MARKET.
                     steps = int(pos.get("chase_steps", 1 if pos.get("chased") else 0))
                     last = pos.get("chased_at") or pos["placed_at"]
-                    if pos["state"] == "OPENING" and steps < 2 and not pos.get("manual") \
+                    if pos["state"] == "OPENING" and steps < MAX_CHASE_STEPS and not pos.get("manual") \
                             and self.settings["entry_type"] in ("LIMIT", "SMART_LIMIT") \
                             and now - last >= float(self.settings["chase_after_s"]):
                         pos["chased"], pos["chase_steps"], pos["chased_at"] = True, steps + 1, now
                         self._jobs.put(("chase", pos["trade_id"]))
+                    elif pos["state"] == "OPENING" and pos.get("cap_deadline") and now >= pos["cap_deadline"]:
+                        pos["cap_deadline"] = 0          # LIMIT at the cap still not filled: price ran away
+                        self._jobs.put(("cap_cancel", pos["trade_id"]))
                 elif pos["state"] == "OPEN" and pos["sl_oid"]:
                     st = book.get(pos["sl_oid"])
                     if st and st.status == FILLED:
@@ -1274,9 +1418,11 @@ class OrderEngine:
 
     def _monitor(self):
         while True:
-            time.sleep(self.poll_s)
+            self._wake.wait(self.poll_s)
+            self._wake.clear()
             try:
                 self.poll_once()
+                self._keepalive()
                 if time.time() - self._last_reconcile >= self.reconcile_s:
                     self._last_reconcile = time.time()
                     self._sync_with_broker()

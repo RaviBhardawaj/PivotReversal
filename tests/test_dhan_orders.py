@@ -433,6 +433,7 @@ eng.connect()
 check(KA.warmed == 1, "contract list loaded at connect")
 eng.keepalive_s = 0; eng._keepalive(); eng._keepalive()
 check(KA.pings == 2, f"keep-alive calls {KA.pings}")
+check(getattr(eng, "_ready_day", None) == eng._today(), "morning readiness check done (token + funds)")
 clk.t = datetime(2026, 12, 22, 23, 50); eng._keepalive()
 check(KA.pings == 2, "no keep-alive after 23:30")
 E.ADAPTERS["DHAN"] = make.__globals__["E"].ADAPTERS["DHAN"]

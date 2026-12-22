@@ -1307,12 +1307,18 @@ class OrderEngine:
         if not (dt_time(9, 0) <= t <= dt_time(23, 30)):
             return
         self._last_keepalive = now
-        if any(p["state"] in OPEN_STATES for p in list(self.positions.values())):
+        if getattr(self, "_ready_day", None) == self._today() and \
+                any(p["state"] in OPEN_STATES for p in list(self.positions.values())):
             return                                 # the order-book polls already keep it warm
         try:
-            self.broker.keepalive()
+            f = self.broker.keepalive()
+            day = self._today()
+            if getattr(self, "_ready_day", None) != day:   # first check of the day (from 9:00)
+                self._ready_day = day
+                self.log(f"[ORDERS] Dhan ready: token OK, funds ₹{f:,.0f}" if f is not None
+                         else "[ORDERS] Dhan ready: token OK")
         except Exception as e:
-            self.log(f"[ORDERS] Dhan keep-alive failed: {e}")
+            self.log(f"[ORDERS] Dhan keep-alive failed (check the token before 9:15): {e}")
 
     def poll_once(self):
         with self._lock:

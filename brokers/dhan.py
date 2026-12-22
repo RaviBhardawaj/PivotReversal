@@ -287,6 +287,7 @@ class DhanAdapter(BrokerAdapter):
         wait = 1.0
         while not stop.is_set():
             def on_open(ws):
+                log("[ORDERS] Dhan live order updates: CONNECTED (fills are seen at once)")
                 self._headers()                  # picks up a refreshed token
                 ws.send(json.dumps({"LoginReq": {"MsgCode": 42,
                                                  "ClientId": str(self.creds.get("DHAN_CLIENT_ID", "")),
@@ -313,6 +314,7 @@ class DhanAdapter(BrokerAdapter):
                 log(f"[ORDERS] order update feed: {type(e).__name__}: {e}")
             if stop.is_set():
                 break
+            log("[ORDERS] Dhan live order updates: DISCONNECTED, using the 0.5 s order check; reconnecting")
             wait = 1.0 if time.time() - started > 60 else min(wait * 2, 30.0)
             stop.wait(wait)
 

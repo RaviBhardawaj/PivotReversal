@@ -4563,9 +4563,10 @@ CATCH_UP_NOTE = "CAUGHT UP: entry {t} before START (rule replay of 1-min candles
 # not fire today (price never swept the level), is also added to the live trades from that entry
 # price: SL = S3, targets as for the level, no broker order. False = only setups that fired.
 CATCH_UP_ABOVE_ENTRY = True
-# Exchanges where an above-entry catch-up needs a minute that traded at the entry price (NIFTY);
-# Crude (MCX) is still added from its entry level when it is already above it (AJ, 21 Dec).
-ABOVE_ENTRY_TOUCH_EXCHANGES = {"NFO", "BFO"}
+# Exchanges where an above-entry catch-up needs a minute that traded at the entry price, after the
+# first minute of the session: NIFTY from 09:16, Crude (MCX) from 09:01 too (AJ, 22 Dec). A strike
+# that stayed above its entry level all day gets no trade at a price it never had.
+ABOVE_ENTRY_TOUCH_EXCHANGES = {"NFO", "BFO", "MCX"}
 ABOVE_ENTRY_NOTE = "ADDED ABOVE ENTRY at START {t} (no sweep today, SL at the LL, no broker order)"
 
 

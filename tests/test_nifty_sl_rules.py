@@ -73,19 +73,30 @@ check(st3.state != "CONFIRMED_BUY" and st3.trade_status == "Waiting",
 ft = app.ForwardTestTracker(os.path.join(W, "ft.csv")); ft.paper_only = True
 t = ft.log_entry("NIFTY", "PE", 26000, "BUY", 100.0, 80.0, 120.0, 140.0, 160.0, 180.0, 200.0,
                  exchange="NFO", expiry=EXP)
-for px, want in ((121, 100.0), (141, 120.0), (161, 140.0)):
-    ft.update_tick("PE", 26000, px, expiry=EXP, symbol="NIFTY")
-    check(t["SL"] == want, f"NIFTY BUY LTP {px}: SL trailed to {want} ({t['SL']})")
-r = ft.update_tick("PE", 26000, 139.5, expiry=EXP, symbol="NIFTY")
-check(r and r.get("Exit_Reason") == "Trailing SL Hit" and r.get("Initial_SL") == 80.0,
-      f"NIFTY BUY exits at the trailed SL; entry SL (LL) kept as 80 ({r and r.get('Exit_Reason')})")
+for px in (121, 141, 161, 100, 81):
+    r = ft.update_tick("PE", 26000, px, expiry=EXP, symbol="NIFTY")
+    check(not r and t["SL"] == 80.0, f"NIFTY BUY LTP {px}: no trailing, SL stays the LL 80 ({t['SL']})")
+r = ft.update_tick("PE", 26000, 79.5, expiry=EXP, symbol="NIFTY")
+check(r and r.get("Exit_Reason") == "SL Hit", f"NIFTY BUY exits only at the LL ({r and r.get('Exit_Reason')})")
 
 # 3. NIFTY SELL: SL = HH, trails the same way down
 s = ft.log_entry("NIFTY", "CE", 26100, "SELL", 200.0, 220.0, 180.0, 160.0, 140.0, 120.0, 100.0,
                  exchange="NFO", expiry=EXP)
-for px, want in ((179, 200.0), (159, 180.0), (139, 160.0)):
+for px in (179, 159, 139, 200):
     ft.update_tick("CE", 26100, px, expiry=EXP, symbol="NIFTY")
-    check(s["SL"] == want, f"NIFTY SELL LTP {px}: SL trailed to {want} ({s['SL']})")
+    check(s["SL"] == 220.0, f"NIFTY SELL LTP {px}: no trailing, SL stays the HH 220 ({s['SL']})")
+
+# 3b. a NIFTY trade an earlier build closed by a trailed SL today reopens at START with the LL
+F3 = os.path.join(W, "ft3.csv")
+o = app.ForwardTestTracker(F3); o.paper_only = True
+x = o.log_entry("NIFTY", "PE", 25500, "BUY", 16.3, 14.67, 26.54, 37.0, 45.0, 55.0, 65.0, exchange="NFO", expiry=EXP)
+x.update({"Trade_High": 51.2, "Exit_Price": 26.5, "Exit_Time": "09:15:22", "Status": "CLOSED",
+          "Exit_Reason": "Trailing SL Hit", "PnL_Pts": 10.2})
+o.active_trades.clear(); o._update_trade_in_file(x); o._save_snapshot()
+p3 = app.ForwardTestTracker(F3)
+act = p3.get_active_trades()
+check(len(act) == 1 and act[0]["SL"] == 14.67 and act[0]["Entry_Price"] == 16.3 and act[0]["Status"] == "ACTIVE",
+      f"PE 25500 closed by a trailed SL reopened at 16.3 with SL LL 14.67 ({[(a['Entry_Price'], a['SL']) for a in act]})")
 
 # 4. NIFTY above-entry catch-up: SL = LL, never S3
 f = app.FeedEngine(); f.forward_tracker = app.ForwardTestTracker(os.path.join(W, "ft2.csv"))

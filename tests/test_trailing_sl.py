@@ -14,7 +14,16 @@ mb=types.ModuleType("tkinter.messagebox"); tk.ttk=ttk; tk.messagebox=mb
 sys.modules.update({"tkinter":tk,"tkinter.ttk":ttk,"tkinter.messagebox":mb})
 _src=os.path.join(os.path.dirname(os.path.abspath(__file__)),"..","Options-angel_live-ok.py")
 _spec=importlib.util.spec_from_file_location("app",_src); app=importlib.util.module_from_spec(_spec); _spec.loader.exec_module(app)
-assert app.TRAIL_SL is True
+assert app.TRAIL_SL is True and app.TRAIL_SL_EXCHANGES == {"MCX"}
+# NIFTY (22 Dec): no trailing, the SL stays the LL through the targets
+tn=dict(Action="BUY", Type="PE", Strike=26000, Symbol="NIFTY", Exchange="NFO", Entry_Price=47.0, SL=20.0, Initial_SL=20.0,
+        Target_1=60, Target_2=80, Target_3=100, Target_4=120, Target_5=140, Target_Hit=0)
+for px in (61, 81, 101, 47, 30):
+    closed, why, pnl = app.fwd_exit_check(tn, px)
+    assert not closed and tn["SL"] == 20.0, (px, tn["SL"], why)
+assert app.fwd_exit_check(tn, 19.9)[1] == "SL Hit"
+print("0 NIFTY: no trailing, SL stays the LL 20 through T3 and the pull-back; exit only at the LL: OK")
+app.TRAIL_SL_EXCHANGES = {"NFO", "MCX"}   # the ladder below is the Crude (MCX) rule
 
 def tr(action, entry, sl, ts):
     return dict(Action=action, Type="PE", Strike=22400, Entry_Price=entry, SL=sl, Initial_SL=sl,

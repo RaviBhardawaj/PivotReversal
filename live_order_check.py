@@ -233,8 +233,11 @@ def main():
     except Exception as e:
         say(False, f"market data via Angel One failed: {e}")
         return 1
-    names = [place] if place else [n for n in ("ANGEL", "DHAN", "XTS") if has_keys(n)]
-    for name in ("ANGEL", "DHAN", "XTS"):
+    if place and place not in ADAPTERS:
+        say(False, f"orders go to Dhan only ({place} is not offered)")
+        return 1
+    names = [place] if place else [n for n in ADAPTERS if has_keys(n)]
+    for name in ADAPTERS:      # Dhan only
         if name not in names:
             if not place:
                 print(f"\n{BROKER_LABELS[name]}\n  ⏭  skipped (no keys in .env)")

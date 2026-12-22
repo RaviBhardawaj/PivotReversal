@@ -51,6 +51,28 @@
   </table></div>
 </section>
 
+<section class="card mt14" id="ord-card">
+  <div class="card-h">
+    <h3>Dhan orders <span class="count mono" id="po-count">0</span></h3>
+    <span class="small">Manual LIMIT / MARKET entry, with or without AUTO-TRADE. Exit any open position here; one closed in the Dhan app is picked up too.</span>
+  </div>
+  <div class="mo-form" id="mo-form">
+    <label>Contract<select id="mo-contract"></select></label>
+    <label>Side<select id="mo-side"><option value="BUY">BUY</option></select></label>
+    <label>Lots<input id="mo-lots" type="number" min="1" step="1" value="1"></label>
+    <label>Order<select id="mo-type"><option value="LIMIT">LIMIT</option><option value="MARKET">MARKET</option></select></label>
+    <label>Price<input id="mo-price" type="number" min="0" step="0.05"></label>
+    <label>SL (broker)<input id="mo-sl" type="number" min="0" step="0.05"></label>
+    <label>Target<input id="mo-target" type="number" min="0" step="0.05" placeholder="optional"></label>
+    <button class="btn go" id="mo-place">Place order</button>
+    <span class="small" id="mo-hint"></span>
+  </div>
+  <div class="tablewrap flat"><table class="mono lt">
+    <thead><tr><th class="l">Contract</th><th class="l">From</th><th>Qty</th><th>Entry</th><th>LTP</th><th>SL</th><th>Target</th><th>P&amp;L ₹</th><th class="l">Status</th><th></th></tr></thead>
+    <tbody id="po-body"></tbody>
+  </table></div>
+</section>
+
 <details class="card mt14 el-card" id="sz-card">
   <summary class="el-sum"><h3 class="m0">Strike zones</h3><span class="mono el-now" id="sz-now"></span><span class="small el-hint"><span class="el-show">Change ▾</span><span class="el-hide">Hide ▴</span></span></summary>
   <div class="small mt">Tick the index zones whose strikes you want to BUY, per timeframe. Every zone's strike is shown; only ticked ones are subscribed and traded. The running scanner switches within seconds.</div>

@@ -2072,7 +2072,7 @@ class LiveOrderManager:
     Bridge between the forward-test tracker and the broker order engine (brokers/engine.py).
 
     There is no paper order mode: when auto-trading is ON, every 15M/1H entry the tracker
-    records is sent to the connected broker (Angel One, Dhan or XTS) as a real order, with a
+    records is sent to Dhan (the only order broker) as a real order, with a
     stop-loss order at the broker, and every exit (SL, target, 3 PM, manual) is sent too.
     When auto-trading is OFF nothing is sent; the forward test in the sheet keeps running.
     Every order is logged to live_orders_log.csv and the "Orders Log" sheet tab.
@@ -2089,6 +2089,7 @@ class LiveOrderManager:
             order_logger=lambda **k: self._log_order(**k),
             market_open=is_live_market_open,
             entry_cutoff=eod_square_off_time,
+            square_off_for=lambda inst: eod_square_off_time(str((inst or {}).get("exchange") or "") or None),
             session_getter=lambda: Session.obj,
             session_relogin=lambda: Session.login(),
             env_reader=lambda k: os.getenv(k, "") or "",
@@ -2186,6 +2187,46 @@ class LiveOrderManager:
 
     def pop_forced_close(self, trade_id):
         return self.engine.pop_forced_close(trade_id)
+
+    def on_contract_tick(self, symbol, opt_type, strike, expiry, ltp, bid=0.0, ask=0.0):
+        self.engine.on_contract_tick(symbol, opt_type, strike, expiry, ltp, bid=bid, ask=ask)
+
+    @staticmethod
+    def find_token(opt_type: str, strike, expiry: str = "", symbol: str = "") -> str:
+        """Token of a watched contract (the feed's list), matched by type, strike and expiry."""
+        try:
+            stk = int(round(float(strike)))
+        except (TypeError, ValueError):
+            return ""
+        exp = str(expiry or "").strip().upper()
+        best = ""
+        for tok, m in list(getattr(feed, "token_to_meta", {}).items()):
+            if str(m.get("opt_type")) != str(opt_type).upper() or int(m.get("strike") or 0) != stk:
+                continue
+            if symbol and m.get("symbol") and str(m["symbol"]).upper() != str(symbol).upper():
+                continue
+            if exp and str(m.get("expiry") or "").strip().upper() == exp:
+                return str(tok)
+            if not exp and not best:
+                best = str(tok)
+        return best
+
+    def manual_order(self, opt_type, strike, expiry="", symbol="", side="BUY", lots=1, order_type="LIMIT",
+                     price=0.0, sl=0.0, target=0.0, ltp=0.0, bid=0.0, ask=0.0):
+        """A manual Dhan order from the dashboard. Returns (ok, message, trade_id)."""
+        token = self.find_token(opt_type, strike, expiry, symbol)
+        if not token:
+            return False, f"{opt_type} {strike} {expiry} is not in the watched strikes", ""
+        meta = getattr(feed, "token_to_meta", {}).get(token, {})
+        inst = self.instrument_for({"Token": token, "Symbol": symbol or meta.get("symbol", ""),
+                                    "Strike": strike, "Type": str(opt_type).upper(),
+                                    "Expiry": meta.get("expiry") or expiry})
+        inst["ltp"], inst["bid"], inst["ask"] = float(ltp or 0), float(bid or 0), float(ask or 0)
+        return self.engine.manual_enter(inst, side=side, lots=lots, order_type=order_type,
+                                        price=price, sl=sl, target=target)
+
+    def exit_position(self, trade_id, reason="Manual exit"):
+        return self.engine.exit_position(trade_id, reason)
 
     def order_ref(self, trade_id):
         return self.engine.order_ref(trade_id)
@@ -2883,6 +2924,11 @@ class ForwardTestTracker:
         and checks SL / Target exit conditions.
         Returns closed trade dict if trade exited, else None.
         """
+        if not self.paper_only:
+            try:     # manual Dhan positions: fresh price, target / SL exits
+                live_order_manager.on_contract_tick(symbol, opt_type, strike, expiry, ltp, bid=bid, ask=ask)
+            except Exception as _me:
+                print(f"[ORDERS] manual tick error: {_me}")
         trade_key = None
         if symbol and expiry and (symbol, opt_type, strike, expiry) in self.active_trades:
             trade_key = (symbol, opt_type, strike, expiry)
@@ -9750,7 +9796,7 @@ class ControlPanel:
                     tk.Label(keys_frame, text=hint, anchor="w", bg="#0d1117", fg="#6e7681",
                              font=(GUI_FONT, 8)).grid(row=2 * i + 1, column=1, sticky="w")
 
-        for code in ("ANGEL", "DHAN", "XTS"):
+        for code in ADAPTERS:      # Dhan only
             tk.Radiobutton(row, text=BROKER_LABELS[code], value=code, variable=brk_var,
                            command=draw_keys, **C).pack(side="left", padx=6)
         draw_keys()

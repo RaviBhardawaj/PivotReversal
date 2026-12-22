@@ -20,7 +20,7 @@ On a new machine, fill in `.env` (or copy `.env`, `credentials.json` and `token.
 
 Buy at LL, Sell at HH. A live NIFTY / BANKNIFTY / SENSEX option-chain dashboard that trades the
 Fibonacci pivot reversal setup on 15-minute and 1-hour pivot strikes, with optional live order
-placement through Angel One, Dhan or Jainam XTS.
+placement through Dhan.
 
 ## Files
 
@@ -51,18 +51,7 @@ bash setup_mac.command          # again: runs the Dhan API check with your keys
 ./run_glass_dashboard.command   # or ./run_option_chain.command
 ```
 
-To update later: `git pull`, then start the app again. ### Dhan execution engine (stand-alone, `brokers/dhan_execution.py`)
-
-A separate order engine for Dhan (NSE_FNO, BSE_FNO, MCX_COMM): MARKET/LIMIT entry, a broker-side
-stop-loss order, SL trailing and a trailing target exit, fed by `submit_signal()` and `on_price()`.
-It is **not** connected to AUTO-TRADE, so it never sends a second order for an app signal.
-It starts in dry run (`DRY_RUN=true`): orders go to a built-in paper broker that fills them from the
-prices you feed it. Trailing is on only for MCX (Crude); NIFTY / SENSEX keep their SL until it is hit,
-like the app. The SL order is SL-limit by default because NSE and BSE block SL-M for index options
-(`DHAN_SL_ORDER_TYPE=STOP_LOSS_MARKET` to change). Open trades are saved to
-`dhan_execution_state.json` and resumed after a restart. Test: `python3 tests/test_dhan_execution.py`.
-
-Secrets (`.env`, `credentials.json`,
+To update later: `git pull`, then start the app again. Secrets (`.env`, `credentials.json`,
 `token.pickle`, Dhan token files) stay on the Mac; `.gitignore` keeps them out of GitHub.
 For the Google Sheet log, put your own `credentials.json` (Google OAuth client) next to the app;
 `token.pickle` is created on first login.
@@ -148,7 +137,13 @@ all checks should pass (on a weekend the WebSocket connects but sends no prices)
 
 ## Live orders
 
-Orders are sent only when **AUTO-TRADE** is switched ON in the dashboard's order bar. Use ⚙ Settings to
+Orders go to **Dhan only** (Angel One is used for market data backup, never for orders).
+Strategy orders are sent only when **AUTO-TRADE** is switched ON in the dashboard's order bar.
+The glass dashboard's **Dhan orders** card places manual orders (LIMIT at your price, or MARKET,
+with a broker SL and an optional target that exits on the first tick that reaches it) whether
+AUTO-TRADE is on or off, and lists today's positions with an **Exit** button for each (strategy
+or manual). An exit cancels the Dhan SL and waits for Dhan to confirm before selling, so a position
+is never sold twice; one closed in the Dhan app is picked up within about 20 seconds. Use ⚙ Settings to
 pick the broker, test the connection and set lots, order type and daily limits (default: max 6 trades,
 max ₹5,000 loss per day, SELL setups off, SL placed at the broker). The Strikes tab picks which
 strategy strikes get real orders: pivot levels (R1, R2, S1, S2, P, next to P), CE/PE, 15M/1H match,

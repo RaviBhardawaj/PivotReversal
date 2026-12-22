@@ -227,3 +227,8 @@ table.dash tr.hl-hold>td{background-color:rgba(133,206,209,.07)}table.dash tr.hl
 .mkt-switch a:hover{color:#fff;background:rgba(255,255,255,.08)}
 .mkt-switch a.on{color:#06211f;background:linear-gradient(135deg,#7ee8e0,#4fc3b8);cursor:default}
 .mkt-switch a.down{opacity:.45}
+/* Dhan orders card: manual order form */
+.mo-form{display:flex;flex-wrap:wrap;gap:10px;align-items:flex-end;margin:10px 0 12px}
+.mo-form label{display:flex;flex-direction:column;gap:4px;font-size:12px;opacity:.85}
+.mo-form input,.mo-form select{min-width:90px;padding:6px 8px}
+.mo-form #mo-contract{min-width:190px}

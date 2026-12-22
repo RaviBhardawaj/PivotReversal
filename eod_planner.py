@@ -10,7 +10,7 @@ Usage:
     python3 eod_planner.py --hold    # recalc SL/targets for overnight hold positions
 """
 
-import json, os, sys, glob, requests
+import json, os, sys, glob
 from datetime import datetime, date, timedelta
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import trading_calendar as tcal
@@ -193,11 +193,10 @@ def map_strike_pivots_for_symbol(symbol=SYMBOL, n_strikes=12):
         print(f"[STRIKE PLAN] {len(app_levels)} strike(s) from the app's next-session levels (Dhan)")
         return app_levels
     try:
-        import pyotp, pickle, time, threading
+        import pyotp, pickle, time
         import pandas as pd
         from dotenv import load_dotenv
         from SmartApi import SmartConnect
-        from SmartApi.smartWebSocketV2 import SmartWebSocketV2
         load_dotenv()
         api_key = os.getenv('ANGEL_API_KEY') or os.getenv('API_KEY')
         client_id = os.getenv('ANGEL_CLIENT_ID') or os.getenv('CLIENT_ID')
@@ -379,7 +378,7 @@ def detect_gap(symbol=SYMBOL):
 
     print(f"\n  [{icon}] {symbol} | Prev Close:{prev_c['close']:.0f} -> Today Open:{today_c['open']:.0f} | Gap:{gap_pct:+.2f}%")
     if gap_type != "NORMAL":
-        print(f"  Action: Re-verify planned BUY/SELL zones — gap may shift relevant strikes")
+        print("  Action: Re-verify planned BUY/SELL zones — gap may shift relevant strikes")
         plan = load_plan()
         if plan:
             pv = plan.get("pivots",{})
@@ -387,7 +386,7 @@ def detect_gap(symbol=SYMBOL):
             tip = "Focus SELL from R2 first (market opened higher)" if gap_type=="GAP_UP" else "Focus BUY from S2 first (market opened lower)"
             print(f"  Tip: {tip}")
     else:
-        print(f"  Normal open — planned pivot levels are valid as-is")
+        print("  Normal open — planned pivot levels are valid as-is")
 
     return {"type": gap_type, "gap_pct": gap_pct,
             "prev_close": prev_c["close"], "today_open": today_c["open"], "adjust": gap_type != "NORMAL"}

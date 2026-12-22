@@ -11,5 +11,3 @@ logzero
 gspread               # Google Sheet log
 google-auth-oauthlib
 anthropic             # optional: AI reversal analyst on the glass dashboard
-fastapi               # optional: web_server.py (port 8055)
-uvicorn

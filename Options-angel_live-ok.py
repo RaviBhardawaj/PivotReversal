@@ -4,7 +4,7 @@ Control Panel + Google Sheets Feed
 Fixes: expiry sort, max OI highlight, BSE/MCX exchange types
 """
 
-import os, re, sys, time, pyotp, requests, math, threading, pickle, json, csv, socket, functools
+import os, re, sys, time, pyotp, requests, threading, pickle, json, csv, socket, functools
 import pandas as pd
 import tkinter as tk
 from tkinter import ttk, messagebox
@@ -171,55 +171,6 @@ def get_symbol_spot_token(symbol: str, exchange: str = "NFO") -> tuple:
             return str(eq_match.iloc[0]["token"]), spot_exch
     return "", cfg.get("spot_exchange", 1)
 
-# ═══════════════════════════════════════════════════════════
-# GREEKS  (Black-Scholes)
-# ═══════════════════════════════════════════════════════════
-def norm_cdf(x):
-    return 0.5*(1+math.erf(x/math.sqrt(2)))
-
-def norm_pdf(x):
-    return math.exp(-0.5*x*x)/math.sqrt(2*math.pi)
-
-def compute_iv(ltp, S, K, T, r, opt_type, tol=1e-5, max_iter=200):
-    if T<=0 or ltp<=0 or S<=0: return 0.0
-    sigma = 0.3
-    for _ in range(max_iter):
-        try:
-            d1 = (math.log(S/K)+(r+0.5*sigma**2)*T)/(sigma*math.sqrt(T))
-            d2 = d1 - sigma*math.sqrt(T)
-            if opt_type=="CE":
-                price = S*norm_cdf(d1) - K*math.exp(-r*T)*norm_cdf(d2)
-            else:
-                price = K*math.exp(-r*T)*norm_cdf(-d2) - S*norm_cdf(-d1)
-            vega = S*norm_pdf(d1)*math.sqrt(T)
-            diff = price - ltp
-            if abs(diff)<tol: break
-            if vega<1e-10:    break
-            sigma -= diff/vega
-            if sigma<=0: sigma=0.001
-        except: break
-    return max(0.0, min(sigma, 5.0))
-
-def bs_greeks(S, K, T, r, sigma, opt_type):
-    if T<=0 or sigma<=0 or S<=0:
-        return dict(delta=0,gamma=0,theta=0,vega=0)
-    try:
-        d1=(math.log(S/K)+(r+0.5*sigma**2)*T)/(sigma*math.sqrt(T))
-        d2=d1-sigma*math.sqrt(T)
-        nd1=norm_pdf(d1)
-        gamma = nd1/(S*sigma*math.sqrt(T))
-        vega  = S*nd1*math.sqrt(T)/100
-        if opt_type=="CE":
-            delta = norm_cdf(d1)
-            theta = ((-S*nd1*sigma)/(2*math.sqrt(T)) - r*K*math.exp(-r*T)*norm_cdf(d2))/365
-        else:
-            delta = norm_cdf(d1)-1
-            theta = ((-S*nd1*sigma)/(2*math.sqrt(T)) + r*K*math.exp(-r*T)*norm_cdf(-d2))/365
-        return dict(delta=round(delta,4),gamma=round(gamma,6),
-                    theta=round(theta,2),vega=round(vega,2))
-    except:
-        return dict(delta=0,gamma=0,theta=0,vega=0)
-
 ENTRY_BAND_PCT = 0.01   # a trade is taken only within 1% of its entry level (min 0.50)
 
 
@@ -365,10 +316,6 @@ def eod_square_off_time(exchange: str = None) -> dt_time:
 
 def levels_roll_time(exchange: str = None) -> dt_time:
     return session_times(exchange)["roll"]
-
-
-def next_day_levels_time(exchange: str = None) -> dt_time:
-    return session_times(exchange)["next_levels"]
 
 
 def hhmm(t) -> str:
@@ -595,10 +542,10 @@ def get_1h_trade_bias(spot: float, h1_pivots: dict) -> dict:
                 "action": f"1H near Pivot ({p}) — Decision zone, wait for directional move"}
     if zone in ("S1–P", "S2–S3", "< S3"):
         return {"bias": "CE", "zone": zone, "color": "#58a6ff",
-                "action": f"1H below P but not at support — CE bias, wait for S1/S2 touch"}
+                "action": "1H below P but not at support — CE bias, wait for S1/S2 touch"}
     if zone in ("R2–R3", "> R3"):
         return {"bias": "PE", "zone": zone, "color": "#ff7b72",
-                "action": f"1H above R2 — Extended, PE bias, wait for R1/R2 reaction"}
+                "action": "1H above R2 — Extended, PE bias, wait for R1/R2 reaction"}
     return {"bias": "NEUTRAL", "zone": zone, "color": "#8b949e",
             "action": "Monitor — no clear S/R touch"}
 
@@ -1807,13 +1754,6 @@ def select_daily_4_focus_strikes(mtf_pivots: dict, step: int = 50) -> dict:
     return res
 
 
-def select_strikes_by_1h_bias(mtf_pivots: dict, h1_bias: str, step: int = 50) -> dict:
-    """Backward compatibility wrapper — delegates to select_daily_4_focus_strikes."""
-    res = select_daily_4_focus_strikes(mtf_pivots, step)
-    res["bias"] = h1_bias
-    return res
-
-
 def check_option_levels(ltp: float, pivots: dict, opt_type: str = "CE") -> dict:
     """
     Checks whether an option premium is trading between or near its Support (S1/S2)
@@ -1825,8 +1765,8 @@ def check_option_levels(ltp: float, pivots: dict, opt_type: str = "CE") -> dict:
         return {"signal": "", "zone": "NORMAL", "is_match": False, "category": ""}
 
     p  = pivots["P"]
-    r1, r2, r3 = pivots["R1"], pivots["R2"], pivots["R3"]
-    s1, s2, s3 = pivots["S1"], pivots["S2"], pivots["S3"]
+    r1, r2, _r3 = pivots["R1"], pivots["R2"], pivots["R3"]
+    s1, s2, _s3 = pivots["S1"], pivots["S2"], pivots["S3"]
 
     tol_s1 = max(s1 * 0.02, 1.0)
     tol_s2 = max(s2 * 0.02, 1.0)
@@ -1837,7 +1777,7 @@ def check_option_levels(ltp: float, pivots: dict, opt_type: str = "CE") -> dict:
     # 1. In Resistance zone / Below R2 -> Direct SELL area (below R2)
     if (r1 <= ltp <= r2) or (p <= ltp <= r2):
         return {
-            "signal": f"▼ SELL ACTIVE [Below R2 | HH SL]",
+            "signal": "▼ SELL ACTIVE [Below R2 | HH SL]",
             "zone": "BELOW_R2",
             "is_match": True,
             "category": "PE_RES" if opt_type=="PE" else "CE_RES",
@@ -1847,7 +1787,7 @@ def check_option_levels(ltp: float, pivots: dict, opt_type: str = "CE") -> dict:
     # 2. In Support zone / Above S2 -> Direct BUY area (above S2)
     if (s2 <= ltp <= s1) or (s2 <= ltp <= p):
         return {
-            "signal": f"★ BUY ACTIVE [Above S2 | LL SL]",
+            "signal": "★ BUY ACTIVE [Above S2 | LL SL]",
             "zone": "ABOVE_S2",
             "is_match": True,
             "category": "CE_SUP" if opt_type=="CE" else "PE_SUP",
@@ -1857,7 +1797,7 @@ def check_option_levels(ltp: float, pivots: dict, opt_type: str = "CE") -> dict:
     # 3. Near Resistance -> SELL trigger zone
     if abs(ltp - r2) <= tol_r2:
         return {
-            "signal": f"▼ SELL ACTIVE [Near R2 | HH SL]",
+            "signal": "▼ SELL ACTIVE [Near R2 | HH SL]",
             "zone": "NEAR_R2",
             "is_match": True,
             "category": "PE_RES" if opt_type=="PE" else "CE_RES",
@@ -1865,7 +1805,7 @@ def check_option_levels(ltp: float, pivots: dict, opt_type: str = "CE") -> dict:
         }
     if abs(ltp - r1) <= tol_r1:
         return {
-            "signal": f"▼ SELL ACTIVE [Near R1 | HH SL]",
+            "signal": "▼ SELL ACTIVE [Near R1 | HH SL]",
             "zone": "NEAR_R1",
             "is_match": True,
             "category": "PE_RES" if opt_type=="PE" else "CE_RES",
@@ -1875,7 +1815,7 @@ def check_option_levels(ltp: float, pivots: dict, opt_type: str = "CE") -> dict:
     # 4. Near Support -> BUY trigger zone
     if abs(ltp - s2) <= tol_s2:
         return {
-            "signal": f"★ BUY ACTIVE [Near S2 | LL SL]",
+            "signal": "★ BUY ACTIVE [Near S2 | LL SL]",
             "zone": "NEAR_S2",
             "is_match": True,
             "category": "CE_SUP" if opt_type=="CE" else "PE_SUP",
@@ -1883,7 +1823,7 @@ def check_option_levels(ltp: float, pivots: dict, opt_type: str = "CE") -> dict:
         }
     if abs(ltp - s1) <= tol_s1:
         return {
-            "signal": f"★ BUY ACTIVE [Near S1 | LL SL]",
+            "signal": "★ BUY ACTIVE [Near S1 | LL SL]",
             "zone": "NEAR_S1",
             "is_match": True,
             "category": "CE_SUP" if opt_type=="CE" else "PE_SUP",
@@ -1931,10 +1871,7 @@ ENTRY_WARMUP_MIN = 1
 NEXT_DAY_LEVELS_TIME = dt_time(15, 45, 0)   # compute next-day levels after close
 
 # ── Multi-symbol forward test (other symbols from calculator) ──
-MULTI_FT_FILE          = os.path.join(DATA_DIR, "multi_symbol_forward_test.csv")
-MULTI_WATCHLIST_FILE   = os.path.join(DATA_DIR, "multi_symbol_watchlist.json")
 MULTI_LEVELS_FILE      = os.path.join(DATA_DIR, "multi_symbol_levels.json")
-MULTI_SHEET_META_FILE  = os.path.join(DATA_DIR, "multi_symbol_sheet.json")
 
 _alert_history = {}
 
@@ -3595,17 +3532,6 @@ def get_tv_multi_timeframe_pivots(symbol: str = "NIFTY", force_refresh: bool = F
             "S3": round(s3, 2),
         }
 
-    def _completed(bars):
-        """H/L/C lists of bars from completed sessions only (see basis rule above)."""
-        H, L, C = [], [], []
-        for t, o, h, l, c in bars:
-            if h <= 0 or l <= 0 or c <= 0:
-                continue
-            if not _after_close and t.date() >= _now.date():
-                continue   # bar belongs to today's live session — excluded
-            H.append(h); L.append(l); C.append(c)
-        return H, L, C
-
     piv_15m = {}
     piv_1h  = {}
     piv_daily = {}
@@ -3737,245 +3663,6 @@ def get_tv_multi_timeframe_pivots(symbol: str = "NIFTY", force_refresh: bool = F
     return results
 
 
-def calculate_symbol_option_pipeline(symbol: str, exchange: str = None) -> dict:
-    """
-    Executes the complete end-to-end pipeline for any symbol:
-    Symbol -> Market Data -> Correct Timeframe -> Pivot/Level Calculation ->
-    Support/Resistance -> Filter -> Strike Selection -> Option Symbol Mapping ->
-    Option Price -> Trade Calculation -> Signal/Status.
-    """
-    sym = (symbol or "NIFTY").strip().upper()
-    exch = exchange or get_symbol_exchange(sym)
-    step = get_symbol_step(sym, exch)
-    lot = get_symbol_lot_size(sym, exch)
-
-    # 1. MTF Pivots from Dhan / Angel candles or Cache (strictly separated per timeframe)
-    mtf = get_tv_multi_timeframe_pivots(sym)
-    piv_15m = mtf.get("15-Min", {})
-    piv_1h  = mtf.get("1-Hour", {})
-
-    # Spot price
-    spot = feed.spot_price.get(sym, 0.0)
-    if spot <= 0:
-        spot = piv_15m.get("C", 0.0) or piv_1h.get("C", 0.0) or piv_15m.get("P", 0.0) or piv_1h.get("P", 0.0)
-
-    # 2. Strict timeframe strike selection (15M and 1H completely separated)
-    f15 = select_intraday_15m_focus_strikes(mtf, step)
-    f1h = select_1h_structure_strikes(mtf, step)
-
-    # 3. Active Expiry for this symbol
-    c_exp = ""
-    df = Session.scrip_df
-    if df is not None:
-        try:
-            m = df[(df["name"] == sym) & (df["strike"].astype(float) > 0)]
-            if not m.empty:
-                exp_list = sorted(
-                    m["expiry"].dropna().unique(),
-                    key=lambda e: datetime.strptime(e, "%d%b%Y") if e else datetime.max
-                )
-                today_d = datetime.now().date()
-                fut_exps = [e for e in exp_list if datetime.strptime(e, "%d%b%Y").date() >= today_d]
-                c_exp = fut_exps[0] if fut_exps else (exp_list[0] if exp_list else "")
-        except Exception:
-            pass
-
-    # 4. Option Contract Mapping & Price Retrieval
-    def _map_option(opt_type: str, strike: int):
-        opt_sym = f"{sym}{c_exp}{strike}{opt_type}" if c_exp else f"{sym} {strike} {opt_type}"
-        token = ""
-        lot_sz = lot
-        if df is not None and c_exp:
-            try:
-                sub = df[(df["name"] == sym) & (df["expiry"] == c_exp) & (df["symbol"].str.endswith(opt_type))]
-                sub_stk = sub[(sub["strike"].astype(float) / 100.0).round().astype(int) == strike]
-                if not sub_stk.empty:
-                    row0 = sub_stk.iloc[0]
-                    token = str(row0["token"])
-                    opt_sym = str(row0["symbol"])
-                    lot_sz = int(row0.get("lotsize", lot))
-            except Exception:
-                pass
-
-        # Option Price
-        ltp = 0.0
-        if token and token in feed.live_data:
-            ltp = _safe_float(feed.live_data[token].get("ltp", 0))
-        if ltp <= 0:
-            sp = feed.strike_pivots.get((opt_type, strike, c_exp)) or feed.strike_pivots.get((opt_type, strike)) or feed.strike_pivots.get(token)
-            if sp:
-                ltp = _safe_float(sp.get("prev_c", 0))
-        if ltp <= 0:
-            # Theoretical option price
-            intrinsic = max(spot - strike, 0.0) if opt_type == "CE" else max(strike - spot, 0.0)
-            time_val = max(step * 0.40, 4.0)
-            ltp = round(intrinsic + time_val, 2)
-
-        # Option Contract Fibonacci Pivots (TradingView Aligned)
-        sp = feed.strike_pivots.get(token) or feed.strike_pivots.get((opt_type, strike, c_exp)) or {}
-
-        return opt_sym, token, lot_sz, ltp, sp
-
-    # 5. Build Setups / Other Symbols Rows
-    # Required columns: Symbol | Timeframe | Level | Support | Resistance | Selected Strike | CE/PE | Option Price | Signal | Status
-    rows = []
-
-    # 1-Hour Timeframe Setups
-    # 1H Support -> PE strikes
-    for stk in f1h.get("pe_strikes", [])[:2]:
-        opt_sym, tok, lsz, opt_px, sp = _map_option("PE", stk)
-        s2_o = _safe_float(sp.get("S2", 0))
-        s1_o = _safe_float(sp.get("S1", 0))
-        p_o  = _safe_float(sp.get("P", 0))
-        s3_o = _safe_float(sp.get("S3", 0))
-        r1_o = _safe_float(sp.get("R1", 0))
-        r2_o = _safe_float(sp.get("R2", 0))
-        opt_entry = s2_o if s2_o > 0.05 else (s1_o if s1_o > 0.05 else round(opt_px * 0.95, 2))
-        opt_target = p_o if p_o > 0 else round(opt_entry * 1.25, 2)
-        opt_sl = s3_o if s3_o > 0.05 else round(opt_entry * 0.90, 2)
-        sig = f"Plan BUY @ S2:{opt_entry:.2f} | T:{opt_target:.2f} | SL:{opt_sl:.2f}"
-        rows.append({
-            "symbol": sym,
-            "timeframe": "1H",
-            "level": f"P:{p_o:.1f} (S2:{s2_o:.1f} R2:{r2_o:.1f})",
-            "support": f"S1:{s1_o:.1f} S2:{s2_o:.1f}",
-            "resistance": f"R1:{r1_o:.1f} R2:{r2_o:.1f}",
-            "selected_strike": stk,
-            "type": "PE",
-            "option_symbol": opt_sym,
-            "option_price": f"{opt_px:.2f}",
-            "current_ltp": f"{spot:.2f}",
-            "spot": spot,
-            "token": tok,
-            "pnl": "+0.00",
-            "signal": sig,
-            "status": "Pending",
-            "entry": f"{opt_entry:.2f}",
-            "target": f"{opt_target:.2f}",
-            "sl": f"{opt_sl:.2f}",
-            "expiry": c_exp
-        })
-
-    # 1H Resistance -> CE strikes
-    for stk in f1h.get("ce_strikes", [])[:2]:
-        opt_sym, tok, lsz, opt_px, sp = _map_option("CE", stk)
-        s2_o = _safe_float(sp.get("S2", 0))
-        s1_o = _safe_float(sp.get("S1", 0))
-        p_o  = _safe_float(sp.get("P", 0))
-        s3_o = _safe_float(sp.get("S3", 0))
-        r1_o = _safe_float(sp.get("R1", 0))
-        r2_o = _safe_float(sp.get("R2", 0))
-        opt_entry = s2_o if s2_o > 0.05 else (s1_o if s1_o > 0.05 else round(opt_px * 0.95, 2))
-        opt_target = p_o if p_o > 0 else round(opt_entry * 1.25, 2)
-        opt_sl = s3_o if s3_o > 0.05 else round(opt_entry * 0.90, 2)
-        sig = f"Plan BUY @ S2:{opt_entry:.2f} | T:{opt_target:.2f} | SL:{opt_sl:.2f}"
-        rows.append({
-            "symbol": sym,
-            "timeframe": "1H",
-            "level": f"P:{p_o:.1f} (S2:{s2_o:.1f} R2:{r2_o:.1f})",
-            "support": f"S1:{s1_o:.1f} S2:{s2_o:.1f}",
-            "resistance": f"R1:{r1_o:.1f} R2:{r2_o:.1f}",
-            "selected_strike": stk,
-            "type": "CE",
-            "option_symbol": opt_sym,
-            "option_price": f"{opt_px:.2f}",
-            "current_ltp": f"{spot:.2f}",
-            "spot": spot,
-            "token": tok,
-            "pnl": "+0.00",
-            "signal": sig,
-            "status": "Pending",
-            "entry": f"{opt_entry:.2f}",
-            "target": f"{opt_target:.2f}",
-            "sl": f"{opt_sl:.2f}",
-            "expiry": c_exp
-        })
-
-    # 15-Minute Timeframe Setups
-    # 15M Support -> PE strikes
-    for stk in f15.get("pe_strikes", [])[:2]:
-        opt_sym, tok, lsz, opt_px, sp = _map_option("PE", stk)
-        s2_o = _safe_float(sp.get("S2", 0))
-        s1_o = _safe_float(sp.get("S1", 0))
-        p_o  = _safe_float(sp.get("P", 0))
-        s3_o = _safe_float(sp.get("S3", 0))
-        r1_o = _safe_float(sp.get("R1", 0))
-        r2_o = _safe_float(sp.get("R2", 0))
-        opt_entry = s2_o if s2_o > 0.05 else (s1_o if s1_o > 0.05 else round(opt_px * 0.95, 2))
-        opt_target = p_o if p_o > 0 else round(opt_entry * 1.25, 2)
-        opt_sl = s3_o if s3_o > 0.05 else round(opt_entry * 0.90, 2)
-        sig = f"Plan BUY @ S2:{opt_entry:.2f} | T:{opt_target:.2f} | SL:{opt_sl:.2f}"
-        rows.append({
-            "symbol": sym,
-            "timeframe": "15M",
-            "level": f"P:{p_o:.1f} (S2:{s2_o:.1f} R2:{r2_o:.1f})",
-            "support": f"S1:{s1_o:.1f} S2:{s2_o:.1f}",
-            "resistance": f"R1:{r1_o:.1f} R2:{r2_o:.1f}",
-            "selected_strike": stk,
-            "type": "PE",
-            "option_symbol": opt_sym,
-            "option_price": f"{opt_px:.2f}",
-            "current_ltp": f"{spot:.2f}",
-            "spot": spot,
-            "token": tok,
-            "pnl": "+0.00",
-            "signal": sig,
-            "status": "Pending",
-            "entry": f"{opt_entry:.2f}",
-            "target": f"{opt_target:.2f}",
-            "sl": f"{opt_sl:.2f}",
-            "expiry": c_exp
-        })
-
-    # 15M Resistance -> CE strikes
-    for stk in f15.get("ce_strikes", [])[:2]:
-        opt_sym, tok, lsz, opt_px, sp = _map_option("CE", stk)
-        s2_o = _safe_float(sp.get("S2", 0))
-        s1_o = _safe_float(sp.get("S1", 0))
-        p_o  = _safe_float(sp.get("P", 0))
-        s3_o = _safe_float(sp.get("S3", 0))
-        r1_o = _safe_float(sp.get("R1", 0))
-        r2_o = _safe_float(sp.get("R2", 0))
-        opt_entry = s2_o if s2_o > 0.05 else (s1_o if s1_o > 0.05 else round(opt_px * 0.95, 2))
-        opt_target = p_o if p_o > 0 else round(opt_entry * 1.25, 2)
-        opt_sl = s3_o if s3_o > 0.05 else round(opt_entry * 0.90, 2)
-        sig = f"Plan BUY @ S2:{opt_entry:.2f} | T:{opt_target:.2f} | SL:{opt_sl:.2f}"
-        rows.append({
-            "symbol": sym,
-            "timeframe": "15M",
-            "level": f"P:{p_o:.1f} (S2:{s2_o:.1f} R2:{r2_o:.1f})",
-            "support": f"S1:{s1_o:.1f} S2:{s2_o:.1f}",
-            "resistance": f"R1:{r1_o:.1f} R2:{r2_o:.1f}",
-            "selected_strike": stk,
-            "type": "CE",
-            "option_symbol": opt_sym,
-            "option_price": f"{opt_px:.2f}",
-            "current_ltp": f"{spot:.2f}",
-            "spot": spot,
-            "token": tok,
-            "pnl": "+0.00",
-            "signal": sig,
-            "status": "Pending",
-            "entry": f"{opt_entry:.2f}",
-            "target": f"{opt_target:.2f}",
-            "sl": f"{opt_sl:.2f}",
-            "expiry": c_exp
-        })
-
-    return {
-        "success": True,
-        "symbol": sym,
-        "exchange": exch,
-        "spot": spot,
-        "step": step,
-        "lot_size": lot,
-        "expiry": c_exp,
-        "mtf_pivots": mtf,
-        "focus_15m": f15,
-        "focus_1h": f1h,
-        "rows": rows
-    }
-
 def check_option_entry(ltp: float, pivots: dict, opt_type: str = "CE",
                        ll: float = 0.0, state: str = "WAITING", level: str = "S2",
                        opt_low: float = 0.0) -> dict:
@@ -3986,7 +3673,7 @@ def check_option_entry(ltp: float, pivots: dict, opt_type: str = "CE",
     if not pivots or ltp <= 0 or state != "CONFIRMED_BUY":
         return {"entry": False, "zone": "", "detail": "", "T1": 0, "T2": 0, "T3": 0, "T4": 0, "T5": 0, "SL": 0}
 
-    s1, s2, s3 = pivots["S1"], pivots["S2"], pivots["S3"]
+    s1, s2, _s3 = pivots["S1"], pivots["S2"], pivots["S3"]
     p,  r1, r2  = pivots["P"],  pivots["R1"], pivots["R2"]
     r3          = pivots.get("R3", round(r2 + (r2 - r1), 2))
 
@@ -4032,22 +3719,6 @@ def check_option_entry(ltp: float, pivots: dict, opt_type: str = "CE",
     }
 
 
-def check_option_support_touch(ltp: float, pivots: dict) -> dict:
-    """Legacy compatibility wrapper — use check_option_entry for new code."""
-    if not pivots or ltp <= 0:
-        return {"touched": False, "level": "", "detail": ""}
-    s1, s2 = pivots["S1"], pivots["S2"]
-    tol1 = max(s1 * 0.02, 1.0)
-    tol2 = max(s2 * 0.02, 1.0)
-    if s2 <= ltp <= s1:
-        return {"touched": True, "level": "IN_S1_S2", "detail": f"In Support ({s2}–{s1})"}
-    if abs(ltp - s1) <= tol1:
-        return {"touched": True, "level": "TOUCH_S1", "detail": f"Near S1 ({s1})"}
-    if abs(ltp - s2) <= tol2:
-        return {"touched": True, "level": "TOUCH_S2", "detail": f"Near S2 ({s2})"}
-    return {"touched": False, "level": "", "detail": ""}
-
-
 def check_option_sell_entry(ltp: float, pivots: dict, opt_type: str = "PE",
                             hh: float = 0.0, state: str = "WAITING", level: str = "R2",
                             opt_high: float = 0.0) -> dict:
@@ -4058,7 +3729,7 @@ def check_option_sell_entry(ltp: float, pivots: dict, opt_type: str = "PE",
     if not pivots or ltp <= 0 or state != "CONFIRMED_SELL":
         return {"entry": False, "zone": "", "detail": "", "T1": 0, "T2": 0, "T3": 0, "T4": 0, "T5": 0, "SL": 0}
 
-    r1, r2, r3 = pivots["R1"], pivots["R2"], pivots["R3"]
+    r1, r2, _r3 = pivots["R1"], pivots["R2"], pivots["R3"]
     p,  s1, s2  = pivots["P"],  pivots["S1"], pivots["S2"]
     s3          = pivots.get("S3", max(round(s2 - (s1 - s2), 2), 0.05))
 
@@ -4296,7 +3967,6 @@ _ANGEL_RELOGIN_AT = 0.0      # when the app last logged in again because Angel r
 _ANGEL_RATE_ERRORS = ("AB1004", "AB1019", "EXCEEDING ACCESS RATE", "TOO MANY REQUESTS")
 
 
-LEVELS_ROLL_TIME = dt_time(15, 35)   # after this the app shows the next session's levels
 
 
 def pivot_session_date(now: datetime = None, symbol: str = None) -> date:
@@ -5870,7 +5540,7 @@ class FeedEngine:
     def on_open(self, wsapp):
         self._is_connected = True
         self._last_tick_time = time.time()
-        print(f"[WS] ✅ WebSocket connected! Subscribing tokens in batches...")
+        print("[WS] ✅ WebSocket connected! Subscribing tokens in batches...")
         total_tokens = 0
         for item in self.token_list:
             tokens = item.get("tokens", [])
@@ -6180,8 +5850,8 @@ class FeedEngine:
         ]
 
         row1 = [f"⚡ FIBONACCI PIVOT OPTION SCANNER | {symbol} | Connecting to Angel One WebSocket..."] + [""] * 21
-        row2 = [f"⏱️ 15-MIN INTRADAY: Initializing Fibonacci Pivot levels & Strike Selection..."] + [""] * 21
-        row3 = [f"⏳ 1-HOUR STRUCTURE: Initializing 1H Fibonacci Pivots & Structure Strikes..."] + [""] * 21
+        row2 = ["⏱️ 15-MIN INTRADAY: Initializing Fibonacci Pivot levels & Strike Selection..."] + [""] * 21
+        row3 = ["⏳ 1-HOUR STRUCTURE: Initializing 1H Fibonacci Pivots & Structure Strikes..."] + [""] * 21
         row4 = ["🚨 REVERSAL STRATEGY: S2 Reclaim (BUY) & R2 Rejection (SELL) — Waiting for first data..."] + [""] * 21
         row5 = ["📊 OI SUMMARY: Waiting for data..."] + [""] * 21
         row6 = [""] * 22
@@ -6355,13 +6025,6 @@ class FeedEngine:
         threading.Thread(target=self.sync_multi_symbol_sheet, daemon=True).start()
 
     def sync_multi_symbol_sheet(self):
-        """Multi-Symbol sheet removed — no-op."""
-        return
-
-    def _sync_multi_sheet_bg(self):
-        return
-
-    def _do_sync_multi_symbol_sheet(self):
         """Multi-Symbol sheet removed — no-op."""
         return
 
@@ -6784,10 +6447,8 @@ class FeedEngine:
                 t_low    = _safe_float(t.get('Trade_Low', entry))
 
                 if action == 'BUY':
-                    hl_str  = f"H: {t_high:.2f}" if t_high > 0 else "-"
                     max_pts = round(max(0.0, t_high - entry), 2)
                 else:
-                    hl_str  = f"L: {t_low:.2f}" if t_low > 0 else "-"
                     max_pts = round(max(0.0, entry - t_low), 2)
                 hh_str = f"{t_high:.2f}" if t_high > 0 else "-"
                 ll_str = f"{t_low:.2f}" if t_low > 0 else "-"
@@ -6841,12 +6502,10 @@ class FeedEngine:
                 if action == 'BUY':
                     if t_high == 0:
                         t_high = max(entry, exit_p, _safe_float(r.get('Target_1', 0)) if 'Target' in exit_reason else entry)
-                    hl_str  = f"H: {t_high:.2f}"
                     max_pts = round(max(0.0, t_high - entry, pnl_val), 2)
                 else:
                     if t_low == 0:
                         t_low = min(entry, exit_p, _safe_float(r.get('Target_1', entry)) if 'Target' in exit_reason else entry)
-                    hl_str  = f"L: {t_low:.2f}"
                     max_pts = round(max(0.0, entry - t_low, pnl_val), 2)
 
                 max_str = f"🔥 +{max_pts:.2f}" if max_pts > 0 else "0.00"
@@ -6899,9 +6558,9 @@ class FeedEngine:
                 else:
                     return max(0.0, ent - tl, pnl) if tl > 0 else max(0.0, pnl)
 
-            net_pnl_all       = sum(_safe_float(r.get('PnL_Pts', 0)) for r in closed_rows_raw)
+            sum(_safe_float(r.get('PnL_Pts', 0)) for r in closed_rows_raw)
             total_max_pts_all = sum(_calc_max_pts(r) for r in closed_rows_raw)
-            live_unreal_all   = sum(t.get('PnL_Pts', t.get('Live_PnL', 0.0)) for t in active_mem)
+            sum(t.get('PnL_Pts', t.get('Live_PnL', 0.0)) for t in active_mem)
 
             pnl_15m = sum(_safe_float(r.get('PnL_Pts', 0)) for r in closed_rows_raw if _matches_filter(_get_trade_tf(r), "15M Intraday"))
             pnl_1h  = sum(_safe_float(r.get('PnL_Pts', 0)) for r in closed_rows_raw if _matches_filter(_get_trade_tf(r), "1H Structure"))
@@ -7044,7 +6703,7 @@ class FeedEngine:
     def update_sheet_loop(self, symbol, strikes, status_cb=None, risk_free=0.065):
         """Continuously push live option chain and Fibonacci Pivot data to Google Sheets."""
         sorted_strikes = sorted(strikes)
-        n              = len(sorted_strikes)
+        len(sorted_strikes)
         strike_to_idx  = {s: i for i, s in enumerate(sorted_strikes)}
 
         # Grid row indices for strikes (0-based inside strike_rows list)
@@ -7067,7 +6726,7 @@ class FeedEngine:
                 with self.lock:
                     snapshot = dict(self.live_data)
                     spot     = self.spot_price.get(symbol, 0)
-                    sp_piv   = self.spot_pivots.get(symbol)
+                    self.spot_pivots.get(symbol)
                     sp_zone  = self.spot_zone.get(symbol, "Monitoring")
 
                 # ── Daily 4-strike focus selection (PDF Section 3 & 4) ──────────
@@ -7168,7 +6827,7 @@ class FeedEngine:
                     daily_focus  = dict(self.daily_focus)
                     focus_15m    = dict(self.focus_15m or daily_focus.get("15M", {}))
                     focus_1h     = dict(self.focus_1h or daily_focus.get("1H", {}))
-                    focus_all_4  = set(daily_focus.get("all_focus", daily_focus.get("all_4", [])))
+                    set(daily_focus.get("all_focus", daily_focus.get("all_4", [])))
                     mtf          = dict(self.mtf_pivots)
                     prev_spot    = self.spot_prev_price.get(symbol, 0)
 
@@ -7193,15 +6852,8 @@ class FeedEngine:
                 _ce1h = [s for s in focus_1h.get("ce_strikes", [focus_1h.get("CE1"), focus_1h.get("CE2")]) if s][:2]
                 _pe1h = [s for s in focus_1h.get("pe_strikes", [focus_1h.get("PE1"), focus_1h.get("PE2")]) if s][:2]
                 ce_sup_15m = self.compute_ce_on_support(_ce15)
-                ce_sup_1h  = self.compute_ce_on_support(_ce1h) if _ce1h else ce_sup_15m
+                self.compute_ce_on_support(_ce1h) if _ce1h else ce_sup_15m
 
-                def _ce_on_support_for(ot, stk):
-                    if (ot == "CE" and stk in _ce15) or (ot == "PE" and stk in _pe15):
-                        return ce_sup_15m
-                    if (ot == "CE" and stk in _ce1h) or (ot == "PE" and stk in _pe1h):
-                        return ce_sup_1h
-                    return ce_sup_15m
-                ce_on_support = ce_sup_15m
 
                 # ── MTF zone map (all timeframes) ─────────────────────────
                 mtf_zones = {}
@@ -7213,9 +6865,9 @@ class FeedEngine:
                     exp_str = list(self.token_to_meta.values())[0]["expiry"]
                     _cl = session_close_time(getattr(self, "exchange", "NFO"))
                     exp_dt  = datetime.strptime(exp_str, "%d%b%Y").replace(hour=_cl.hour, minute=_cl.minute)
-                    T       = max((exp_dt - datetime.now()).total_seconds() / (365.25*24*3600), 1e-6)
+                    max((exp_dt - datetime.now()).total_seconds() / (365.25*24*3600), 1e-6)
                 except:
-                    T = 30/365
+                    pass
 
                 # OI tracking — key on (strike, expiry) to avoid dual-expiry overwrite
                 oi_by_strike_exp = {}   # {(strike, expiry): {"CE":oi, "PE":oi}}
@@ -7249,7 +6901,7 @@ class FeedEngine:
                                 "oi_by_strike": oi_by_strike,
                                 "oi_by_exp": oi_by_exp}
 
-                S       = spot if spot > 0 else (min(strikes)+max(strikes))//2
+                spot if spot > 0 else (min(strikes)+max(strikes))//2
                 now_str = datetime.now().strftime("%H:%M:%S")
 
                 active_alerts = []
@@ -7261,7 +6913,7 @@ class FeedEngine:
                 for token, meta in self.token_to_meta.items():
                     strike   = meta["strike"]
                     opt_type = meta["opt_type"]
-                    idx      = strike_to_idx.get(strike)
+                    strike_to_idx.get(strike)
 
                     d = snapshot.get(token, {})
                     ltp = 0.0
@@ -7300,7 +6952,7 @@ class FeedEngine:
 
                     # Level label for display column
                     level_info  = check_option_levels(ltp, opt_piv, opt_type)
-                    signal_text = level_info["signal"]
+                    level_info["signal"]
 
                     # ── Dual State Machine tracking (BUY on S2/S1, SELL on R2/R1) ──
                     exp = meta.get("expiry", "")
@@ -7346,7 +6998,7 @@ class FeedEngine:
                                                             hh=st_sell.hh, state=st_sell.state,
                                                             level=st_sell.trigger_level,
                                                             opt_high=opt_high)
-                    detailed_zone = get_detailed_strike_zone(ltp, opt_piv)
+                    get_detailed_strike_zone(ltp, opt_piv)
 
                     # Market context tags for all 4 directions
                     sell_ctx = "Mkt Bullish ↑" if opt_type == "PE" else "Mkt Bearish ↓"
@@ -7739,7 +7391,7 @@ class FeedEngine:
                     self.pe_res_watchlist = pe_res_watch
 
                 # ── Construct Google Sheet Scanner rows — split CE / PE ────
-                today_str     = datetime.now().strftime("%d-%b-%Y %H:%M")
+                datetime.now().strftime("%d-%b-%Y %H:%M")
                 all_focus_set = set(daily_focus.get("all_focus", daily_focus.get("all_4", [])))
 
                 col_headers = [
@@ -7752,11 +7404,11 @@ class FeedEngine:
                     # These come from st_state.day_low/day_high and must NOT fall back to opt_high/low
                     ll_val  = w.get("ll", 0)   # day_low: strict running min
                     hh_val  = w.get("hh", 0)   # day_high: strict running max
-                    opt_t   = w.get("type", "CE")
+                    w.get("type", "CE")
                     sig_txt = w.get("status", "")
                     m5_st   = w.get("m5_state", "")
-                    zone_t  = w.get("zone", "")
-                    cat_t   = w.get("category", "")
+                    w.get("zone", "")
+                    w.get("category", "")
                     sl_val  = w.get("sl", 0)
 
                     # Determine setup side: BUY (from S2) or SELL (from R2) — decided once in the
@@ -7902,7 +7554,7 @@ class FeedEngine:
                 if active_alerts:
                     r4_text = f"🚨 ENTRY ALERTS ({len(active_alerts)}): " + "  |  ".join(active_alerts[:3])
                 else:
-                    r4_text = f"REVERSAL STRATEGY: S2 Reclaim (BUY) & R2 Rejection (SELL) Active across All Timeframes"
+                    r4_text = "REVERSAL STRATEGY: S2 Reclaim (BUY) & R2 Rejection (SELL) Active across All Timeframes"
 
                 # ── Max OI per expiry header lines ────────────────────────────
                 oi_by_exp_snap = self.oi_data.get("oi_by_exp", {})
@@ -8657,9 +8309,6 @@ class ControlPanel:
         self.rev_frame = rev_frame
         self.rev_frame.pack(side="top", fill="both", expand=True, padx=16, pady=4)
 
-    def _switch_main_tab(self, tab_name: str):
-        pass
-
     def _on_exchange_change(self):
         exch=self.exchange_var.get()
         syms=list(EXCHANGE_CONFIG.get(exch, {}).get("symbols", []))
@@ -8704,10 +8353,6 @@ class ControlPanel:
                     pass
             self.sym_cb["values"] = syms
         self._load_expiries()
-
-    def _show_symbol_calculator_window(self, default_sym=None):
-        """Symbol calculator window removed as requested."""
-        pass
 
     def _on_live_source_change(self):
         label = self.live_source_var.get()
@@ -9236,10 +8881,10 @@ class ControlPanel:
             snap    = dict(feed.live_data)
             meta    = dict(feed.token_to_meta)
             spot    = feed.spot_price.get(sym, 0)
-            pivots  = feed.spot_pivots.get(sym)
+            feed.spot_pivots.get(sym)
             zone    = feed.spot_zone.get(sym, "Monitoring")
             watch   = list(feed.s1_s2_watchlist)
-            alerts  = list(feed.reversal_alerts)
+            list(feed.reversal_alerts)
             mtf     = dict(feed.mtf_pivots)
             focus   = dict(feed.daily_focus)
             mkt_dir = dict(feed.market_direction.get(sym, {}))
@@ -9337,7 +8982,7 @@ class ControlPanel:
         pe_1h = [s for s in f1h.get("pe_strikes", [f1h.get("PE1"), f1h.get("PE2")]) if s and s > 0][:2]
         focus_1h_strikes = set(ce_1h + pe_1h + list(f1h.get("p_strikes") or ([f1h["P_STRIKE"]] if f1h.get("P_STRIKE") else [])))
 
-        all_focus_strikes = focus_15m_strikes | focus_1h_strikes
+        focus_15m_strikes | focus_1h_strikes
         p_15m = set(f15.get("p_strikes") or ([f15["P_STRIKE"]] if f15.get("P_STRIKE") else []))
         p_1h  = set(f1h.get("p_strikes") or ([f1h["P_STRIKE"]] if f1h.get("P_STRIKE") else []))
         # Only the strike nearest each P is coloured / marked 🔷 (its neighbours trade but look normal)
@@ -9376,7 +9021,7 @@ class ControlPanel:
                     self._cache_by_type_strike[(_si.get("opt_type"), _stk_i)] = _si
                     self._cache_by_type_strike[(_si.get("opt_type"), _si.get("strike"))] = _si
 
-        cached_strikes = getattr(self, "_cached_strikes", {})
+        getattr(self, "_cached_strikes", {})
         _cache_by_key  = getattr(self, "_cache_by_key", {})
         _cache_by_ts   = getattr(self, "_cache_by_type_strike", {})
 
@@ -9427,16 +9072,8 @@ class ControlPanel:
             return sup >= res
 
         ce_sup_15m = _ce_sup(ce_15m)
-        ce_sup_1h  = _ce_sup(ce_1h) if ce_1h else ce_sup_15m
+        _ce_sup(ce_1h) if ce_1h else ce_sup_15m
 
-        def _cos_for(ot, stk):
-            if (ot == "CE" and stk in ce_15m) or (ot == "PE" and stk in pe_15m):
-                return ce_sup_15m
-            if (ot == "CE" and stk in ce_1h) or (ot == "PE" and stk in pe_1h):
-                return ce_sup_1h
-            return ce_sup_15m
-
-        ce_on_support = ce_sup_15m
 
         nearby_set = getattr(feed, "nearby_pivot_strikes", set())
         needed_focus = []
@@ -9616,7 +9253,7 @@ class ControlPanel:
             opt_t  = w.get("type", "CE")
             sig_t  = w.get("status", "")
             m5_t   = w.get("m5_state", "")
-            zone_t = w.get("zone", "")
+            w.get("zone", "")
             sl_v   = w.get("sl", 0)
 
             is_buy = (w.get("side", "BUY") == "BUY")
@@ -9778,9 +9415,9 @@ class ControlPanel:
                     vs_plan = "-"
             elif plan_s2_v != 0 and plan_r2_v != 0 and ltp_v > 0:
                 if ltp_v <= plan_s2_v:
-                    vs_plan = f"BUY (<S2)"
+                    vs_plan = "BUY (<S2)"
                 elif ltp_v >= plan_r2_v:
-                    vs_plan = f"SELL (>R2)"
+                    vs_plan = "SELL (>R2)"
                 else:
                     gap_to_s2 = round(ltp_v - plan_s2_v, 1)
                     gap_to_r2 = round(plan_r2_v - ltp_v, 1)
@@ -9907,7 +9544,7 @@ class ControlPanel:
                     curr_sym = self.symbol_var.get().strip().upper() or "NIFTY"
                     feed.build_next_day_levels(curr_sym)
                     feed.sync_multi_symbol_sheet()
-                    print(f"[EOD UI] ✅ Next-day levels calculated & synced to Multi-Symbol Tracker sheet.")
+                    print("[EOD UI] ✅ Next-day levels calculated & synced to Multi-Symbol Tracker sheet.")
                 except Exception as _nd_err:
                     print(f"[EOD UI] Next-day calculation error: {_nd_err}")
 
@@ -10267,14 +9904,6 @@ class ControlPanel:
         except Exception:
             pass
         return None
-
-    def _update_order_status(self, msg: str):
-        """Older callers: show an order message in the status line."""
-        try:
-            self._set_status(msg, "#ffd700")
-        except Exception:
-            pass
-
 
     def start_feed(self):
         exch   = self.exchange_var.get()

@@ -21,7 +21,6 @@
 # analyst (Claude Opus 5.5, suggestions only; add the Anthropic API key on the dashboard). Installs anthropic.
 # Entry levels (5 Dec): CE BUY / PE BUY at S1 (default), S2, S1 then S2, or off; SELL at R2, R1 or off,
 # set on the glass dashboard (card "Entry levels").
-# With RUN_REPLAY=1 it also replays the last 5 trading days (old rule vs new) into ~/Desktop/replay_s1_continuation.md.
 # Crude Oil (21 Dec): MCX Crude Oil options with the same strategy, in the same dashboard (NIFTY / CRUDE OIL
 # switch in the header; Crude's engine runs next to NIFTY's on port 8781 with its own trades and orders).
 # Every replaced file is backed up first; advanced_strategy* files are moved to the backup.
@@ -86,7 +85,9 @@ if [ ! -f .env ] && [ -f .env.example ]; then
   echo "Created .env: fill in your Angel One / Dhan keys (or copy .env, credentials.json, token.pickle from your other Mac)."
 fi
 # tests/test_feed_failover.py tested a Dhan backup feed that is not in this app: it can only fail.
-for f in run_crude_dashboard.command "Start Crude Oil.bat" nse_feed.py tests/test_nse_feed.py advanced_strategy advanced_strategy_* tests/test_advanced_strategy.py tests/test_feed_failover.py tests/test_buy_at_s1_only.py; do
+# Launch clean-up (22 Dec): old one-off scripts and the old 8055 web dashboard, no longer in the app
+# (order.py placed sample Dhan orders).
+for f in order.py "live_market_data Dhan.py" replay_s1_continuation.py changes_20261007.md web_server.py web run_web.sh tests/test_eod_plan_expiries.py run_crude_dashboard.command "Start Crude Oil.bat" nse_feed.py tests/test_nse_feed.py advanced_strategy advanced_strategy_* tests/test_advanced_strategy.py tests/test_feed_failover.py tests/test_buy_at_s1_only.py; do
   [ -e "$f" ] && mv "$f" "$BK/" && echo "Moved $f to $BK/"
 done
 echo "Installed ${#ALL[@]} files (from GitHub $BRANCH)."
@@ -117,8 +118,3 @@ else
   echo "Dashboard still loading; check the Glass Dashboard Terminal window."
 fi
 
-# 4. Replay the S1 continuation rule on the last 5 trading days (read-only: no trades, no orders).
-if [ "${RUN_REPLAY:-0}" = "1" ]; then   # off by default (it loads the Mac); RUN_REPLAY=1 to run it
-  echo "Replaying the last 5 trading days, old rule vs S1 continuation (a few minutes)..."
-  "$PY" replay_s1_continuation.py 2>&1 | grep -v "^\[S1 CONT\]" | tail -60 || echo "Replay did not finish (the app itself is updated)."
-fi

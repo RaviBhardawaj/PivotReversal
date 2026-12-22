@@ -8,7 +8,7 @@ import os
 import json
 import threading
 from datetime import datetime
-from typing import Dict, List, Any, Optional
+from typing import Dict, Any, Optional
 
 DEFAULT_CONFIG_FILE = "mapped_strikes_config.json"
 

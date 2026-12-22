@@ -32,14 +32,13 @@ placement through Angel One, Dhan or Jainam XTS.
 | `setup_mac.command`, `requirements.txt` | First-time setup on any Mac (packages, SSL certificates, `.env`) |
 | `brokers/` | Order engine and broker adapters (`angel.py`, `dhan.py`, `xts.py`) |
 | `eod_planner.py` | End-of-day planner that builds the next day's pivot plan |
-| `web_server.py`, `web/` | Local web dashboard (bound to localhost; it never places orders) |
 | `glass_server.py`, `glass_dashboard.py`, `headless_tk.py`, `glass_web/`, `run_glass_dashboard.command` | Glass dashboard: the project's own web dashboard on http://127.0.0.1:8780, run on its own |
-| `run_option_chain.command`, `run.sh`, `run_web.sh` | Launchers (macOS / shell) |
+| `run_option_chain.command`, `run.sh` | Launchers (macOS / shell) |
 | `LiveOptionChain.app` | macOS launcher app |
 | `dhan_login.py` | Stand-alone Dhan PIN + TOTP login helper |
-| `entry_logic.md`, `changes_20261007.md` | Strategy notes and change log |
+| `entry_logic.md` | Strategy notes |
 | `Fibonacci_Pivot_Reversal_Strategy.pdf` | Strategy spec |
-| `PIVOT PROJECT FINAL BACKUP/` | Older snapshot uploaded on 2026-10-06 |
+| `tests/`, `run_tests.py` | Automated tests (`python3 run_tests.py`); GitHub runs them on every change |
 
 ## Run it on any Mac (from GitHub)
 
@@ -184,7 +183,7 @@ and does not open or need the Tk launcher window.
   write the same sheet and orders. While the launcher is running, the page shows a warning and
   START and AUTO-TRADE are refused.
 - Only reachable from this Mac (bound to 127.0.0.1). Standard library only, no new packages.
-  `web_server.py` (port 8055) and anything on port 8765 are not affected.
+  Anything on port 8765 is not affected.
 - `GLASS_DASHBOARD_PORT=8790` picks another port; `GLASS_NO_BROWSER=1` stops it opening the browser.
 - Try it without the market: `python3 tests/run_glass_demo.py` (made-up NIFTY data, no login, no orders).
 

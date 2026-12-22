@@ -245,7 +245,7 @@ class DhanAdapter(BrokerAdapter):
             if not self.creds.get("DHAN_ACCESS_TOKEN"):
                 raise BrokerError("no token yet")
             self._req("GET", "/fundlimit")      # cheapest call that proves the token works
-        except BrokerError as be:
+        except BrokerError:
             if not can_generate:
                 raise
             self._new_token()                   # saved token missing or expired → log in again

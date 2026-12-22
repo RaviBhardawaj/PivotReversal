@@ -7,7 +7,6 @@ For each strike in strike_pivot_cache.json it fetches the same day's candle agai
 and recomputes the Fibonacci pivots. Writes level_check_report.csv. Places no orders,
 prints no keys. Run: python3 check_levels.py   (or double-click check_levels.command)"""
 import os, sys, csv, json, time
-from datetime import datetime
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)

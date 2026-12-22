@@ -581,9 +581,42 @@ ENTRY_LEVEL_CHOICES = {"CE": ("S1", "S2", "S1S2", "OFF"), "PE": ("S1", "S2", "S1
 # SELL is Off (and every SELL strike hidden) until it is switched on in Entry levels (AJ, 20 Dec).
 ENTRY_LEVELS_DEFAULT = {"CE": "S1", "PE": "S1", "SELL": "OFF"}
 ENTRY_LEVELS_VERSION = 2      # files written before v2 had SELL on by default: they start with SELL Off
-ENTRY_LEVELS_FILE = os.path.join(BASE_DIR, "entry_levels.json")
+# Each instance keeps its own entry levels (AJ, 22 Dec): the Crude companion (its own DATA_DIR) used
+# to share NIFTY's file, so "BUY S2" set for Crude also made NIFTY enter at S2.
+ENTRY_LEVELS_FILE = os.path.join(DATA_DIR, "entry_levels.json")
 _entry_levels = dict(ENTRY_LEVELS_DEFAULT)
 _entry_levels_mtime = None
+
+
+def _split_entry_levels():
+    """Once: the Crude companion takes a copy of the shared file (it keeps what was set on the Crude
+    dashboard), and NIFTY's own file goes back to BUY at S1 (its trades are from S1)."""
+    shared = os.path.join(BASE_DIR, "entry_levels.json")
+    try:
+        if DATA_DIR != BASE_DIR:
+            if not os.path.exists(ENTRY_LEVELS_FILE) and os.path.exists(shared):
+                os.makedirs(DATA_DIR, exist_ok=True)
+                import shutil as _sh
+                _sh.copy2(shared, ENTRY_LEVELS_FILE)
+            return
+        if os.path.exists(shared):
+            with open(shared) as fh:
+                raw = json.load(fh)
+            if isinstance(raw, dict) and not raw.get("split"):
+                crude = os.path.join(BASE_DIR, "instances", "CRUDEOIL", "entry_levels.json")
+                if not os.path.exists(crude):
+                    os.makedirs(os.path.dirname(crude), exist_ok=True)
+                    with open(crude, "w") as fh:
+                        json.dump({**raw, "split": True}, fh, indent=1)
+                raw.update({"CE": "S1", "PE": "S1", "split": True})
+                with open(shared, "w") as fh:
+                    json.dump(raw, fh, indent=1)
+                print("[ENTRY LEVELS] NIFTY and Crude now keep their own entry levels; NIFTY BUY set to S1")
+    except Exception as e:
+        print(f"[ENTRY LEVELS] split note: {e}")
+
+
+_split_entry_levels()
 
 
 def _clean_entry_levels(d) -> dict:
@@ -633,7 +666,7 @@ def set_entry_levels(d, save: bool = True) -> dict:
     if save:
         tmp = ENTRY_LEVELS_FILE + ".tmp"
         with open(tmp, "w") as fh:
-            json.dump({**new, "v": ENTRY_LEVELS_VERSION}, fh, indent=1)
+            json.dump({**new, "v": ENTRY_LEVELS_VERSION, "split": True}, fh, indent=1)
         os.replace(tmp, ENTRY_LEVELS_FILE)
         try:
             _entry_levels_mtime = os.path.getmtime(ENTRY_LEVELS_FILE)
@@ -2455,6 +2488,7 @@ class ForwardTestTracker:
         self._init_file()
         self._void_early_square_offs()
         self._reopen_trailed_exits()
+        self._closed_from_file()
 
     def set_allowed_expiries(self, expiries):
         """Restrict new entries to these expiries (None or empty = no restriction), and take
@@ -2985,6 +3019,35 @@ class ForwardTestTracker:
             return trade
         return None
 
+    def _closed_from_file(self):
+        """The trade file is the record: a closed trade kept in the saved state but no longer in the
+        file (a row that was redone, AJ 22 Dec) is not shown, and the file's values win."""
+        try:
+            with open(self.filepath, 'r', newline='') as f:
+                rows = {r.get('Trade_ID'): r for r in csv.DictReader(f)}
+        except Exception:
+            return
+        kept = []
+        for c in self._closed_today:
+            r = rows.get(c.get('Trade_ID'))
+            if r is None or str(r.get('Status', '')).strip() != 'CLOSED':
+                print(f"♻️  [FWD TEST] {c.get('Type')} {c.get('Strike')} @ {c.get('Entry_Price')}: "
+                      f"not in the trade file any more, not shown")
+                continue
+            c = dict(c)
+            for k in ('Entry_Time', 'Entry_Price', 'SL', 'Exit_Price', 'Exit_Time', 'Exit_Reason', 'PnL_Pts',
+                      'Trade_High', 'Trade_Low', 'Max_Pts', 'Status'):
+                if r.get(k) not in (None, ''):
+                    c[k] = r[k]
+            kept.append(c)
+        if len(kept) != len(self._closed_today) or kept != self._closed_today:
+            self._closed_today = kept
+            self._seed_closed_cache = None
+            try:
+                self._save_snapshot()
+            except Exception:
+                pass
+
     def _today_closed(self):
         """Today's closed trades: the trade log plus this session's closes (by Trade_ID)."""
         today = datetime.now().strftime('%Y-%m-%d')
@@ -2999,7 +3062,7 @@ class ForwardTestTracker:
         except Exception:
             pass
         for c in self._closed_today:
-            if c.get('Date', today) == today:
+            if c.get('Date', today) == today and c.get('Trade_ID') not in out:
                 out[c.get('Trade_ID')] = c
         return list(out.values())
 

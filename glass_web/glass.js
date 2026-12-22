@@ -124,6 +124,10 @@ function renderOrders(o) {
   $("o-conn").lastElementChild.textContent = o.connected ? "Broker connected" : "Broker not connected";
   $("b-auto").textContent = "AUTO-TRADE: " + (o.auto ? "ON" : "OFF");
   $("b-auto").classList.toggle("autoon", !!o.auto);
+  const test = !!o.test_mode;
+  $("b-mode").textContent = test ? "TEST" : "LIVE";
+  $("b-mode").classList.toggle("test", test);
+  $("test-banner").hidden = !test;
 }
 
 function renderPivots(p) {
@@ -259,7 +263,8 @@ $("mo-place").addEventListener("click", async () => {
   const what = `${body.side} ${body.lots} lot(s) ${r.strike} ${r.type} ${r.exp}\n` +
     (body.order_type === "LIMIT" ? `LIMIT @ ${body.price}` : `MARKET (LTP ${f2(r.ltp)})`) +
     `\nSL at Dhan: ${body.sl || "none"}   Target: ${body.target || "none"}`;
-  if (!(await confirmBox("Send this order to Dhan?", what, "Send order"))) return;
+  const test = !!(S && S.orders && S.orders.test_mode);
+  if (!(await confirmBox(test ? "Place this TEST order (nothing goes to Dhan)?" : "Send this order to Dhan?", what, test ? "Place test order" : "Send order"))) return;
   $("mo-place").disabled = true;
   const res = await api("/api/orders/manual", body);
   res.ok === false ? message("Order not sent", res.error || res.message || "Not sent") : toast(res.message || "Order sent");
@@ -708,10 +713,21 @@ $("b-auto").addEventListener("click", async () => {
   const on = !(S && S.orders && S.orders.auto);
   let r = await api("/api/auto-trade", {on});
   if (r.confirm) {
-    if (!(await confirmBox("Turn on LIVE auto-trading?", r.confirm, "Turn on"))) return;
+    const test = !!(S && S.orders && S.orders.test_mode);
+    if (!(await confirmBox(test ? "Turn on TEST auto-trading (nothing goes to Dhan)?" : "Turn on LIVE auto-trading?", r.confirm, "Turn on"))) return;
     r = await api("/api/auto-trade", {on: true, confirmed: true});
   }
   if (r.ok === false) message("Auto-trade", r.error || r.message || "Not changed"); else toast(r.message || "Done");
+  poll();
+});
+$("b-mode").addEventListener("click", async () => {
+  const test = !(S && S.orders && S.orders.test_mode);
+  let r = await api("/api/orders/mode", {test});
+  if (r.confirm) {
+    if (!(await confirmBox(test ? "Switch to TEST mode?" : "Switch to LIVE mode (real orders)?", r.confirm, test ? "Use TEST" : "Go LIVE"))) return;
+    r = await api("/api/orders/mode", {test, confirmed: true});
+  }
+  if (r.ok === false) message("Mode not changed", r.error || r.message || "Not changed"); else toast(r.message || "Done");
   poll();
 });
 $("b-kill").addEventListener("click", async () => {

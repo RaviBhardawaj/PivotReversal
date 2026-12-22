@@ -56,6 +56,7 @@ DEFAULT_SETTINGS = {
     "smart_execution":   True,     # Best bid/ask execution calculation
     "limit_buffer_pct":  0.5,
     "chase_after_s":     1,        # seconds between entry price steps (mid → half way → ask → cap)
+    "test_mode":         False,    # True: every order is simulated on live prices (brokers/paper.py), nothing to Dhan
     "entry_cap_pct":     2.0,      # never pay more than the price at order time + this % (0 = no cap, MARKET last)
     "product":           "INTRADAY",
     "sl_at_broker":      True,     # place a stop-loss order at the broker
@@ -225,9 +226,9 @@ class OrderEngine:
         self.ws_last = 0.0
 
         self.settings_file = os.path.join(base_dir, "order_settings.json")
-        self.state_file = os.path.join(base_dir, "order_state.json")
         self.settings = dict(DEFAULT_SETTINGS)
         self._load_settings()
+        self.state_file = self._state_path()
 
         self.broker = None
         self.broker_name = ""
@@ -290,6 +291,47 @@ class OrderEngine:
     def _today(self):
         return self.clock().strftime("%Y-%m-%d")
 
+    @property
+    def test_mode(self):
+        return bool(self.settings.get("test_mode"))
+
+    def _state_path(self):
+        # test trades are kept apart, so a test day never mixes with (or closes) live positions
+        return os.path.join(self.base_dir, "order_state_test.json" if self.test_mode else "order_state.json")
+
+    def set_test_mode(self, on):
+        """Switch between LIVE (orders to Dhan) and TEST (simulated on live prices).
+        Refused while any position or order is open. Returns (ok, message)."""
+        on = bool(on)
+        with self._lock:
+            if on == self.test_mode:
+                return True, self.status_msg
+            if any(p["state"] in OPEN_STATES for p in self.positions.values()):
+                return False, "Close the open positions first (mode is not switched with trades running)"
+            self.auto_trade = False
+            self._save_state()
+            self.save_settings({"test_mode": on})
+            self.state_file = self._state_path()
+            self.positions, self.realized_rs, self.recent = {}, 0.0, []
+            self.skipped, self._missing, self._limit_note = {}, {}, ""
+            with self._flock:
+                self._forced = {}
+            self._resume_auto = False
+            self._load_state()
+            self._resume_auto = False          # a mode switch never turns auto-trading on by itself
+            self.broker, self.connected = None, False
+            if self._stream_stop is not None:
+                self._stream_stop.set()
+                self._stream_stop = None
+        ok, msg = self.connect()
+        self.log(f"[ORDERS] Mode: {'TEST (no real orders)' if on else 'LIVE (orders go to Dhan)'}")
+        return ok, msg
+
+    def _paper_quote(self, pos, ltp, bid=0.0, ask=0.0):
+        b = self.broker
+        if b is not None and getattr(b, "is_paper", False):
+            b.quote(pos["inst"].get("inst_id") or pos["inst"].get("token"), ltp, bid, ask)
+
     def _save_state(self):
         try:
             data = {"date": self._today(), "broker": self.broker_name, "auto_trade": self.auto_trade,
@@ -348,6 +390,19 @@ class OrderEngine:
         target = (name or self.settings.get("broker") or "DHAN").upper()
         if target not in ADAPTERS:
             return False, f"Orders go to Dhan only ({BROKER_LABELS.get(target, target)} is not offered)"
+        if self.test_mode:
+            from .paper import PaperBroker
+            adapter = PaperBroker(log=self.log)
+            adapter.login()
+            adapter.seed(self.positions)
+            with self._lock:
+                self.broker, self.broker_name, self.connected = adapter, target, True
+                self.status_msg = "TEST MODE: orders are simulated on live prices, nothing goes to Dhan"
+            self.log(f"[ORDERS] {self.status_msg}")
+            if self._resume_auto:
+                self._resume_auto = False
+                self.set_auto(True, confirmed=True)
+            return True, self.status_msg
         try:
             adapter = ADAPTERS[target](self.creds_for(target), log=self.log, cache_dir=self.base_dir)
             account = adapter.login()
@@ -688,6 +743,7 @@ class OrderEngine:
                 pos["bid"] = float(bid)
             if ask:
                 pos["ask"] = float(ask)
+            self._paper_quote(pos, ltp, bid, ask)
             if pos["state"] != "OPEN" or pos.get("user_exit"):
                 continue
             buy = pos["side"] == "BUY"
@@ -747,6 +803,7 @@ class OrderEngine:
             pos["bid"] = float(bid)
         if ask:
             pos["ask"] = float(ask)
+        self._paper_quote(pos, ltp, bid, ask)
         if pos["state"] != "OPEN":
             return
         want = float(trade.get("SL", 0) or 0)
@@ -860,6 +917,7 @@ class OrderEngine:
             return {
                 "broker": BROKER_LABELS.get(self.broker_name or self.settings["broker"], "-"),
                 "connected": self.connected,
+                "test_mode": self.test_mode,
                 "auto": self.auto_trade,
                 "trades": sum(1 for p in today if p["state"] != "FAILED"),
                 "open": sum(1 for p in today if p["state"] in OPEN_STATES),
@@ -907,7 +965,7 @@ class OrderEngine:
         self.recent.append(row)
         del self.recent[:-50]
         try:
-            self.order_logger(mode=f"LIVE-{self.broker_name}", symbol=inst.get("symbol", ""),
+            self.order_logger(mode=f"{'TEST' if self.test_mode else 'LIVE'}-{self.broker_name}", symbol=inst.get("symbol", ""),
                               opt_type=inst.get("opt_type", ""), strike=inst.get("strike", ""),
                               token=inst.get("token", ""), action=action, qty=qty, price=float(price or 0),
                               order_id=oid, status=status, remark=remark)

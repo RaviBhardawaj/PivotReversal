@@ -28,13 +28,14 @@
 <div class="glass banner" id="launcher-banner" hidden>⚠️ The Python launcher is running. Close it before you start the scanner here, so the feed, sheet and orders aren't doubled.</div>
 <div class="statusbar" id="statusbar"><span class="dot"></span><span id="status-text">Connecting…</span></div>
 
+<div class="test-banner" id="test-banner" hidden>TEST MODE: orders run like live but are simulated on live prices. Nothing goes to Dhan.</div>
 <section class="kpis">
   <div class="kpi spotk"><span id="u-title">Underlying</span><b class="mono" id="u-price">--</b><i class="mono" id="u-dir"></i></div>
   <div class="kpi"><span>Today's P&amp;L</span><b class="mono" id="o-pnl">--</b><i id="o-title">Auto-trade</i></div>
   <div class="kpi"><span>Trades today</span><b class="mono" id="o-trades">--</b><i id="o-limit-l">Loss limit <b class="mono" id="o-limit">--</b></i></div>
   <div class="kpi"><span>Live trades</span><b class="mono" id="k-live">0</b><i>Open orders <b class="mono" id="o-open">--</b></i></div>
   <div class="kpi actions">
-    <button class="btn" id="b-auto">AUTO-TRADE: OFF</button>
+    <div class="row nowrap"><button class="btn grow" id="b-auto">AUTO-TRADE: OFF</button><button class="btn" id="b-mode" title="LIVE: orders go to Dhan. TEST: same orders simulated on live prices, nothing sent.">LIVE</button></div>
     <div class="row nowrap"><button class="btn kill grow" id="b-kill">■ STOP</button><button class="btn" id="b-settings">⚙ Settings</button></div>
     <div class="small" id="o-note"></div>
   </div>

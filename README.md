@@ -51,7 +51,12 @@ bash setup_mac.command          # again: runs the Dhan API check with your keys
 ./run_glass_dashboard.command   # or ./run_option_chain.command
 ```
 
-To update later: `git pull`, then start the app again. Secrets (`.env`, `credentials.json`,
+To update later: `git pull`, then start the app again.
+
+To clean the app folder (keeps the app files from GitHub and all your keys, settings, trades and
+logs; moves everything else to a "Pivot Reversal old files" folder next to it, with `restore.sh`
+to undo, then runs every test):
+`curl -fsSL https://raw.githubusercontent.com/RaviBhardawaj/PivotReversal/main/mac_install/clean_folder.sh | bash` Secrets (`.env`, `credentials.json`,
 `token.pickle`, Dhan token files) stay on the Mac; `.gitignore` keeps them out of GitHub.
 For the Google Sheet log, put your own `credentials.json` (Google OAuth client) next to the app;
 `token.pickle` is created on first login.

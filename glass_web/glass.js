@@ -195,6 +195,87 @@ const fnum = (v) => { const m = String(v ?? "").replace(/,/g, "").match(/-?\d+(?
 const f2 = (v) => v > 0 ? v.toFixed(2) : "-";
 const strikeNum = (v) => String(v ?? "").replace(/[^\d.]/g, "");
 
+// ── Dhan orders: positions with Exit, and the manual order form ──
+function renderPositions(s) {
+  const ps = ((s.orders || {}).positions) || [];
+  $("po-count").textContent = ps.filter((p) => p.can_exit).length;
+  const items = ps.map((p) => ({key: p.id, cls: p.can_exit ? "" : "closed", cells: [
+    {h: `<span class="stk">${esc(p.strike ?? "")}</span><span class="tag ${p.type === "PE" ? "pe" : "ce"}">${esc(p.type || "")}</span> <span class="tag ${p.side === "BUY" ? "buy" : "sell"}">${esc(p.side)}</span><span class="sub">${esc(p.contract)}</span>`, c: "l"},
+    {h: esc(p.source), c: "l small"},
+    {h: `${esc(p.filled || 0)}/${esc(p.qty)}`},
+    {h: f2(p.entry)},
+    {h: `<span class="big">${f2(p.ltp)}</span>`, tick: p.ltp},
+    {h: p.sl ? `${f2(p.sl)}${p.sl_at_broker ? ' <span class="tag tf" title="SL order live at Dhan">Dhan</span>' : ""}` : "-"},
+    {h: p.target ? f2(p.target) : "-"},
+    {h: p.entry ? `<span class="${p.pnl >= 0 ? "up" : "dn"}">${Number(p.pnl).toLocaleString("en-IN", {maximumFractionDigits: 0})}</span>` : "-"},
+    {h: esc(p.state) + (p.reason ? `<span class="sub">${esc(p.reason)}</span>` : "") + (p.note ? `<span class="sub dn">${esc(p.note)}</span>` : ""), c: "l small"},
+    {h: p.can_exit ? `<button class="btn kill sm" data-exit="${esc(p.id)}">Exit</button>` : ""},
+  ]}));
+  syncRows($("po-body"), items, "po", `<tr class="empty"><td colspan="10">No Dhan orders today</td></tr>`);
+}
+
+let MO_ROWS = new Map();     // "expiry|type|strike" -> {ltp, sl, t1, bid, ask}
+function renderManualForm(s) {
+  const o = s.orders || {};
+  const rows = new Map();
+  (s.rows || []).forEach((r) => {
+    const v = r.v || {}, stk = strikeNum(v.Strike);
+    if (!stk || !v.Type) return;
+    const k = `${v.Expiry || ""}|${v.Type}|${stk}`;
+    if (!rows.has(k)) rows.set(k, {exp: v.Expiry || "", type: v.Type, strike: stk, ltp: fnum(v.LTP), sl: fnum(v.SL) || fnum(v.LL), t1: fnum(v.T1)});
+  });
+  MO_ROWS = rows;
+  const sel = $("mo-contract"), cur = sel.value;
+  const keys = [...rows.keys()];
+  const sig = keys.join(",");
+  if (sel.dataset.k !== sig) {
+    sel.dataset.k = sig;
+    sel.innerHTML = keys.map((k) => { const r = rows.get(k); return `<option value="${esc(k)}">${esc(r.strike)} ${esc(r.type)} ${esc(r.exp)}</option>`; }).join("") ||
+      '<option value="">Start the scanner to pick a strike</option>';
+    if (cur && rows.has(cur)) sel.value = cur;
+  }
+  $("mo-lots").max = o.max_lots || 20;
+  const r = rows.get(sel.value);
+  $("mo-hint").textContent = (o.connected ? "" : "Dhan not connected. ") + (r ? `LTP ${f2(r.ltp)}` : "");
+  $("mo-place").disabled = !o.connected || !r;
+  $("mo-price").disabled = $("mo-type").value === "MARKET";
+}
+function fillManual(force) {
+  const r = MO_ROWS.get($("mo-contract").value);
+  if (!r) return;
+  if (force || !$("mo-price").value) $("mo-price").value = r.ltp ? r.ltp.toFixed(2) : "";
+  if (force || !$("mo-sl").value) $("mo-sl").value = r.sl ? r.sl.toFixed(2) : "";
+}
+$("mo-contract").addEventListener("change", () => { fillManual(true); $("mo-target").value = ""; });
+$("mo-type").addEventListener("change", () => { $("mo-price").disabled = $("mo-type").value === "MARKET"; });
+$("mo-contract").addEventListener("focus", () => fillManual(false));
+$("mo-place").addEventListener("click", async () => {
+  const r = MO_ROWS.get($("mo-contract").value);
+  if (!r) return;
+  const body = {type: r.type, strike: r.strike, expiry: r.exp, side: $("mo-side").value,
+    lots: parseInt($("mo-lots").value || "1", 10), order_type: $("mo-type").value,
+    price: parseFloat($("mo-price").value || "0"), sl: parseFloat($("mo-sl").value || "0"),
+    target: parseFloat($("mo-target").value || "0"), ltp: r.ltp};
+  const what = `${body.side} ${body.lots} lot(s) ${r.strike} ${r.type} ${r.exp}\n` +
+    (body.order_type === "LIMIT" ? `LIMIT @ ${body.price}` : `MARKET (LTP ${f2(r.ltp)})`) +
+    `\nSL at Dhan: ${body.sl || "none"}   Target: ${body.target || "none"}`;
+  if (!(await confirmBox("Send this order to Dhan?", what, "Send order"))) return;
+  $("mo-place").disabled = true;
+  const res = await api("/api/orders/manual", body);
+  res.ok === false ? message("Order not sent", res.error || res.message || "Not sent") : toast(res.message || "Order sent");
+  poll();
+});
+$("po-body").addEventListener("click", async (e) => {
+  const b = e.target.closest("[data-exit]"); if (!b) return;
+  const p = (((S || {}).orders || {}).positions || []).find((x) => x.id === b.dataset.exit);
+  const label = p ? `${p.strike} ${p.type} (${p.source}), ${p.filled}/${p.qty} filled` : b.dataset.exit;
+  if (!(await confirmBox("Exit this position now?", `${label}\n\nA pending entry is cancelled, the Dhan SL is cancelled, then the filled quantity is sold.`, "Exit"))) return;
+  b.disabled = true;
+  const res = await api("/api/orders/exit", {id: b.dataset.exit});
+  res.ok === false ? toast(res.error || "Not sent", true) : toast(res.message || "Exit sent");
+  poll();
+});
+
 function rowInfo(r) {
   const v = r.v, tag = r.tag || "", status = String(v.Status || "");
   const buy = /BUY/.test(v.Side || "");
@@ -554,6 +635,7 @@ $("sz-body").addEventListener("click", (e) => {
 function render(s) {
   S = s;
   renderHeader(s); renderControls(s.controls); renderUnderlying(s); renderOrders(s.orders);
+  renderPositions(s); renderManualForm(s);
   renderPivots(s.pivots); renderEntryLevels(s); renderStrikeZones(s); renderFilters(s); renderDash(s); renderTools(s); renderNotes(s);
 }
 
@@ -674,13 +756,14 @@ const ORDER_ROWS = [
   ["Stop-loss order at broker", "check", "sl_at_broker"], ["SL limit gap %", "dec", "sl_limit_gap_pct"],
   ["Trade timeframes", "tf"], ["Take SELL setups (short)", "check", "take_sell_setups"],
   ["Max trades per day", "num", "max_trades"], ["Max loss per day (₹)", "num", "max_loss_rs"],
+  ["Max value per order (₹, 0 = no cap)", "num", "max_order_value"],
 ];
 
 async function openSettings() {
   openModal("m-settings");
   SET = await api("/api/settings");
   if (SET.ok === false) { $("s-bmsg").textContent = SET.error || "Settings not available"; return; }
-  setBroker = SET.broker || "ANGEL";
+  setBroker = SET.broker && SET.brokers[SET.broker] ? SET.broker : "DHAN";
   drawBrokers(); drawOrders(); drawStrikes();
   $("s-bmsg").textContent = SET.status_msg || "";
 }

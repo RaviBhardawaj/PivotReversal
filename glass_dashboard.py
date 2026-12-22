@@ -242,6 +242,9 @@ class GlassDashboard:
             orders["max_trades"] = eng.settings.get("max_trades")
             orders["max_loss_rs"] = eng.settings.get("max_loss_rs")
             orders["lots"] = eng.settings.get("lots")
+            orders["max_lots"] = eng.settings.get("max_lots")
+            orders["buy_only"] = bool(eng.settings.get("option_buying_only", True))
+            orders["positions"] = eng.positions_view()
         except Exception as e:
             orders = {"error": str(e)}
         with self.notes_lock:
@@ -463,6 +466,24 @@ class GlassDashboard:
                                              f"{n} open position(s) are exited at market.\n\nContinue?")}
         eng.kill()
         return {"ok": True, "message": "STOP sent: auto-trading off, open positions exiting"}
+
+    # ── manual Dhan orders and exits ──
+    def manual_order(self, body):
+        """Manual entry from the dashboard: {type, strike, expiry, side, lots, order_type, price, sl, target}."""
+        b = body or {}
+        mgr = self.m.live_order_manager
+        ok, msg, tid = mgr.manual_order(
+            str(b.get("type", "")).upper(), b.get("strike"), str(b.get("expiry", "") or ""),
+            symbol=str(b.get("symbol", "") or ""), side=str(b.get("side", "BUY")).upper(),
+            lots=b.get("lots", 1), order_type=str(b.get("order_type", "LIMIT")).upper(),
+            price=_f(b.get("price")), sl=_f(b.get("sl")), target=_f(b.get("target")),
+            ltp=_f(b.get("ltp")), bid=_f(b.get("bid")), ask=_f(b.get("ask")))
+        return {"ok": ok, "message": ("✅ " if ok else "") + msg, "error": "" if ok else msg, "id": tid}
+
+    def exit_position(self, body):
+        tid = str((body or {}).get("id", ""))
+        ok, msg = self.m.live_order_manager.exit_position(tid, "Manual exit")
+        return {"ok": ok, "message": msg, "error": "" if ok else msg}
 
     def level_source(self, body):
         a = self.app
@@ -713,7 +734,7 @@ class GlassDashboard:
     def save_settings(self, body):
         allowed = {"lots", "lots_15m", "lots_1h", "entry_type", "limit_buffer_pct", "chase_after_s", "product",
                    "sl_at_broker", "sl_limit_gap_pct", "take_sell_setups", "trade_15m", "trade_1h",
-                   "max_trades", "max_loss_rs", "levels", "opt_types", "strike_tf", "symbols", "strikes"}
+                   "max_trades", "max_loss_rs", "max_order_value", "levels", "opt_types", "strike_tf", "symbols", "strikes"}
         new = {k: v for k, v in (body or {}).items() if k in allowed}
         try:
             self.m.live_order_manager.engine.save_settings(new)
@@ -1015,6 +1036,8 @@ def _make_handler(dash):
                 "/api/strike-zones": lambda: dash.strike_zones(body),
                 "/api/auto-trade": lambda: dash.auto_trade(body),
                 "/api/kill": lambda: dash.kill(body),
+                "/api/orders/manual": lambda: dash.manual_order(body),
+                "/api/orders/exit": lambda: dash.exit_position(body),
                 "/api/level-source": lambda: dash.level_source(body),
                 "/api/live-source": lambda: dash.live_source(body),
                 "/api/map-levels": dash.map_levels,

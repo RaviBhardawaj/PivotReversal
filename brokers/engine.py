@@ -1,5 +1,6 @@
 """
-Order engine: turns the strategy's forward-test entries and exits into real broker orders.
+Order engine: turns the strategy's forward-test entries and exits into real Dhan orders, and
+places manual orders from the dashboard. Dhan is the only order broker.
 
 Flow for one trade
   enter()   → checks → LIMIT entry (smart bid/ask price) → after N s unfilled, limit stepped to the
@@ -9,6 +10,16 @@ Flow for one trade
   exit()    → SL order cancelled → marketable LIMIT exit → after N s unfilled, MARKET
   broker SL fills by itself / position closed in the broker app → the trade is closed in the
             forward test on its next tick (pop_forced_close)
+
+Manual orders (dashboard, AUTO-TRADE on or off)
+  manual_enter()  → LIMIT at the given price (rests, never chased) or MARKET → broker SL at the
+            given SL once filled → exit at the target on the first tick that reaches it
+  exit_position() → exit any open position now (manual or strategy); a pending entry is cancelled
+Safety
+  an exit waits for Dhan to confirm the SL cancel before selling (never two exits); a broker SL
+  that gets cancelled/rejected is placed again once while Dhan still holds the position; entries
+  over max_order_value are refused; the safety-net square-off is per contract (NIFTY 15:00,
+  Crude 23:25); a position closed in the Dhan app is noticed within ~20 s and closed here too.
 
 Every broker call runs on one worker thread (never on the tick thread), one call at a time.
 State is saved to order_state.json so an app restart picks up open positions.
@@ -21,10 +32,8 @@ import threading
 import time
 from datetime import datetime, time as dt_time
 
-from .base import (BrokerError, FILLED, PENDING, REJECTED, CANCELLED, tick_round)
-from .angel import AngelAdapter
+from .base import (FILLED, PENDING, REJECTED, CANCELLED, tick_round)
 from .dhan import DhanAdapter
-from .xts import XTSAdapter
 from .smart_execution import smart_execution
 
 try:
@@ -32,11 +41,13 @@ try:
 except ImportError:
     mapped_strikes_mgr = None
 
-ADAPTERS = {"ANGEL": AngelAdapter, "DHAN": DhanAdapter, "XTS": XTSAdapter}
-BROKER_LABELS = {"ANGEL": "Angel One", "DHAN": "Dhan", "XTS": "Jainam XTS"}
+# Orders go to Dhan only (AJ, 22 Dec). Angel One stays a market-data backup (brokers/angel.py) but
+# never places orders; Jainam XTS is no longer offered.
+ADAPTERS = {"DHAN": DhanAdapter}
+BROKER_LABELS = {"DHAN": "Dhan", "ANGEL": "Angel One", "XTS": "Jainam XTS"}
 
 DEFAULT_SETTINGS = {
-    "broker":            "ANGEL",
+    "broker":            "DHAN",
     "lots":              1,        # lots per trade
     "lots_15m":          0,        # 0 = use "lots"
     "lots_1h":           0,        # 0 = use "lots"
@@ -54,6 +65,7 @@ DEFAULT_SETTINGS = {
     "trade_1h":          True,
     "max_trades":        6,
     "max_loss_rs":       5000,
+    "max_order_value":   300000,   # ₹ cap on one entry (price × quantity × multiplier); 0 = no cap
     # strike selection: which of the strategy's strikes get real orders
     # pivot levels per timeframe, e.g. "15M:R1,1H:P" (PN = strikes next to P; a bare "R1" means both)
     "levels":            "15M:R1,15M:R2,15M:S1,15M:S2,15M:P,15M:PN,1H:R1,1H:R2,1H:S1,1H:S2,1H:P,1H:PN",
@@ -130,6 +142,12 @@ def strike_selection_reason(s, trade, inst):
     return ""
 
 ENTRY_CUTOFF = dt_time(15, 0)   # no new entries from 3:00 PM (the strategy squares off then)
+MCX_SQUARE_OFF = dt_time(23, 25)
+
+
+def default_square_off(inst) -> dt_time:
+    """Engine safety-net square-off for a contract: NIFTY / SENSEX 15:00, Crude (MCX) 23:25."""
+    return MCX_SQUARE_OFF if str((inst or {}).get("exchange", "")).upper() == "MCX" else ENTRY_CUTOFF
 
 
 def mcx_qty_in_lots() -> bool:
@@ -167,6 +185,13 @@ def qty_multiplier(inst) -> int:
 OPEN_STATES = ("OPENING", "OPEN", "CLOSING")
 
 
+def _num(v):
+    try:
+        return round(float(v), 2)
+    except (TypeError, ValueError):
+        return None
+
+
 def _now():
     return datetime.now()
 
@@ -174,13 +199,15 @@ def _now():
 class OrderEngine:
     def __init__(self, base_dir, log=print, alert=None, order_logger=None,
                  market_open=None, session_getter=None, env_reader=None, session_relogin=None, clock=_now,
-                 poll_s=1.0, reconcile_s=30.0, start_threads=True, entry_cutoff=None):
+                 poll_s=1.0, reconcile_s=10.0, start_threads=True, entry_cutoff=None, square_off_for=None):
         self.base_dir = base_dir
         self.log = log
         self.alert = alert or (lambda t, m: None)
         self.order_logger = order_logger or (lambda **k: None)
         self.market_open = market_open or (lambda: True)
         self.entry_cutoff = entry_cutoff or (lambda: ENTRY_CUTOFF)   # MCX: 30 min before its close
+        self.square_off_for = square_off_for or default_square_off    # per contract (NIFTY 15:00, MCX 23:25)
+        self.cancel_wait_s = 3.0     # how long an exit waits for Dhan to confirm the SL cancel
         self.session_getter = session_getter
         self.session_relogin = session_relogin
         self.env_reader = env_reader or (lambda k: os.getenv(k, ""))
@@ -226,6 +253,8 @@ class OrderEngine:
             for k, v in saved.items():
                 if k in DEFAULT_SETTINGS:
                     self.settings[k] = v
+            if self.settings.get("broker") not in ADAPTERS:
+                self.settings["broker"] = "DHAN"      # orders go to Dhan only
             if not saved.get("sell_default_v2"):
                 # SELL setups used to be off by default; from 8 Oct they are traded like BUY setups
                 self.settings["take_sell_setups"] = True
@@ -300,58 +329,23 @@ class OrderEngine:
             return bool(self.env_reader("XTS_API_KEY") and self.env_reader("XTS_API_SECRET"))
         return False
 
-    def connect(self, name=None, allow_fallback=True):
-        """Log in to the chosen broker. If the chosen broker (e.g. Angel) fails,
-        automatically falls back to the secondary broker (e.g. Dhan) if configured.
-        Returns (ok, message). Safe to call again."""
-        target = (name or self.settings.get("broker", "ANGEL")).upper()
+    def connect(self, name=None, allow_fallback=False):
+        """Log in to Dhan (the only order broker). Returns (ok, message). Safe to call again.
+        allow_fallback is kept for older callers; orders never fall back to another broker."""
+        target = (name or self.settings.get("broker") or "DHAN").upper()
         if target not in ADAPTERS:
-            return False, f"Unknown broker {target}"
-        with self._lock:
-            if any(p["state"] in OPEN_STATES and p.get("broker") != target for p in self.positions.values()):
-                return False, "Close today's open positions before switching broker"
-
-        def _do_login(b_name):
-            kw = {"cache_dir": self.base_dir} if b_name == "DHAN" else {}
-            ad = ADAPTERS[b_name](self.creds_for(b_name), log=self.log, **kw)
-            acct = ad.login()
-            return ad, acct
-
-        primary_err = None
-        adapter, account = None, ""
+            return False, f"Orders go to Dhan only ({BROKER_LABELS.get(target, target)} is not offered)"
         try:
-            adapter, account = _do_login(target)
-        except (BrokerError, Exception) as e:
-            primary_err = str(e)
-            fallback_target = None
-            if allow_fallback:
-                if target == "ANGEL" and self.has_creds("DHAN"):
-                    fallback_target = "DHAN"
-                elif target == "DHAN" and self.has_creds("ANGEL"):
-                    fallback_target = "ANGEL"
-
-            if fallback_target:
-                self.log(f"[ORDERS] ⚠️ {BROKER_LABELS.get(target, target)} login failed ({primary_err}). Automatically falling back to {BROKER_LABELS.get(fallback_target, fallback_target)}...")
-                try:
-                    adapter, account = _do_login(fallback_target)
-                    target = fallback_target
-                    self.log(f"[ORDERS] ✅ Fallback to {BROKER_LABELS.get(target, target)} successful ({account})")
-                except Exception as fb_err:
-                    err_msg = f"{BROKER_LABELS.get(target, target)} failed ({primary_err}); Fallback {BROKER_LABELS.get(fallback_target, fallback_target)} also failed ({fb_err})"
-                    with self._lock:
-                        self.connected = False
-                        self.status_msg = err_msg
-                    return False, err_msg
-            else:
-                with self._lock:
-                    self.connected = False
-                    self.status_msg = primary_err
-                return False, primary_err
-
+            adapter = ADAPTERS[target](self.creds_for(target), log=self.log, cache_dir=self.base_dir)
+            account = adapter.login()
+        except Exception as e:
+            with self._lock:
+                self.connected = False
+                self.status_msg = str(e)
+            return False, str(e)
         with self._lock:
             self.broker, self.broker_name, self.connected = adapter, target, True
-            fallback_note = f" (fallback from {BROKER_LABELS.get('ANGEL' if target == 'DHAN' else 'DHAN', 'primary')})" if primary_err else ""
-            self.status_msg = f"Connected: {BROKER_LABELS[target]} {account}{fallback_note}"
+            self.status_msg = f"Connected: {BROKER_LABELS[target]} {account}"
             if self.settings.get("broker") != target:
                 self.save_settings({"broker": target})
         self.log(f"[ORDERS] {self.status_msg}")
@@ -365,8 +359,9 @@ class OrderEngine:
     def test_connection(self, name, sample_inst=None):
         """Log in with a broker without switching to it: login, funds, and one instrument lookup."""
         try:
-            kw = {"cache_dir": self.base_dir} if name == "DHAN" else {}
-            ad = ADAPTERS[name](self.creds_for(name), log=self.log, **kw)
+            if name not in ADAPTERS:
+                return False, "Orders go to Dhan only"
+            ad = ADAPTERS[name](self.creds_for(name), log=self.log, cache_dir=self.base_dir)
             account = ad.login()
             lines = [f"Login OK ({account})"]
             f = ad.funds()
@@ -483,8 +478,161 @@ class OrderEngine:
                 "exit_oid": "", "exit_tag": "", "exit_px": 0.0, "exit_reason": "", "exit_tries": 0,
                 "exit_placed_at": 0.0, "exit_chased": False, "note": "",
             }
+            why = self._value_block(pos["signal_px"] or pos["ask"], pos["qty"], pos["mult"])
+            if why:
+                self.skipped[tid] = why
+                self.log(f"[ORDERS] No order for {inst.get('tsym')}: {why}")
+                self._record({"inst": inst}, trade.get("Action", ""), 0, trade.get("Entry_Price", 0),
+                             "-", "NO ORDER", f"{why} | {trade.get('Timeframe', '')}")
+                return
             self.positions[tid] = pos
         self._job_enter(pos)
+
+    def _value_block(self, px, qty, mult=1):
+        """Why an entry of qty at px is over the max order value, or ''."""
+        cap = float(self.settings.get("max_order_value") or 0)
+        val = float(px or 0) * int(qty or 0) * int(mult or 1)
+        if cap > 0 and val > cap:
+            return f"order value ₹{val:,.0f} over the ₹{cap:,.0f} cap"
+        return ""
+
+    # ════════════════════════════════════════════════════════
+    # manual orders (dashboard): LIMIT or MARKET entry, exit any position
+    # ════════════════════════════════════════════════════════
+    def manual_enter(self, inst, side="BUY", lots=1, order_type="LIMIT", price=0.0, sl=0.0, target=0.0):
+        """One manual entry on Dhan, independent of AUTO-TRADE. inst as for enter(); price for LIMIT
+        (MARKET uses inst['ltp'] for checks); sl places a broker stop-loss once filled; target exits
+        on the first tick at or beyond it. Returns (ok, message, trade_id)."""
+        side, otype = str(side or "BUY").upper(), str(order_type or "LIMIT").upper()
+        s = self.settings
+        try:
+            lots, price, sl, target = int(lots), float(price or 0), float(sl or 0), float(target or 0)
+        except (TypeError, ValueError):
+            return False, "Lots, price, SL and target must be numbers", ""
+        ref = price if otype == "LIMIT" else float(inst.get("ltp") or inst.get("ask") or 0)
+        why = ""
+        if not self.connected or self.broker is None:
+            why = "Dhan not connected"
+        elif side not in ("BUY", "SELL"):
+            why = "Side must be BUY or SELL"
+        elif side == "SELL" and s.get("option_buying_only", True):
+            why = "Option buying only: short selling disabled"
+        elif otype not in ("LIMIT", "MARKET"):
+            why = "Order type must be LIMIT or MARKET"
+        elif otype == "LIMIT" and price <= 0:
+            why = "Enter a limit price"
+        elif not inst.get("lot_size") or int(inst["lot_size"]) <= 0:
+            why = "Lot size unknown for this contract"
+        elif lots < 1 or lots > int(s["max_lots"]):
+            why = f"Lots must be 1 to {s['max_lots']}"
+        elif not self.market_open():
+            why = "Market closed"
+        elif self.realized_rs <= -abs(float(s["max_loss_rs"])):
+            why = f"Max loss ₹{s['max_loss_rs']} for today reached"
+        elif sl > 0 and ref > 0 and ((side == "BUY" and sl >= ref) or (side == "SELL" and sl <= ref)):
+            why = f"SL {sl:g} is on the wrong side of the price {ref:g}"
+        elif target > 0 and ref > 0 and ((side == "BUY" and target <= ref) or (side == "SELL" and target >= ref)):
+            why = f"Target {target:g} is on the wrong side of the price {ref:g}"
+        if not why:
+            why = self._value_block(ref, order_qty(inst, lots), qty_multiplier(inst))
+        if why:
+            return False, why, ""
+        with self._lock:
+            tid = "M" + self._tag("M")
+            pos = {
+                "trade_id": tid, "date": self._today(), "broker": self.broker_name, "manual": True,
+                "inst": dict(inst), "side": side, "qty": order_qty(inst, lots), "lots": lots,
+                "mult": qty_multiplier(inst), "timeframe": "Manual", "signal_px": ref, "sl_want": sl,
+                "target": target, "manual_type": otype, "manual_px": price,
+                "bid": float(inst.get("bid") or 0), "ask": float(inst.get("ask") or 0), "last_ltp": float(inst.get("ltp") or 0),
+                "state": "OPENING", "entry_oid": "", "entry_tag": self._tag("E"), "entry_px": 0.0,
+                "filled": 0, "placed_at": time.time(), "chased": False, "chase_steps": 0, "chased_at": 0.0,
+                "sl_oid": "", "sl_tag": "", "sl_trigger": 0.0,
+                "exit_oid": "", "exit_tag": "", "exit_px": 0.0, "exit_reason": "", "exit_tries": 0,
+                "exit_placed_at": 0.0, "exit_chased": False, "note": "",
+            }
+            self.positions[tid] = pos
+        self._jobs.put(("enter", tid))
+        self.log(f"[ORDERS] Manual {side} {inst.get('tsym')} x{pos['qty']} {otype} {price or ''} queued")
+        return True, f"{side} {lots} lot(s) {inst.get('tsym') or ''} {otype}{f' @ {price:g}' if otype == 'LIMIT' else ''} sent", tid
+
+    def exit_position(self, trade_id, reason="Manual exit"):
+        """Exit one position now (manual or auto): a pending entry is cancelled, the broker SL is
+        cancelled (confirmed), then the filled quantity is sold. The forward test closes the trade too."""
+        pos = self.positions.get(trade_id)
+        if not pos or pos["state"] not in ("OPENING", "OPEN"):
+            return False, "No open position with that ID"
+        pos["user_exit"] = True
+        self._jobs.put(("exit_req", (trade_id, reason, float(pos.get("last_ltp") or 0),
+                                     float(pos.get("bid") or 0), float(pos.get("ask") or 0))))
+        return True, f"Exit sent for {pos['inst'].get('tsym') or trade_id}"
+
+    def on_contract_tick(self, symbol, opt_type, strike, expiry, ltp, bid=0.0, ask=0.0):
+        """Every watched-strike tick. Cheap when there is no open manual position. Keeps manual
+        positions' prices fresh and exits one at its target (or at its SL when no broker SL is live)."""
+        if not self._manual_open or ltp <= 0:
+            return
+        for pos in list(self.positions.values()):
+            if not pos.get("manual") or pos["state"] not in ("OPENING", "OPEN"):
+                continue
+            i = pos["inst"]
+            if str(i.get("opt_type")) != str(opt_type) or _num(i.get("strike")) != _num(strike):
+                continue
+            if expiry and i.get("expiry") and str(i.get("expiry")).upper() != str(expiry).upper():
+                continue
+            if symbol and i.get("symbol") and str(i.get("symbol")).upper() != str(symbol).upper():
+                continue
+            pos["last_ltp"] = float(ltp)
+            if bid:
+                pos["bid"] = float(bid)
+            if ask:
+                pos["ask"] = float(ask)
+            if pos["state"] != "OPEN" or pos.get("user_exit"):
+                continue
+            buy = pos["side"] == "BUY"
+            tgt, sl = float(pos.get("target") or 0), float(pos.get("sl_want") or 0)
+            reason = ""
+            if tgt and ((buy and ltp >= tgt) or (not buy and ltp <= tgt)):
+                reason = "Target hit (manual)"
+            elif sl and not pos["sl_oid"] and ((buy and ltp <= sl) or (not buy and ltp >= sl)):
+                reason = "SL hit (manual)"
+            if reason:
+                pos["user_exit"] = True
+                self._jobs.put(("exit_req", (pos["trade_id"], reason, float(ltp), float(bid or 0), float(ask or 0))))
+
+    @property
+    def _manual_open(self):
+        try:
+            return any(p.get("manual") and p["state"] in ("OPENING", "OPEN") for p in self.positions.values())
+        except RuntimeError:
+            return True
+
+    def positions_view(self):
+        """Today's positions for the dashboard, newest first."""
+        out = []
+        for p in sorted(list(self.positions.values()), key=lambda q: q.get("placed_at", 0), reverse=True):
+            if p.get("date") != self._today():
+                continue
+            i = p["inst"]
+            ltp = float(p.get("last_ltp") or 0)
+            pnl = 0.0
+            if p["state"] == "OPEN" and ltp and p["entry_px"]:
+                pnl = (1 if p["side"] == "BUY" else -1) * (ltp - p["entry_px"]) * p["filled"] * p.get("mult", 1)
+            elif p["state"] == "CLOSED" and p["exit_px"] and p["entry_px"]:
+                pnl = (1 if p["side"] == "BUY" else -1) * (p["exit_px"] - p["entry_px"]) * p["filled"] * p.get("mult", 1)
+            out.append({
+                "id": p["trade_id"], "contract": i.get("tsym") or f"{i.get('symbol', '')} {i.get('strike', '')} {i.get('opt_type', '')}",
+                "symbol": i.get("symbol", ""), "strike": i.get("strike"), "type": i.get("opt_type"), "expiry": i.get("expiry", ""),
+                "source": "Manual" if p.get("manual") else (p.get("timeframe") or "Auto"),
+                "side": p["side"], "qty": p["qty"], "lots": p.get("lots"), "filled": p["filled"],
+                "entry": round(float(p["entry_px"] or 0), 2), "ltp": round(ltp, 2),
+                "sl": round(float(p.get("sl_trigger") or p.get("sl_want") or 0), 2),
+                "sl_at_broker": bool(p.get("sl_oid")), "target": float(p.get("target") or 0),
+                "exit": round(float(p.get("exit_px") or 0), 2), "reason": p.get("exit_reason", ""),
+                "state": self.order_status_for(p["trade_id"]), "can_exit": p["state"] in ("OPENING", "OPEN"),
+                "pnl": round(pnl, 2), "note": p.get("note", ""),
+            })
+        return out
 
     def on_tick(self, trade, ltp=0.0, bid=0.0, ask=0.0):
         """Cheap; called every tick for an open trade. Moves the broker SL when the strategy trails it."""
@@ -670,7 +818,10 @@ class OrderEngine:
         bid = pos.get("bid", 0.0)
         ask = pos.get("ask", 0.0)
 
-        if s.get("smart_execution", True) or s.get("entry_type") in ("SMART_LIMIT", "LIMIT"):
+        if pos.get("manual"):
+            otype = pos["manual_type"]
+            price = pos["manual_px"] if otype == "LIMIT" else 0.0
+        elif s.get("smart_execution", True) or s.get("entry_type") in ("SMART_LIMIT", "LIMIT"):
             otype, price, rationale = smart_execution.compute_buy_entry_price(ltp=ltp, bid=bid, ask=ask, signal_ep=px)
             pos["exec_rationale"] = rationale
             self.log(f"[SMART-EXEC] {pos['inst'].get('tsym')} Entry: {rationale}")
@@ -724,6 +875,15 @@ class OrderEngine:
         if (pos["side"] == "BUY" and trig >= ltp) or (pos["side"] == "SELL" and trig <= ltp):
             pos["note"] = "SL already crossed; app exits on the next tick"
             return
+        if pos.get("sl_replaced"):
+            # a re-placed SL: only while Dhan still holds the position (a pending SELL with no
+            # position would open a short if it triggered)
+            try:
+                held = self.broker.positions()
+            except Exception:
+                held = {}
+            if not held.get(str(pos["inst"].get("inst_id", pos["inst"].get("token")))):
+                return
         exit_side = "SELL" if pos["side"] == "BUY" else "BUY"
         pos["sl_tag"] = self._tag("S")
         try:
@@ -777,20 +937,42 @@ class OrderEngine:
             pos["state"] = "CLOSED"
             self._record(pos, pos["side"], pos["qty"], 0, pos["entry_oid"] or "-", "CANCELLED",
                          f"entry cancelled ({pos['exit_reason']})")
+            if pos.get("user_exit") and not pos.get("manual"):
+                self._force_close(pos, pos.get("last_ltp") or pos["signal_px"], pos["exit_reason"])
             return
-        # 2. broker SL already filled? then nothing to send
+        # 2. broker SL: cancel it and WAIT for Dhan to confirm before sending the exit, so the
+        #    position is never sold twice (SL fill + exit). Already filled = closed by the SL.
         if pos["sl_oid"]:
             st = book.get(pos["sl_oid"])
-            if st and st.status == PENDING:
+            if st is None or st.status == PENDING:
                 try:
                     b.cancel(pos["sl_oid"], pos["inst"], pos["sl_tag"])
-                except Exception:
-                    pass
-                st = self._safe_orders().get(pos["sl_oid"])
+                except Exception as e:
+                    self.log(f"[ORDERS] SL cancel {pos['sl_oid']} raised {e}; checking its status")
+                st = self._wait_final(pos["sl_oid"])
             if st and st.status == FILLED:
                 return self._closed_by_sl(pos, st)
+            if st is None or st.status == PENDING:
+                pos["sl_cancel_tries"] = int(pos.get("sl_cancel_tries", 0)) + 1
+                if pos["sl_cancel_tries"] < 3:
+                    self.log(f"⚠️ [ORDER] SL cancel not confirmed for {pos['inst'].get('tsym')}; exit held, retrying")
+                    self._jobs.put(("exit", pos["trade_id"]))
+                else:
+                    pos["note"] = "SL cancel not confirmed: broker SL still live, exit held. Check Dhan."
+                    self.alert(f"🚨 EXIT HELD {pos['inst'].get('tsym')}", "Broker SL still live; close it in Dhan if needed")
+                return
             pos["sl_oid"] = ""
         self._send_exit(pos)
+
+    def _wait_final(self, oid, timeout=None):
+        """Re-read an order until it is no longer pending (or the wait ends). Returns its status."""
+        timeout = self.cancel_wait_s if timeout is None else timeout
+        end = time.time() + timeout
+        st = self._safe_orders().get(oid)
+        while (st is None or st.status == PENDING) and time.time() < end:
+            time.sleep(0.25)
+            st = self._safe_orders().get(oid)
+        return st
 
     def _send_exit(self, pos):
         exit_side = "SELL" if pos["side"] == "BUY" else "BUY"
@@ -902,7 +1084,7 @@ class OrderEngine:
                     # a second one (another chase_after_s later) converts it to MARKET.
                     steps = int(pos.get("chase_steps", 1 if pos.get("chased") else 0))
                     last = pos.get("chased_at") or pos["placed_at"]
-                    if pos["state"] == "OPENING" and steps < 2 \
+                    if pos["state"] == "OPENING" and steps < 2 and not pos.get("manual") \
                             and self.settings["entry_type"] in ("LIMIT", "SMART_LIMIT") \
                             and now - last >= float(self.settings["chase_after_s"]):
                         pos["chased"], pos["chase_steps"], pos["chased_at"] = True, steps + 1, now
@@ -915,6 +1097,9 @@ class OrderEngine:
                         pos["sl_oid"] = ""
                         pos["note"] = f"Broker SL {st.status.lower()} ({st.message}); app watches the SL"
                         self.log(f"⚠️ [ORDER] {pos['note']}")
+                        if int(pos.get("sl_replaced", 0)) < 1 and self.settings["sl_at_broker"]:
+                            pos["sl_replaced"] = int(pos.get("sl_replaced", 0)) + 1
+                            self._jobs.put(("place_sl", pos["trade_id"]))
                 elif pos["state"] == "CLOSING" and pos["exit_oid"]:
                     st = book.get(pos["exit_oid"])
                     if st and st.status == FILLED:
@@ -923,7 +1108,8 @@ class OrderEngine:
                         self._book_pnl(pos)
                         self._record(pos, "SELL" if pos["side"] == "BUY" else "BUY", pos["filled"],
                                      pos["exit_px"], pos["exit_oid"], "EXIT FILLED", pos["exit_reason"])
-                        if pos["exit_reason"] in ("Kill switch", "EOD 3PM (engine)"):
+                        if pos["exit_reason"] in ("Kill switch", "EOD 3PM (engine)") or \
+                                (pos.get("user_exit") and not pos.get("manual")):
                             self._force_close(pos, pos["exit_px"], pos["exit_reason"])
                     elif st and st.status in (CANCELLED, REJECTED):
                         self._record(pos, "EXIT", pos["filled"], 0, pos["exit_oid"], "EXIT REJECTED", st.message)
@@ -937,12 +1123,12 @@ class OrderEngine:
                         pos["exit_chased"] = True
                         self._jobs.put(("chase", pos["trade_id"]))
             # safety net: 3 PM square-off of anything the strategy did not close
-            if self.clock().time() >= ENTRY_CUTOFF:
-                for pos in live:
-                    if pos["state"] in ("OPENING", "OPEN"):
-                        pos["exit_reason"] = "EOD 3PM (engine)"
-                        pos["state"] = "CLOSING"
-                        self._jobs.put(("exit", pos["trade_id"]))
+            now_t = self.clock().time()
+            for pos in live:
+                if pos["state"] in ("OPENING", "OPEN") and now_t >= self.square_off_for(pos["inst"]):
+                    pos["exit_reason"] = "EOD 3PM (engine)"   # name kept: the forward test matches it
+                    pos["state"] = "CLOSING"
+                    self._jobs.put(("exit", pos["trade_id"]))
             self._save_state()
 
     def _sync_with_broker(self, startup=False):

@@ -8,7 +8,7 @@ from brokers.base import BrokerAdapter, BrokerError, OrderStatus, FILLED, PENDIN
 
 
 class FakeBroker(BrokerAdapter):
-    name = "ANGEL"
+    name = "DHAN"
     env_keys = []
     def __init__(self, creds, log=print, **kw):
         super().__init__(creds, log)
@@ -75,7 +75,7 @@ def make(tmp, clock, settings=None):
         env_keys = []
         def __new__(cls, creds, log=print, **kw):
             return FB.setdefault("b", FakeBroker(creds, log))
-    E.ADAPTERS["ANGEL"] = F
+    E.ADAPTERS["DHAN"] = F
     if settings:
         json.dump(settings, open(os.path.join(tmp, "order_settings.json"), "w"))
     logs, alerts, olog = [], [], []

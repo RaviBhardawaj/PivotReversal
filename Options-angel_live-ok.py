@@ -4771,6 +4771,9 @@ CATCH_UP_NOTE = "CAUGHT UP: entry {t} before START (rule replay of 1-min candles
 # not fire today (price never swept the level), is also added to the live trades from that entry
 # price: SL = S3, targets as for the level, no broker order. False = only setups that fired.
 CATCH_UP_ABOVE_ENTRY = True
+# Exchanges where an above-entry catch-up needs a minute that traded at the entry price (NIFTY);
+# Crude (MCX) is still added from its entry level when it is already above it (AJ, 21 Dec).
+ABOVE_ENTRY_TOUCH_EXCHANGES = {"NFO", "BFO"}
 ABOVE_ENTRY_NOTE = "ADDED ABOVE ENTRY at START {t} (no sweep today, SL at the LL, no broker order)"
 
 
@@ -6506,8 +6509,14 @@ class FeedEngine:
                 lvl, entry, s3_px, tg = plan
                 # from the first minute that traded at/above the entry (the open when it opened above)
                 _warm = _t_add(market_open_time(), ENTRY_WARMUP_MIN)     # not in the opening minute
-                fire_i = next((i for i, b in enumerate(bars) if b[0].time() >= _warm
-                               and (b[4] >= entry or b[1] >= entry)), None)
+                if str(getattr(self, "exchange", "") or ACTIVE_EXCHANGE).upper() in ABOVE_ENTRY_TOUCH_EXCHANGES:
+                    # NIFTY (AJ, 22 Dec): only a minute that really traded AT the entry price counts;
+                    # a strike that stayed above its entry gets no trade at a price it never had
+                    fire_i = next((i for i, b in enumerate(bars) if b[0].time() >= _warm
+                                   and b[3] <= entry <= b[2] and b[4] >= entry), None)
+                else:
+                    fire_i = next((i for i, b in enumerate(bars) if b[0].time() >= _warm
+                                   and (b[4] >= entry or b[1] >= entry)), None)
                 if fire_i is None:
                     continue
                 sl_px = above_entry_sl(bars, fire_i, entry, s3_px)   # the LL, as the live setups

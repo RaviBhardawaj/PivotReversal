@@ -107,11 +107,17 @@ foc = {"all_4": [25900], "buy_pairs": [("CE", 25900)]}
 f.focus_15m, f.focus_1h = foc, {}
 f.daily_focus = {"15M": foc, "1H": {}, "focus_pairs": [("CE", 25900)]}
 LL = round(S3 - 10, 2)
+# stays above its entry all day (gap above S1): NO trade at a price it never traded (22 Dec)
+above = [(datetime(2026, 12, 21, 9, 15), 240, 241, 230, 235)] + \
+        [(datetime(2026, 12, 21, 10, i), 300, 302, 299, 301) for i in range(20)]
+check(f.catch_up_missed_entries("NIFTY", now=NOW, fetch_bars=lambda *a: above) == [],
+      "NIFTY strike that never traded at its entry price: no catch-up trade")
 bars = [(datetime(2026, 12, 21, 9, 15), 240, 241, LL, 300)] + \
-       [(datetime(2026, 12, 21, 10, i), 300, 302, 299, 301) for i in range(20)]
+       [(datetime(2026, 12, 21, 10, i), 300, 302, 299, 301) for i in range(20)] + \
+       [(datetime(2026, 12, 21, 11, 0), 200, 201, S1 - 0.5, S1 + 1)]          # trades AT the entry at 11:00
 done = f.catch_up_missed_entries("NIFTY", now=NOW, fetch_bars=lambda *a: bars)
 c = done[0] if done else {}
-check(c.get("Initial_SL") == LL and c.get("Initial_SL") != round(S3, 2),
+check(c.get("Initial_SL") == LL and c.get("Initial_SL") != round(S3, 2) and str(c.get("Entry_Time", "")).startswith("11:00"),
       f"NIFTY above-entry BUY: SL = LL {LL}, not S3 {S3:.2f} ({c.get('Initial_SL')})")
 
 # 5. NIFTY squares off at 15:00 (Crude at 23:25)

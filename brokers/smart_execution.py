@@ -56,15 +56,12 @@ class SmartPriceCalculator:
         spread_pts = round(ask - bid, 2)
         spread_pct = round((spread_pts / ask * 100.0), 2) if ask > 0 else 0.0
 
-        # 2. Tight Spread: Hit Ask directly for instantaneous fill
-        if spread_pts <= self.tight_spread_threshold_pts or spread_pct <= self.tight_spread_threshold_pct:
-            return "LIMIT", tick_round(ask), f"Tight spread ({spread_pts:.2f} pts): Limit @ Best Ask ({ask:.2f})"
-
-        # 3. Wide Spread: Quote near midpoint / above best bid to save slippage
-        # Price at midpoint, rounded to tick
+        # 2. Always start at the average of bid and ask (AJ, 22 Dec): the spread is not paid to the
+        #    market makers. A one-tick spread rounds to the ask, so those fill at once anyway; an
+        #    unfilled order is stepped toward the ask by OrderEngine._job_chase every chase_after_s.
         midpoint = (bid + ask) / 2.0
         smart_px = tick_round(min(ask, max(bid + 0.05, midpoint)))
-        return "LIMIT", smart_px, f"Wide spread ({spread_pts:.2f} pts): Smart Midpoint Limit ({smart_px:.2f}) [Bid:{bid:.2f} Ask:{ask:.2f}]"
+        return "LIMIT", smart_px, f"Mid price ({smart_px:.2f}) [Bid:{bid:.2f} Ask:{ask:.2f} spread {spread_pts:.2f}/{spread_pct:.1f}%]"
 
     def compute_sell_exit_price(
         self,

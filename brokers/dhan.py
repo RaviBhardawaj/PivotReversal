@@ -12,6 +12,7 @@ from .base import (BrokerAdapter, BrokerError, OrderStatus, FILLED, PENDING, REJ
 API = "https://api.dhan.co/v2"
 AUTH_URL = "https://auth.dhan.co/app/generateAccessToken"   # PIN + TOTP login (same call as dhan_login.py)
 SCRIP_URL = "https://images.dhan.co/api-data/api-scrip-master.csv"
+ORDER_WS_URL = "wss://api-order-update.dhan.co"     # live order updates (same as dhanhq's OrderUpdate)
 
 _TYPE = {"MARKET": "MARKET", "LIMIT": "LIMIT", "SL": "STOP_LOSS", "SL-M": "STOP_LOSS_MARKET"}
 _PRODUCT = {"INTRADAY": "INTRADAY", "CARRY": "MARGIN"}
@@ -253,6 +254,69 @@ class DhanAdapter(BrokerAdapter):
         self.connected = True
         self.account = str(self.creds.get("DHAN_CLIENT_ID"))
         return self.account
+
+    # ── speed: warm-up, keep-alive and live order updates ───
+    def warm(self):
+        """Load the contract list now (not on the first order) and open the HTTPS connection."""
+        self._load_index()
+        return True
+
+    def keepalive(self):
+        """Cheap call that keeps the pooled HTTPS connection to Dhan open (no TLS handshake on the
+        next order) and proves the token still works. Returns available funds (or None)."""
+        return self.funds()
+
+    def order_stream(self, on_update, stop, log=None):
+        """Blocking: listen to Dhan's order-update WebSocket and call on_update(data) for every
+        order alert. Reconnects until stop (a threading.Event) is set. Order state is always read
+        back from the REST order book; this only says "something changed, look now"."""
+        import json
+        import time
+        log = log or self.log
+        try:
+            import websocket
+        except Exception:
+            log("[ORDERS] Live order updates off (websocket-client not installed); polling only")
+            return
+        sslopt = None
+        try:
+            import certifi, ssl
+            sslopt = {"cert_reqs": ssl.CERT_REQUIRED, "ca_certs": certifi.where()}
+        except Exception:
+            pass
+        wait = 1.0
+        while not stop.is_set():
+            def on_open(ws):
+                log("[ORDERS] Dhan live order updates: CONNECTED (fills are seen at once)")
+                self._headers()                  # picks up a refreshed token
+                ws.send(json.dumps({"LoginReq": {"MsgCode": 42,
+                                                 "ClientId": str(self.creds.get("DHAN_CLIENT_ID", "")),
+                                                 "Token": str(self.creds.get("DHAN_ACCESS_TOKEN", ""))},
+                                    "UserType": "SELF"}))
+
+            def on_message(ws, msg):
+                try:
+                    d = json.loads(msg)
+                except Exception:
+                    return
+                if isinstance(d, dict) and d.get("Type") == "order_alert":
+                    try:
+                        on_update(d.get("Data") or {})
+                    except Exception as e:
+                        log(f"[ORDERS] order update handler: {e}")
+
+            started = time.time()
+            try:
+                app = websocket.WebSocketApp(ORDER_WS_URL, on_open=on_open, on_message=on_message)
+                self._order_ws = app
+                app.run_forever(ping_interval=20, ping_timeout=10, sslopt=sslopt)
+            except Exception as e:
+                log(f"[ORDERS] order update feed: {type(e).__name__}: {e}")
+            if stop.is_set():
+                break
+            log("[ORDERS] Dhan live order updates: DISCONNECTED, using the 0.5 s order check; reconnecting")
+            wait = 1.0 if time.time() - started > 60 else min(wait * 2, 30.0)
+            stop.wait(wait)
 
     def funds(self):
         d = self._req("GET", "/fundlimit")

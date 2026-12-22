@@ -203,7 +203,7 @@ function renderPositions(s) {
     {h: `<span class="stk">${esc(p.strike ?? "")}</span><span class="tag ${p.type === "PE" ? "pe" : "ce"}">${esc(p.type || "")}</span> <span class="tag ${p.side === "BUY" ? "buy" : "sell"}">${esc(p.side)}</span><span class="sub">${esc(p.contract)}</span>`, c: "l"},
     {h: esc(p.source), c: "l small"},
     {h: `${esc(p.filled || 0)}/${esc(p.qty)}`},
-    {h: f2(p.entry)},
+    {h: f2(p.entry) + (p.fill_ms != null && p.entry ? `<span class="sub" title="signal to order sent, order sent to fill, price paid vs the signal">${esc(p.send_ms ?? 0)}+${esc(p.fill_ms)} ms${p.slip != null && !p.manual ? ` · ${p.slip >= 0 ? "+" : ""}${Number(p.slip).toFixed(2)}` : ""}</span>` : "")},
     {h: `<span class="big">${f2(p.ltp)}</span>`, tick: p.ltp},
     {h: p.sl ? `${f2(p.sl)}${p.sl_at_broker ? ' <span class="tag tf" title="SL order live at Dhan">Dhan</span>' : ""}` : "-"},
     {h: p.target ? f2(p.target) : "-"},
@@ -778,7 +778,8 @@ const HINTS = {XTS_ROOT_URL: "blank = Jainam (https://jtrade.jainam.in:5000)", X
 const ORDER_ROWS = [
   ["Lots per trade", "num", "lots"], ["Lots for 15M (0 = same)", "num", "lots_15m"], ["Lots for 1H (0 = same)", "num", "lots_1h"],
   ["Entry order", "radio", "entry_type", [["SMART_LIMIT", "Smart limit (bid/ask)"], ["LIMIT", "Limit, then market"], ["MARKET", "Market"]]],
-  ["Limit buffer %", "dec", "limit_buffer_pct"], ["Go to market after (s)", "num", "chase_after_s"],
+  ["Limit buffer %", "dec", "limit_buffer_pct"], ["Price step every (s)", "dec", "chase_after_s"],
+  ["Max pay above order-time price % (0 = MARKET last)", "dec", "entry_cap_pct"],
   ["Product", "radio", "product", [["INTRADAY", "Intraday"], ["CARRY", "Carry"]]],
   ["Stop-loss order at broker", "check", "sl_at_broker"], ["SL limit gap %", "dec", "sl_limit_gap_pct"],
   ["Trade timeframes", "tf"], ["Take SELL setups (short)", "check", "take_sell_setups"],

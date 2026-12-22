@@ -153,7 +153,16 @@ is never sold twice; one closed in the Dhan app is picked up within about 20 sec
 strategy too), a manual position's target, or the price of a manual LIMIT entry that has not
 filled. **T5 runner** (on by default, ⚙ Settings → Orders): when a strategy trade reaches T5, half
 its lots are sold and the rest keeps running with its Dhan SL moved up to T4 (a 1-lot trade keeps
-running with the SL at T4); the SL quantity is cut before the half is sold. Use ⚙ Settings to
+running with the SL at T4); the SL quantity is cut before the half is sold.
+**Entry price (Smart limit):** a strategy entry starts at the average of bid and ask, so the
+spread is not paid. If it has not filled after 1 second it moves half way to the ask, then to the
+ask, and finally to the cap: never more than 2% above the price when the order went out (⚙ Settings
+→ Orders, "Max pay above order-time price %"; 0 = old behaviour, MARKET at the end). If the price
+runs past the cap the entry is cancelled and the trade shows "Not filled (price cap)"; a part fill
+stays open with its SL. Dhan's live order-update feed tells the app about a fill at once (polling
+every 0.5 s stays as a backup), the contract list loads at connect, and the Dhan connection is
+kept warm. Each position shows its speed under the entry price: signal → sent + sent → fill in ms,
+and the price paid against the signal. Use ⚙ Settings to
 pick the broker, test the connection and set lots, order type and daily limits (default: max 6 trades,
 max ₹5,000 loss per day, SELL setups off, SL placed at the broker). The Strikes tab picks which
 strategy strikes get real orders: pivot levels (R1, R2, S1, S2, P, next to P), CE/PE, 15M/1H match,

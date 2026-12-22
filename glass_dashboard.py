@@ -741,7 +741,7 @@ class GlassDashboard:
     def save_settings(self, body):
         allowed = {"lots", "lots_15m", "lots_1h", "entry_type", "limit_buffer_pct", "chase_after_s", "product",
                    "sl_at_broker", "sl_limit_gap_pct", "take_sell_setups", "trade_15m", "trade_1h",
-                   "max_trades", "max_loss_rs", "max_order_value", "t5_runner", "levels", "opt_types", "strike_tf", "symbols", "strikes"}
+                   "max_trades", "max_loss_rs", "max_order_value", "entry_cap_pct", "t5_runner", "levels", "opt_types", "strike_tf", "symbols", "strikes"}
         new = {k: v for k, v in (body or {}).items() if k in allowed}
         try:
             self.m.live_order_manager.engine.save_settings(new)

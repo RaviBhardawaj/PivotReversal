@@ -115,8 +115,13 @@ settle(eng, 0.2)
 p = eng.positions["T1"]
 check(p["qty"] == 150 and p["state"] == "OPENING", f"qty lots×lot, pending {p['qty']} {p['state']}")
 check(b.calls[0][:5] == ("place", "BUY", 150, "LIMIT", 100.5), f"limit +0.5% {b.calls[0]}")
-time.sleep(1.5); settle(eng)
-check(any(c[0] == "modify" and c[2] == "MARKET" for c in b.calls), "no newer quote: chased to MARKET")
+check(eng.settings["chase_after_s"] == 1, "price steps every second")
+for _ in range(40):
+    if p["state"] == "OPEN": break
+    time.sleep(0.25)
+settle(eng)
+check(not any(c[0] == "modify" and c[2] == "MARKET" for c in b.calls), "never MARKET while a cap is set")
+check(any(c[0] == "modify" and c[2] == "LIMIT" and c[3] == 102.0 for c in b.calls), f"no quote: last step is a LIMIT at the 2% cap {b.calls}")
 check(p["state"] == "OPEN" and p["entry_px"] == 101.0, f"filled {p['state']} {p['entry_px']}")
 settle(eng)
 check(p["sl_oid"] and p["sl_trigger"] == 80.0, f"SL at broker {p['sl_oid']} {p['sl_trigger']}")
@@ -137,7 +142,7 @@ check(eng.pop_forced_close("T1") is None, "no forced close for app exit")
 check(b.positions() == {}, "flat at broker")
 print("1 ok")
 
-# ── 1b. SMART_LIMIT entry still unfilled after the step → second chase goes to MARKET ──
+# ── 1b. price runs away past the cap: the entry is cancelled, never chased to MARKET ──
 check(eng.settings["entry_type"] == "SMART_LIMIT", "SMART_LIMIT is the default entry type")
 b.ltp["121"] = 50.0
 eng.enter(trade("T1B", px=50.0, sl=40.0), inst("121"))
@@ -146,20 +151,36 @@ settle(eng, 0.2)
 pb = eng.positions["T1B"]
 check(pb["state"] == "OPENING", f"T1B pending {pb['state']}")
 eng.on_tick(trade("T1B", px=50.0, sl=40.0), 60.0, bid=59.9, ask=60.1)   # live quote reaches the engine
-b.ltp["121"] = 70.0                       # keeps running past the stepped limit too
-time.sleep(1.6); settle(eng)
+b.ltp["121"] = 70.0
 oid_b = pb["entry_oid"]
-check(any(c[0] == "modify" and c[1] == oid_b and c[2] == "LIMIT" and c[3] == 60.1 for c in b.calls), f"first chase steps the limit to the ask {b.calls}")
-check(pb["state"] == "OPENING", f"stepped limit still unfilled {pb['state']}")
-time.sleep(1.6); settle(eng)
-check(any(c[0] == "modify" and c[1] == oid_b and c[2] == "MARKET" for c in b.calls), "second chase goes to MARKET")
-check(pb["state"] == "OPEN" and pb["entry_px"] == 70.0, f"T1B filled at market {pb['state']} {pb['entry_px']}")
-n_chase = sum(1 for c in b.calls if c[0] == "modify" and c[1] == oid_b)
-time.sleep(1.6); settle(eng)
-check(sum(1 for c in b.calls if c[0] == "modify" and c[1] == oid_b) == n_chase, "no third chase")
-settle(eng); b.ltp["121"] = 75.0
-eng.exit(trade("T1B"), "Target 1 Hit", 75.0); settle(eng); settle(eng)
-check(pb["state"] == "CLOSED", f"T1B closed {pb['state']}")
+for _ in range(40):
+    if pb["state"] != "OPENING": break
+    time.sleep(0.25)
+settle(eng)
+mods = [c for c in b.calls if c[0] == "modify" and c[1] == oid_b]
+check(mods and all(c[2] == "LIMIT" and c[3] <= 51.0 for c in mods), f"steps never pass the cap 51.00 {mods}")
+check(("cancel", oid_b) in b.calls, "entry cancelled when the ask is past the cap")
+check(pb["state"] == "FAILED" and "cap" in pb["note"], f"T1B not taken {pb['state']} {pb.get('note')}")
+check(eng.pop_forced_close("T1B") == (50.0, "Not filled (price cap)"), "tracker told the trade was not filled")
+check(b.positions().get("121") is None, "nothing bought")
+
+# ── 1c. cap off (0): the old way, last step goes to MARKET ──
+eng.save_settings({"entry_cap_pct": 0})
+b.ltp["131"] = 50.0
+eng.enter(trade("T1C", px=50.0, sl=40.0), inst("131")); b.ltp["131"] = 60.0; settle(eng, 0.2)
+pc = eng.positions["T1C"]
+eng.on_tick(trade("T1C", px=50.0, sl=40.0), 60.0, bid=59.9, ask=60.1); b.ltp["131"] = 70.0
+for _ in range(40):
+    if pc["state"] != "OPENING": break
+    time.sleep(0.25)
+settle(eng)
+check(any(c[0] == "modify" and c[1] == pc["entry_oid"] and c[2] == "MARKET" for c in b.calls), "cap off: MARKET last")
+check(pc["state"] == "OPEN" and pc["entry_px"] == 70.0, f"T1C filled at market {pc['state']} {pc['entry_px']}")
+check(pc.get("fill_ms") is not None and pc.get("send_ms") is not None, f"latency stored {pc.get('send_ms')} {pc.get('fill_ms')}")
+eng.save_settings({"entry_cap_pct": 2.0})
+settle(eng); b.ltp["131"] = 75.0
+eng.exit(trade("T1C"), "Target 1 Hit", 75.0); settle(eng); settle(eng)
+check(pc["state"] == "CLOSED", f"T1C closed {pc['state']}")
 print("1b ok")
 
 # ── 2. broker SL fills by itself → forced close for the tracker ──

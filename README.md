@@ -37,9 +37,9 @@ placement through Angel One, Dhan or Jainam XTS.
 | `run_option_chain.command`, `run.sh`, `run_web.sh` | Launchers (macOS / shell) |
 | `LiveOptionChain.app` | macOS launcher app |
 | `dhan_login.py` | Stand-alone Dhan PIN + TOTP login helper |
-| `entry_logic.md`, `changes_20261007.md` | Strategy notes and change log |
+| `entry_logic.md` | Strategy notes |
 | `Fibonacci_Pivot_Reversal_Strategy.pdf` | Strategy spec |
-| `PIVOT PROJECT FINAL BACKUP/` | Older snapshot uploaded on 2026-10-06 |
+| `tests/`, `run_tests.py` | Automated tests (`python3 run_tests.py`); GitHub runs them on every change |
 
 ## Run it on any Mac (from GitHub)
 

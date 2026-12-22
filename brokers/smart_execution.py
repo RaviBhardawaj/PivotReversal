@@ -4,8 +4,7 @@ Calculates optimal limit prices from live L1 market depth (Bid/Ask)
 to guarantee best execution with minimal slippage for option buying.
 """
 
-from typing import Tuple, Dict, Any, Optional
-from datetime import datetime
+from typing import Tuple
 
 
 def tick_round(val: float, tick: float = 0.05) -> float:

@@ -7,7 +7,7 @@ A contract that never traded at S1, or has no traded low under S1, is only liste
 No broker orders. Stop the app first, then:
     python3 redo_today_s1.py            # preview only, changes nothing
     python3 redo_today_s1.py --apply    # backs up the trade files, then rewrites today's rows"""
-import csv, os, sys, json, shutil, importlib.util
+import csv, os, sys, shutil, importlib.util
 from datetime import datetime
 
 HERE = os.path.dirname(os.path.abspath(__file__))

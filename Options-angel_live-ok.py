@@ -3141,7 +3141,7 @@ class ForwardTestTracker:
             self._closed_keys_today.discard(k)
         for k in [k for k in self._sl_hit_count if opt_type in k and strike in k and 'BUY' in k and day in k]:
             self._sl_hit_count.pop(k, None)
-        print(f"♻️  [FWD TEST] {opt_type} {strike}: S3 SL-hit row redone with the LL (old row kept in *_redone.csv)")
+        print(f"♻️  [FWD TEST] {opt_type} {strike}: old row replaced (a copy is kept in *_redone.csv)")
         self._save_snapshot()
         return True
 

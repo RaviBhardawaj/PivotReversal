@@ -29,9 +29,6 @@ def main():
     app.set_active_exchange("NFO")
     rows = [r for r in csv.DictReader(open(FT, newline="")) if r.get("Date") == DAY
             and r.get("Symbol") == "NIFTY" and r.get("Action") == "BUY" and r.get("Status") != "REMOVED"]
-    if not rows:
-        print(f"No NIFTY BUY trades on {DAY}.")
-        return
     cache = app.read_json_file(app.STRIKE_PIVOT_CACHE).get("strikes", {})
     piv_of = {}
     for tok, s in cache.items():
@@ -43,6 +40,16 @@ def main():
     for r in rows:
         key = (r["Type"], int(float(r["Strike"])), app.trade_expiry(r["Trade_ID"]))
         contracts.setdefault(key, []).append(r)
+    # a contract whose rows were taken out by an earlier run that could not put the new one back
+    # (its old rows are kept in forward_test_trades_redone.csv): redone again from there
+    redone = os.path.splitext(FT)[0] + "_redone.csv"
+    if os.path.exists(redone):
+        for r in csv.DictReader(open(redone, newline="")):
+            if r.get("Date") == DAY and r.get("Symbol") == "NIFTY" and r.get("Action") == "BUY":
+                key = (r["Type"], int(float(r["Strike"])), app.trade_expiry(r["Trade_ID"]))
+                if key not in contracts:
+                    contracts[key] = [dict(r, Status=r.get("Status") or "LOST")]
+                    print(f"{r['Type']} {r['Strike']}: missing from the trade file — redone from the saved copy")
     warm = app._t_add(app.market_open_time("NFO"), app.ENTRY_WARMUP_MIN)
     plans, skipped = [], []
     for (opt, stk, exp), olds in contracts.items():
@@ -93,21 +100,46 @@ def main():
     if not APPLY:
         print("\nPreview only. Stop the app, then run with --apply to write it.")
         return
+    import subprocess
+    running = subprocess.run(["pgrep", "-f", "glass_server.py|Options-angel_live-ok.py|run_glass_dashboard"],
+                             capture_output=True, text=True).stdout.split()
+    running = [p for p in running if p != str(os.getpid())]
+    if running:
+        print("The app is still running (it would write its old trades back over this). Close every dashboard")
+        print("window first, or run:  pkill -f run_glass_dashboard.command; pkill -f glass_server.py")
+        print("Nothing was changed.")
+        return
     stamp = datetime.now().strftime("%Y%m%d_%H%M%S")
-    for f in (FT, os.path.splitext(FT)[0] + "_open.json"):
+    snap = os.path.splitext(FT)[0] + "_open.json"
+    backups = {}
+    for f in (FT, snap):
         if os.path.exists(f):
-            shutil.copy2(f, f"{f}.before_s1_redo_{stamp}")
+            backups[f] = f"{f}.before_s1_redo_{stamp}"
+            shutil.copy2(f, backups[f])
     tr = app.ForwardTestTracker(FT)
     tr.paper_only = True
+    # this is a correction of today's record: the live entry guards (market hours, deleted strikes,
+    # no re-entry after a close) do not apply to it
+    app.is_live_market_open = lambda *a, **k: True
+    app.eod_square_off_time = lambda *a, **k: app.dt_time(23, 59)
+    sys.modules.pop("deleted_strikes", None)
+    sys.modules["deleted_strikes"] = type(sys)("deleted_strikes")
+    sys.modules["deleted_strikes"].is_deleted = lambda *a, **k: False
+    failed = []
     for olds, t, res, last, tok, piv in plans:
         ids = {o["Trade_ID"] for o in olds}
-        for k in [k for k, v in tr.active_trades.items() if v.get("Trade_ID") in ids]:
+        for k in [k for k, v in tr.active_trades.items() if v.get("Trade_ID") in ids
+                  or (v.get("Type") == t["Type"] and int(app._safe_float(v.get("Strike", 0))) == t["Strike"]
+                      and (v.get("Expiry", "") or "") == t["Expiry"])]:
             tr.active_trades.pop(k, None)
         tr.drop_trade_rows(ids, t["Type"], t["Strike"], DAY)
+        tr._closed_keys_today = {k for k in tr._closed_keys_today
+                                 if not (t["Type"] in k and t["Strike"] in k and "BUY" in k)}
         new = tr.log_entry("NIFTY", t["Type"], t["Strike"], "BUY", t["Entry_Price"], t["SL"],
                            *[t[f"Target_{i}"] for i in range(1, 6)], opt_piv=piv, timeframe=t["Timeframe"],
                            token=str(tok or ""), exchange="NFO", expiry=t["Expiry"], place_order=False)
         if not new:
+            failed.append(f"{t['Type']} {t['Strike']}")
             print(f"   {t['Type']} {t['Strike']}: could not record (see the message above)"); continue
         new["Entry_Time"] = t["Entry_Time"]
         new["Order_ID"] = "REDONE FROM S1 (22 Dec), no broker order"
@@ -120,6 +152,16 @@ def main():
             new["Live_PnL"] = new["PnL_Pts"] = round(last - new["Entry_Price"], 2)
             tr._update_trade_in_file(new)
         tr._save_snapshot()
+    if failed:
+        for f, b in backups.items():
+            shutil.copy2(b, f)
+        print(f"\n{', '.join(failed)} could not be recorded: the files were put back as they were. Nothing changed.")
+        return
+    print("\nToday's NIFTY BUY rows in the trade file now:")
+    for r in csv.DictReader(open(FT, newline="")):
+        if r.get("Date") == DAY and r.get("Symbol") == "NIFTY" and r.get("Action") == "BUY":
+            print(f"   {r['Type']} {r['Strike']} entry {r['Entry_Price']} at {r['Entry_Time']} SL {r['SL']} "
+                  f"{r['Status']} {r.get('Exit_Reason', '')} {r.get('Exit_Price', '')}")
     print(f"\nWritten. Backups: *.before_s1_redo_{stamp}. Start the app again.")
 
 

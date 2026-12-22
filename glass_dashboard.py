@@ -451,8 +451,10 @@ class GlassDashboard:
             s = eng.settings
             tfs = " and ".join(t for t, on in (("15M", s["trade_15m"]), ("1H", s["trade_1h"])) if on) or "no"
             return {"ok": False, "confirm": (
-                f"Real orders will be sent to {self.m.BROKER_LABELS.get(eng.broker_name, eng.broker_name)} "
-                f"for every {tfs} entry.\n\nLots per trade: {s['lots']}   Max trades/day: {s['max_trades']}   "
+                ("TEST MODE: orders are simulated on live prices, nothing goes to Dhan, "
+                 if eng.test_mode else
+                 f"Real orders will be sent to {self.m.BROKER_LABELS.get(eng.broker_name, eng.broker_name)} ")
+                + f"for every {tfs} entry.\n\nLots per trade: {s['lots']}   Max trades/day: {s['max_trades']}   "
                 f"Max loss/day: ₹{s['max_loss_rs']:,}\nSELL setups: {'traded' if s['take_sell_setups'] else 'skipped'}   "
                 f"Stop-loss at broker: {'yes' if s['sl_at_broker'] else 'no'}\n\nTurn on auto-trading?")}
         ok, msg = eng.set_auto(True, confirmed=True)
@@ -479,6 +481,21 @@ class GlassDashboard:
             price=_f(b.get("price")), sl=_f(b.get("sl")), target=_f(b.get("target")),
             ltp=_f(b.get("ltp")), bid=_f(b.get("bid")), ask=_f(b.get("ask")))
         return {"ok": ok, "message": ("✅ " if ok else "") + msg, "error": "" if ok else msg, "id": tid}
+
+    def order_mode(self, body):
+        """LIVE (orders to Dhan) or TEST (simulated on live prices, nothing sent)."""
+        eng = self.m.live_order_manager.engine
+        test = bool((body or {}).get("test"))
+        if test != eng.test_mode and not (body or {}).get("confirmed"):
+            return {"ok": False, "confirm": (
+                "TEST MODE: every order (auto and manual) runs exactly like live, mid price, steps, "
+                "SL order, exits, T5 runner, but is filled on live prices here. Nothing goes to Dhan.\n\n"
+                "Test trades are kept apart from live ones. Auto-trade turns OFF when you switch."
+                if test else
+                "LIVE MODE: orders go to Dhan with real money. Auto-trade turns OFF when you switch; "
+                "turn it on again when you are ready.")}
+        ok, msg = eng.set_test_mode(test)
+        return {"ok": ok, "message": msg, "error": "" if ok else msg}
 
     def exit_position(self, body):
         tid = str((body or {}).get("id", ""))
@@ -1045,6 +1062,7 @@ def _make_handler(dash):
                 "/api/kill": lambda: dash.kill(body),
                 "/api/orders/manual": lambda: dash.manual_order(body),
                 "/api/orders/exit": lambda: dash.exit_position(body),
+                "/api/orders/mode": lambda: dash.order_mode(body),
                 "/api/orders/modify": lambda: dash.modify_position(body),
                 "/api/level-source": lambda: dash.level_source(body),
                 "/api/live-source": lambda: dash.live_source(body),

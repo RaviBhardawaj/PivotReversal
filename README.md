@@ -154,6 +154,11 @@ strategy too), a manual position's target, or the price of a manual LIMIT entry 
 filled. **T5 runner** (on by default, ⚙ Settings → Orders): when a strategy trade reaches T5, half
 its lots are sold and the rest keeps running with its Dhan SL moved up to T4 (a 1-lot trade keeps
 running with the SL at T4); the SL quantity is cut before the half is sold.
+**LIVE / TEST button** (next to AUTO-TRADE): TEST runs every order exactly like live (mid
+price, steps, cap, SL order, trailing, exits, T5 runner, manual orders, Edit) but fills them on the
+live prices inside the app; nothing goes to Dhan. A yellow banner shows while TEST is on, test
+trades are kept in `order_state_test.json` apart from live ones, and the order log marks them
+TEST-DHAN. Switching turns auto-trade off and is refused while a position is open.
 **Entry price (Smart limit):** a strategy entry starts at the average of bid and ask, so the
 spread is not paid. If it has not filled after 1 second it moves half way to the ask, then to the
 ask, and finally to the cap: never more than 2% above the price when the order went out (⚙ Settings

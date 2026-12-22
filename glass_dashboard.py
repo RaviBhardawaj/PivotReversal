@@ -485,6 +485,13 @@ class GlassDashboard:
         ok, msg = self.m.live_order_manager.exit_position(tid, "Manual exit")
         return {"ok": ok, "message": msg, "error": "" if ok else msg}
 
+    def modify_position(self, body):
+        b = body or {}
+        val = lambda k: None if b.get(k) in (None, "") else _f(b.get(k))
+        ok, msg = self.m.live_order_manager.modify_position(str(b.get("id", "")), sl=val("sl"),
+                                                             target=val("target"), price=val("price"))
+        return {"ok": ok, "message": msg, "error": "" if ok else msg}
+
     def level_source(self, body):
         a = self.app
         label = body.get("label", "")
@@ -734,7 +741,7 @@ class GlassDashboard:
     def save_settings(self, body):
         allowed = {"lots", "lots_15m", "lots_1h", "entry_type", "limit_buffer_pct", "chase_after_s", "product",
                    "sl_at_broker", "sl_limit_gap_pct", "take_sell_setups", "trade_15m", "trade_1h",
-                   "max_trades", "max_loss_rs", "max_order_value", "levels", "opt_types", "strike_tf", "symbols", "strikes"}
+                   "max_trades", "max_loss_rs", "max_order_value", "t5_runner", "levels", "opt_types", "strike_tf", "symbols", "strikes"}
         new = {k: v for k, v in (body or {}).items() if k in allowed}
         try:
             self.m.live_order_manager.engine.save_settings(new)
@@ -1038,6 +1045,7 @@ def _make_handler(dash):
                 "/api/kill": lambda: dash.kill(body),
                 "/api/orders/manual": lambda: dash.manual_order(body),
                 "/api/orders/exit": lambda: dash.exit_position(body),
+                "/api/orders/modify": lambda: dash.modify_position(body),
                 "/api/level-source": lambda: dash.level_source(body),
                 "/api/live-source": lambda: dash.live_source(body),
                 "/api/map-levels": dash.map_levels,

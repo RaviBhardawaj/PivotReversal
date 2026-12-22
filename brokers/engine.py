@@ -65,7 +65,8 @@ DEFAULT_SETTINGS = {
     "trade_1h":          True,
     "max_trades":        6,
     "max_loss_rs":       5000,
-    "max_order_value":   300000,   # ₹ cap on one entry (price × quantity × multiplier); 0 = no cap
+    "max_order_value":   300000,
+    "t5_runner":         True,     # at T5 book half (whole lots) and keep the rest with its Dhan SL at T4   # ₹ cap on one entry (price × quantity × multiplier); 0 = no cap
     # strike selection: which of the strategy's strikes get real orders
     # pivot levels per timeframe, e.g. "15M:R1,1H:P" (PN = strikes next to P; a bare "R1" means both)
     "levels":            "15M:R1,15M:R2,15M:S1,15M:S2,15M:P,15M:PN,1H:R1,1H:R2,1H:S1,1H:S2,1H:P,1H:PN",
@@ -199,7 +200,7 @@ def _now():
 class OrderEngine:
     def __init__(self, base_dir, log=print, alert=None, order_logger=None,
                  market_open=None, session_getter=None, env_reader=None, session_relogin=None, clock=_now,
-                 poll_s=1.0, reconcile_s=10.0, start_threads=True, entry_cutoff=None, square_off_for=None):
+                 poll_s=0.5, reconcile_s=10.0, start_threads=True, entry_cutoff=None, square_off_for=None):
         self.base_dir = base_dir
         self.log = log
         self.alert = alert or (lambda t, m: None)
@@ -567,6 +568,66 @@ class OrderEngine:
                                      float(pos.get("bid") or 0), float(pos.get("ask") or 0))))
         return True, f"Exit sent for {pos['inst'].get('tsym') or trade_id}"
 
+    def modify_position(self, trade_id, sl=None, target=None, price=None):
+        """Change an open position from the dashboard: sl moves (or places) the SL order at Dhan,
+        price changes a manual LIMIT entry that has not filled, target changes a manual position's
+        target. None = leave as is; 0 = remove (SL / target). Returns (ok, message)."""
+        pos = self.positions.get(trade_id)
+        if not pos or pos["state"] not in ("OPENING", "OPEN"):
+            return False, "No open position with that ID"
+        buy = pos["side"] == "BUY"
+        ref = float(pos.get("last_ltp") or pos.get("entry_px") or pos.get("signal_px") or 0)
+        try:
+            sl = None if sl is None else float(sl)
+            target = None if target is None else float(target)
+            price = None if price is None else float(price)
+        except (TypeError, ValueError):
+            return False, "SL, target and price must be numbers"
+        if sl is not None and sl > 0 and ref > 0 and ((buy and sl >= ref) or (not buy and sl <= ref)):
+            return False, f"SL {sl:g} is on the wrong side of the price {ref:g}"
+        if sl is not None and sl <= 0:
+            return False, "Enter an SL above 0 (every position keeps a stop-loss at Dhan)"
+        if target is not None and not pos.get("manual"):
+            return False, "Strategy trades exit at their T1–T5 levels; only a manual position's target can be changed"
+        if target is not None and target > 0 and ref > 0 and ((buy and target <= ref) or (not buy and target >= ref)):
+            return False, f"Target {target:g} is on the wrong side of the price {ref:g}"
+        if price is not None:
+            if not (pos.get("manual") and pos.get("manual_type") == "LIMIT" and pos["state"] == "OPENING"):
+                return False, "Only a manual LIMIT entry that has not filled can get a new price"
+            if price <= 0:
+                return False, "Enter a limit price"
+            if self._value_block(price, pos["qty"], pos.get("mult", 1)):
+                return False, self._value_block(price, pos["qty"], pos.get("mult", 1))
+        if sl is None and target is None and price is None:
+            return False, "Nothing to change"
+        self._jobs.put(("modify_req", (trade_id, sl, target, price)))
+        parts = [f"SL {sl:g}" if sl is not None else "", f"target {target:g}" if target else ("target removed" if target == 0 else ""),
+                 f"entry {price:g}" if price is not None else ""]
+        return True, "Updating " + ", ".join(p for p in parts if p)
+
+    def _job_modify_req(self, arg):
+        tid, sl, target, price = arg
+        pos = self.positions.get(tid)
+        if not pos or pos["state"] not in ("OPENING", "OPEN"):
+            return
+        if price is not None and pos["state"] == "OPENING" and pos["entry_oid"]:
+            try:
+                self.broker.modify(pos["entry_oid"], pos["inst"], pos["side"], pos["qty"], "LIMIT", price=price,
+                                   product=self.settings["product"], tag=pos["entry_tag"])
+                pos["manual_px"] = pos["entry_order_px"] = price
+                self._record(pos, pos["side"], pos["qty"], price, pos["entry_oid"], "MODIFIED", "entry price changed (dashboard)")
+            except Exception as e:
+                pos["note"] = f"Entry change failed: {e}"
+                self.log(f"⚠️ [ORDER] Entry modify failed {pos['inst'].get('tsym')}: {e}")
+        if target is not None:
+            pos["target"] = target
+        if sl is not None:
+            pos["sl_want"] = sl
+            pos["sl_user"] = sl
+            if pos["state"] == "OPEN":
+                self._job_sl_sync(pos)        # modifies the Dhan SL order (or places it)
+            self._record(pos, "SL", pos["filled"] or pos["qty"], sl, pos.get("sl_oid") or "-", "SL SET", "changed on the dashboard")
+
     def on_contract_tick(self, symbol, opt_type, strike, expiry, ltp, bid=0.0, ask=0.0):
         """Every watched-strike tick. Cheap when there is no open manual position. Keeps manual
         positions' prices fresh and exits one at its target (or at its SL when no broker SL is live)."""
@@ -657,8 +718,52 @@ class OrderEngine:
         pos = self.positions.get(tid)
         if not pos and tid not in self._pending_new():
             return "NO_ACTIVE_ORDER"
+        t4 = float(trade.get("Target_4") or trade.get("T4") or 0)     # the forward test calls it Target_4
+        if reason == "Target 5 Hit" and self.settings.get("t5_runner", True) and t4 > 0:
+            self._jobs.put(("runner", (tid, t4, float(ltp or 0), float(bid or 0), float(ask or 0))))
+            return "T5: HALF EXIT QUEUED"
         self._jobs.put(("exit_req", (tid, reason, float(ltp or 0), float(bid or 0), float(ask or 0))))
         return "EXIT QUEUED"
+
+    def _job_runner(self, arg):
+        """T5 hit on a strategy trade: book half the lots, keep the rest as a runner whose Dhan SL
+        moves up to T4. The SL quantity is cut to the runner BEFORE the booked half is sold, so
+        Dhan never holds more SELL quantity than the position. One lot: nothing is sold, the whole
+        position runs with its SL at T4. Anything that cannot be done safely = a normal full exit."""
+        tid, t4, ltp, bid, ask = arg
+        pos = self.positions.get(tid)
+        if not pos or pos["state"] != "OPEN":
+            return self._job_exit_req((tid, "Target 5 Hit", ltp, bid, ask))
+        buy = pos["side"] == "BUY"
+        if (buy and t4 >= ltp) or (not buy and t4 <= ltp) or not pos["sl_oid"]:
+            return self._job_exit_req((tid, "Target 5 Hit", ltp, bid, ask))
+        unit = max(1, int(pos["qty"]) // max(1, int(pos.get("lots") or 1)))
+        lots = int(pos["filled"]) // unit
+        book_lots = lots // 2
+        keep = int(pos["filled"]) - book_lots * unit
+        exit_side = "SELL" if buy else "BUY"
+        trig = tick_round(t4, float(pos["inst"].get("tick") or 0.05))
+        try:
+            self.broker.modify(pos["sl_oid"], pos["inst"], exit_side, keep, "SL", price=self._sl_order_px(pos, trig),
+                               trigger=trig, product=self.settings["product"], tag=pos["sl_tag"])
+        except Exception as e:
+            self.log(f"⚠️ [ORDER] Runner SL move failed {pos['inst'].get('tsym')} ({e}); full exit at T5")
+            return self._job_exit_req((tid, "Target 5 Hit", ltp, bid, ask))
+        pos.update(sl_trigger=trig, sl_want=trig, sl_user=trig, last_ltp=ltp or pos.get("last_ltp", 0),
+                   runner=True, manual=True, target=0.0, timeframe=f"{pos.get('timeframe', '')} runner".strip())
+        self._record(pos, exit_side, keep, trig, pos["sl_oid"], "SL MOVED", "T5 runner: SL at T4")
+        if book_lots <= 0:
+            pos["note"] = "T5 hit: 1 lot, running with SL at T4"
+            return
+        half = dict(pos, trade_id=f"{tid}-T5", qty=book_lots * unit, lots=book_lots, filled=book_lots * unit,
+                    sl_oid="", sl_tag="", state="CLOSING", exit_oid="", exit_tries=0, exit_reason="Target 5 Hit (half)",
+                    runner=False, manual=True, bid=bid or pos.get("bid", 0), ask=ask or pos.get("ask", 0),
+                    timeframe="T5 booked", note="")
+        pos["qty"] = pos["filled"] = keep
+        pos["lots"] = lots - book_lots
+        pos["note"] = f"T5 hit: {book_lots} lot(s) booked, {pos['lots']} running with SL at T4"
+        self.positions[half["trade_id"]] = half
+        self._send_exit(half)
 
     def _pending_new(self):
         return {a[0].get("Trade_ID") for j, a in list(self._jobs.queue) if j == "new"}
@@ -790,7 +895,7 @@ class OrderEngine:
                         continue
                     if job == "save":
                         pass
-                    elif job in ("new", "exit_req", "kill"):
+                    elif job in ("new", "exit_req", "kill", "modify_req", "runner"):
                         getattr(self, f"_job_{job}")(arg)
                     else:
                         pos = self.positions.get(arg)
@@ -1065,7 +1170,7 @@ class OrderEngine:
         self._book_pnl(pos)
         self._record(pos, "SELL" if pos["side"] == "BUY" else "BUY", pos["filled"], pos["exit_px"],
                      pos["sl_oid"], "SL FILLED", pos.get("exit_reason") or "broker stop-loss")
-        if not pos.get("exit_reason"):
+        if not pos.get("exit_reason") and not pos.get("manual"):
             self._force_close(pos, pos["exit_px"], "SL Hit (broker)")
 
     def poll_once(self):

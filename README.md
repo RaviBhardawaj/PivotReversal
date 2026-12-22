@@ -148,7 +148,12 @@ The glass dashboard's **Dhan orders** card places manual orders (LIMIT at your p
 with a broker SL and an optional target that exits on the first tick that reaches it) whether
 AUTO-TRADE is on or off, and lists today's positions with an **Exit** button for each (strategy
 or manual). An exit cancels the Dhan SL and waits for Dhan to confirm before selling, so a position
-is never sold twice; one closed in the Dhan app is picked up within about 20 seconds. Use ⚙ Settings to
+is never sold twice; one closed in the Dhan app is picked up within about 20 seconds.
+**Edit** on a position changes its SL order at Dhan (a strategy trade's new SL is used by the
+strategy too), a manual position's target, or the price of a manual LIMIT entry that has not
+filled. **T5 runner** (on by default, ⚙ Settings → Orders): when a strategy trade reaches T5, half
+its lots are sold and the rest keeps running with its Dhan SL moved up to T4 (a 1-lot trade keeps
+running with the SL at T4); the SL quantity is cut before the half is sold. Use ⚙ Settings to
 pick the broker, test the connection and set lots, order type and daily limits (default: max 6 trades,
 max ₹5,000 loss per day, SELL setups off, SL placed at the broker). The Strikes tab picks which
 strategy strikes get real orders: pivot levels (R1, R2, S1, S2, P, next to P), CE/PE, 15M/1H match,

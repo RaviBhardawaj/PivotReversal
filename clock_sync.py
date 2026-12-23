@@ -37,7 +37,9 @@ def clock_offset(max_age=600):
 
 
 def totp_now(secret):
-    s = str(secret or "").strip().strip('"').strip("'").upper().replace(" ", "")
+    s = str(secret or "").strip().strip('"').strip("'").upper()
+    for ch in (" ", "\t", "\u00a0", "\u200b", "\u200c", "\u200d", "\ufeff", "-"):   # copy/paste leftovers
+        s = s.replace(ch, "")
     if not s or s.startswith("YOUR_") or any(ch not in "ABCDEFGHIJKLMNOPQRSTUVWXYZ234567=" for ch in s):
         raise ValueError("the TOTP secret in .env is not a valid key (only letters A-Z and digits 2-7): "
                          "copy the TOTP key again from the broker's 'enable TOTP' page")

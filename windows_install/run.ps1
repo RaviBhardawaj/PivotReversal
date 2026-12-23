@@ -4,6 +4,7 @@
 #   scanner  -> Options-angel_live-ok.py (Tk launcher window)
 #   dhan     -> dhan_api_check.py (read-only Dhan check)
 #   test     -> test_connections.py (logins only)
+#   diag     -> diagnose_strikes.py (why strikes do not map; read-only)
 param([string]$What = 'glass')
 
 $App = Split-Path -Parent $PSScriptRoot
@@ -62,13 +63,14 @@ switch ($What) {
     'scanner' { $Script = 'Options-angel_live-ok.py'; $Title = 'Trap Reversal - Option Chain' }
     'dhan'    { $Script = 'dhan_api_check.py';        $Title = 'Dhan API check' }
     'test'    { $Script = 'test_connections.py';      $Title = 'Test connections' }
+    'diag'    { $Script = 'diagnose_strikes.py';      $Title = 'Strike mapping check' }
     'crude'   { $Script = 'glass_server.py';          $Title = 'Trap Reversal - Crude Oil (MCX)' }
     default   { $Script = 'glass_server.py';          $Title = 'Trap Reversal - Glass Dashboard' }
 }
 $Host.UI.RawUI.WindowTitle = $Title
 Write-Host "  Python : $Py ($(& $Py --version 2>&1))"
 Write-Host "  Folder : $App"
-if ($What -eq 'dhan' -or $What -eq 'test') {
+if ($What -eq 'dhan' -or $What -eq 'test' -or $What -eq 'diag') {
     & $Py $Script
     Read-Host 'Press Enter to close'; exit
 }

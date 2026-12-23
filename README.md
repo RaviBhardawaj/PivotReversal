@@ -86,6 +86,7 @@ Run the same line again to update; replaced files are backed up and your `.json`
 | `Start Option Chain.bat` | `run_option_chain.command` / `run.sh` |
 | `Dhan API Check.bat` | `dhan_api_check.command` |
 | `Test Connections.bat` | `test_connections.command` |
+| `Diagnose Strikes.bat` (why strikes do not map: clock, logins, instrument list, candles) | `python3 diagnose_strikes.py` |
 
 They keep the PC awake and restart the app after a crash, like the Mac scripts. Alerts beep instead of
 showing a macOS banner.

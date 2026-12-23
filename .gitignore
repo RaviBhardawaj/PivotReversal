@@ -52,3 +52,4 @@ strike_zones.json
 # Second app instance (Crude Oil): its own trades, orders and caches
 instances/
 *.pkl.*.tmp
+diagnose_report.txt

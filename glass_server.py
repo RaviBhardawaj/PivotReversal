@@ -33,6 +33,8 @@ if BASE_DIR not in sys.path:
     sys.path.insert(0, BASE_DIR)
 os.chdir(BASE_DIR)
 
+os.environ.setdefault("PIVOT_TOKEN_DIR", BASE_DIR)   # one Dhan token for the NIFTY and Crude engines
+
 import headless_tk  # noqa: E402
 
 tk = headless_tk.install()          # before the engine imports tkinter

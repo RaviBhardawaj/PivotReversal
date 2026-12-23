@@ -40,8 +40,13 @@ class DhanAdapter(BrokerAdapter):
         super().__init__(creds, log)
         self.cache_dir = cache_dir
         self.cache_file = os.path.join(cache_dir, "dhan_scrip_cache.csv")
-        self.token_file = os.path.join(cache_dir, ".dhan_token")
-        self.token_json_file = os.path.join(cache_dir, "dhan_token.json")
+        # The token lives in one folder for every engine on this PC (NIFTY and Crude run as two
+        # processes with different data folders). Dhan keeps only the newest token, so separate
+        # files made each process log the other out (DH-906 Invalid Token). PIVOT_TOKEN_DIR is
+        # set by glass_server.py to the app folder.
+        self.token_dir = os.getenv("PIVOT_TOKEN_DIR") or cache_dir
+        self.token_file = os.path.join(self.token_dir, ".dhan_token")
+        self.token_json_file = os.path.join(self.token_dir, "dhan_token.json")
         self.config_json_file = os.path.join(cache_dir, "config.json")
         self._index = None          # {(UNDERLYING, 'YYYY-MM-DD', strike, 'CE'): (security_id, lot)}
         self._http = requests.Session()
@@ -117,7 +122,7 @@ class DhanAdapter(BrokerAdapter):
         except Exception:
             pass
         # Also update .env
-        env_path = os.path.join(self.cache_dir, ".env")
+        env_path = os.path.join(self.token_dir, ".env")
         if os.path.exists(env_path):
             try:
                 with open(env_path, "r") as f:
@@ -157,15 +162,25 @@ class DhanAdapter(BrokerAdapter):
                 time.sleep(1.0)
                 continue
 
-            # Auto-refresh token on HTTP 401 Unauthorized
-            if r.status_code == 401:
-                self.log("[DHAN] Token expired (HTTP 401). Refreshing token...")
-                try:
-                    self._new_token()
-                    # Retry with new token
-                    r = self._http.request(method, API + path, json=body, headers=self._headers(), timeout=12)
-                except Exception as auth_err:
-                    self.log(f"[DHAN] Auto token refresh failed: {auth_err}")
+            # Token refused (HTTP 401, or DH-906 "Invalid Token" with another status): use the token
+            # another process on this PC just saved, else make a new one, and retry once.
+            if (r.status_code == 401 or "DH-906" in (r.text or "")[:500]) and not getattr(self, "_refreshing", False):
+                used = self.creds.get("DHAN_ACCESS_TOKEN", "")
+                self._load_cached_token()
+                if self.creds.get("DHAN_ACCESS_TOKEN", "") == used and self.creds.get("DHAN_PIN") and self.creds.get("DHAN_TOTP_SECRET"):
+                    self.log("[DHAN] Token refused (expired or replaced). Making a new one...")
+                    self._refreshing = True          # _new_token checks the token with _req: no loop
+                    try:
+                        self._new_token()
+                    except Exception as auth_err:
+                        self.log(f"[DHAN] Auto token refresh failed: {auth_err}")
+                    finally:
+                        self._refreshing = False
+                if self.creds.get("DHAN_ACCESS_TOKEN", "") != used:
+                    try:
+                        r = self._http.request(method, API + path, json=body, headers=self._headers(), timeout=12)
+                    except Exception:
+                        pass
 
             try:
                 data = r.json() if r.content else {}

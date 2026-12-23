@@ -37,5 +37,8 @@ def clock_offset(max_age=600):
 
 
 def totp_now(secret):
-    s = str(secret or "").strip().upper().replace(" ", "")
+    s = str(secret or "").strip().strip('"').strip("'").upper().replace(" ", "")
+    if not s or s.startswith("YOUR_") or any(ch not in "ABCDEFGHIJKLMNOPQRSTUVWXYZ234567=" for ch in s):
+        raise ValueError("the TOTP secret in .env is not a valid key (only letters A-Z and digits 2-7): "
+                         "copy the TOTP key again from the broker's 'enable TOTP' page")
     return pyotp.TOTP(s).at(time.time() + clock_offset())

@@ -376,7 +376,7 @@ class OrderEngine:
             tok = self.env_reader("DHAN_ACCESS_TOKEN")
             pin = self.env_reader("DHAN_PIN")
             totp = self.env_reader("DHAN_TOTP_SECRET")
-            token_file = os.path.join(self.base_dir, ".dhan_token")
+            token_file = os.path.join(os.getenv("PIVOT_TOKEN_DIR") or self.base_dir, ".dhan_token")
             return bool(cid and (tok or (pin and totp) or os.path.exists(token_file)))
         elif name == "ANGEL":
             return bool(self.env_reader("ANGEL_CLIENT_ID") or (self.session_getter and self.session_getter()))

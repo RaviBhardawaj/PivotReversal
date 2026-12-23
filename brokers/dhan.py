@@ -163,25 +163,9 @@ class DhanAdapter(BrokerAdapter):
                 continue
 
             # Token refused (HTTP 401, or DH-906 "Invalid Token" with another status): use the token
-            # another process on this PC just saved, else make a new one, and retry once.
+            # another engine on this PC just saved, else make a new one with PIN + TOTP, and retry once.
             if (r.status_code == 401 or "DH-906" in (r.text or "")[:500]) and not getattr(self, "_refreshing", False):
-                used = self.creds.get("DHAN_ACCESS_TOKEN", "")
-                self._load_cached_token()
-                if self.creds.get("DHAN_ACCESS_TOKEN", "") == used and self.creds.get("DHAN_PIN") and self.creds.get("DHAN_TOTP_SECRET"):
-                    self.log("[DHAN] Token refused (expired or replaced). Making a new one...")
-                    self._refreshing = True          # _new_token checks the token with _req: no loop
-                    try:
-                        self._new_token()
-                    except Exception as auth_err:
-                        self.log(f"[DHAN] Auto token refresh failed: {auth_err}")
-                    finally:
-                        self._refreshing = False
-                if self.creds.get("DHAN_ACCESS_TOKEN", "") != used:
-                    try:
-                        r = self._http.request(method, API + path, json=body, headers=self._headers(), timeout=12)
-                    except Exception:
-                        pass
-
+                r = self._recover_token(method, path, body, r)
             try:
                 data = r.json() if r.content else {}
             except Exception:
@@ -196,10 +180,64 @@ class DhanAdapter(BrokerAdapter):
                 time.sleep(1.5 * (attempt + 1))
                 continue
             if attempt == retries - 1:
-                raise BrokerError(f"Dhan {path} error {code}: {msg}")
+                note = getattr(self, "_token_note", "") if ("DH-906" in str(code) or r.status_code == 401) else ""
+                raise BrokerError(f"Dhan {path} error {code}: {msg}" + (f" ({note})" if note else ""))
         return {}
 
     # ── session ─────────────────────────────────────────────
+    RELOGIN_PAUSE_S = 120      # Dhan allows one PIN + TOTP login every 2 minutes
+
+    def _recover_token(self, method, path, body, r):
+        """A refused token (DH-906 / 401) is replaced by itself: first by the token another engine
+        on this PC saved, else by a new PIN + TOTP login (at most one try every 2 minutes, so a
+        refused login is not hammered). Every outcome is logged. Returns the retried response,
+        or the original one when nothing better was found."""
+        import time
+        used = self.creds.get("DHAN_ACCESS_TOKEN", "")
+        self._load_cached_token()
+        if self.creds.get("DHAN_ACCESS_TOKEN", "") != used:
+            self.log("[DHAN] Token refused; using the newer token another engine on this PC saved")
+        elif not (self.creds.get("DHAN_PIN") and self.creds.get("DHAN_TOTP_SECRET")):
+            self._token_note = ("no DHAN_PIN / DHAN_TOTP_SECRET in .env, so no new token can be made: "
+                                "add them, or paste a new access token as DHAN_ACCESS_TOKEN")
+            return r
+        else:
+            now = time.time()
+            wait = self.RELOGIN_PAUSE_S - (now - getattr(self, "_relogin_at", 0))
+            if wait > 0:
+                self._token_note = f"new login tried {self.RELOGIN_PAUSE_S - wait:.0f} s ago; next try in {wait:.0f} s"
+                return r
+            self._relogin_at = now
+            try:
+                age = now - os.path.getmtime(self.token_file) if os.path.exists(self.token_file) else None
+            except OSError:
+                age = None
+            if age is not None and age < 15 * 60:
+                self.log(f"[DHAN] ⚠️ The token made {age / 60:.0f} min ago was cancelled by another Dhan login: "
+                         "the app on another computer with the same Dhan account, or a token generated on "
+                         "web.dhan.co. Dhan keeps only the newest token; run the app on one computer only.")
+            self.log("[DHAN] Token refused (DH-906 Invalid Token). Making a new one with PIN + TOTP...")
+            self._refreshing = True          # _new_token checks the token with _req: no loop
+            try:
+                self._new_token()
+            except Exception as auth_err:
+                self._token_note = f"new token failed: {auth_err}; next try in {self.RELOGIN_PAUSE_S} s"
+                self.log(f"[DHAN] ❌ New token failed: {auth_err}. Next try in {self.RELOGIN_PAUSE_S // 60} min.")
+                return r
+            finally:
+                self._refreshing = False
+            if self.creds.get("DHAN_ACCESS_TOKEN", "") == used:
+                self._token_note = "Dhan gave back the same token"
+                return r
+            self.log("[DHAN] ✅ New token saved (.dhan_token and .env; every engine on this PC uses it)")
+        try:
+            r2 = self._http.request(method, API + path, json=body, headers=self._headers(), timeout=12)
+            if 200 <= r2.status_code < 300:
+                self._token_note = ""
+            return r2
+        except Exception:
+            return r
+
     def _new_token(self):
         """Fresh access token from client ID + PIN + TOTP, with file persistence and retry handling."""
         import pyotp, time

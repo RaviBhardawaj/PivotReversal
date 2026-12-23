@@ -81,4 +81,43 @@ except Exception as e:
     assert "DH-906" in str(e), e
 assert len(n) <= 3, n
 print("D token never accepted: error, no loop: OK")
+
+# E: refused login -> logged, error says why, and no second login inside 2 minutes
+DhanAdapter._shared_token = ""
+open(os.path.join(root, ".dhan_token"), "w").write("STALE")
+logs = []
+e = DhanAdapter(dict(creds), log=logs.append, cache_dir=crude)
+e._http = H("NEVER")
+tries = []
+def refuse():
+    tries.append(1)
+    raise RuntimeError("Dhan login (PIN + TOTP) failed: Invalid TOTP")
+e._new_token = refuse
+for _ in range(3):          # three keep-alives in a row
+    try:
+        e.funds()
+    except Exception as ex:
+        err = str(ex)
+assert len(tries) == 1, tries
+assert "Invalid TOTP" in " ".join(logs) and "next try" in err, (logs, err)
+print("E refused login: logged, reason in the error, one try per 2 min: OK")
+
+# F: after the pause it tries again by itself and recovers
+e._relogin_at -= 121
+e._http = H("GOOD")
+e._new_token = lambda: e._persist_token("GOOD")
+assert e.funds() == 5
+assert any("New token saved" in l for l in logs), logs
+print("F after the pause a new token is made and the call works: OK")
+
+# G: a token this PC made minutes ago gets cancelled -> says another login did it
+DhanAdapter._shared_token = ""
+open(os.path.join(root, ".dhan_token"), "w").write("MINE")
+logs2 = []
+g = DhanAdapter(dict(creds), log=logs2.append, cache_dir=crude)
+g._http = H("OTHER")
+g._new_token = lambda: g._persist_token("OTHER")
+assert g.funds() == 5
+assert any("another computer" in l for l in logs2), logs2
+print("G token cancelled by another login: log names the other computer: OK")
 print("DHAN TOKEN SHARE TESTS PASSED")

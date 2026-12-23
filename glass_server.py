@@ -89,6 +89,7 @@ def start_crude_companion(main_port: int):
     crude_port = int(os.getenv("GLASS_CRUDE_PORT", "8781") or 8781)
     os.environ["GLASS_PEERS"] = json.dumps([{"label": "CRUDE OIL", "url": f"http://127.0.0.1:{crude_port}/", "order": 1}])
     env = dict(os.environ, **CRUDE_ENV)
+    env.update(PYTHONUTF8="1", PYTHONIOENCODING="utf-8")   # its output is a pipe: cp1252 on Windows otherwise
     env.update({"GLASS_DASHBOARD_PORT": str(crude_port), "GLASS_NO_BROWSER": "1",
                 "GLASS_PARENT_PID": str(os.getpid()), "GLASS_WITH_CRUDE": "0",
                 "GLASS_PEERS": json.dumps([{"label": "NIFTY", "url": f"http://127.0.0.1:{main_port}/", "order": 0}])})
@@ -222,4 +223,9 @@ def main():
 
 
 if __name__ == "__main__":
+    if sys.platform == "win32" and not sys.flags.utf8_mode and os.getenv("PIVOT_NO_UTF8_RELAUNCH") != "1":
+        # Started as plain "python glass_server.py" on Windows: files and pipes would be cp1252, and
+        # the ₹ / arrows / emoji the app writes break saving and printing. Run again in UTF-8 mode.
+        env = dict(os.environ, PYTHONUTF8="1", PYTHONIOENCODING="utf-8", PIVOT_NO_UTF8_RELAUNCH="1")
+        sys.exit(subprocess.call([sys.executable, "-X", "utf8", os.path.abspath(__file__)] + sys.argv[1:], env=env))
     main()

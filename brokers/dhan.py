@@ -203,7 +203,11 @@ class DhanAdapter(BrokerAdapter):
                 pass
 
         for attempt in range(4):
-            totp = pyotp.TOTP(str(self.creds["DHAN_TOTP_SECRET"]).strip().upper().replace(" ", "")).now()
+            try:
+                from clock_sync import totp_now     # broker's time, even when the PC clock is off
+                totp = totp_now(self.creds["DHAN_TOTP_SECRET"])
+            except ImportError:
+                totp = pyotp.TOTP(str(self.creds["DHAN_TOTP_SECRET"]).strip().upper().replace(" ", "")).now()
             try:
                 r = requests.post(AUTH_URL, params={"dhanClientId": self.creds["DHAN_CLIENT_ID"],
                                                     "pin": self.creds["DHAN_PIN"], "totp": totp},

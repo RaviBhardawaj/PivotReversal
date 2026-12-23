@@ -3989,7 +3989,8 @@ class Session:
 
     @classmethod
     def login(cls):
-        totp=pyotp.TOTP(TOTP_SECRET).now()
+        from clock_sync import totp_now   # TOTP for the broker's time, even when the PC clock is off
+        totp=totp_now(TOTP_SECRET)
         cls.obj=SmartConnect(api_key=API_KEY)
         s=cls.obj.generateSession(CLIENT_ID,MPIN,totp)
         if not s["status"]: raise Exception(s["message"])
@@ -4471,11 +4472,27 @@ def read_json_file(path: str) -> dict:
 
 
 def write_json_file(path: str, data: dict):
-    """Write through a temp file so a reader never sees half a file."""
-    tmp = path + ".tmp"
+    """Write through a temp file so a reader never sees half a file.
+    Windows refuses os.replace while another thread, the antivirus or OneDrive has the file open
+    (PermissionError): retry for ~2 s, then write in place. The temp name is per thread, so two
+    writers never share one."""
+    tmp = f"{path}.{os.getpid()}.{threading.get_ident()}.tmp"
     with open(tmp, "w") as f:
         json.dump(data, f, indent=2)
-    os.replace(tmp, path)
+    for _ in range(20):
+        try:
+            os.replace(tmp, path)
+            return
+        except PermissionError:
+            time.sleep(0.1)
+    try:
+        with open(path, "w") as f:
+            json.dump(data, f, indent=2)
+    finally:
+        try:
+            os.remove(tmp)
+        except OSError:
+            pass
 
 
 def load_next_day_plan(symbol: str, now: datetime = None) -> dict:
@@ -5469,14 +5486,18 @@ class FeedEngine:
             existing = cd.get("strikes", {}) if (cd.get("basis_key") == basis_key and cd.get("symbol") == symbol) else {}
             existing.update(mapped)
             existing = drop_expired(existing, level_date)   # contracts expired before this session
-            write_json_file(cache_file, {
-                'date': level_date.isoformat(),
-                'basis_key': basis_key,
-                'symbol': symbol,
-                'expiry': nearest_expiry,
-                'updated_at': datetime.now().strftime('%Y-%m-%d %H:%M:%S'),
-                'strikes': existing,
-            })
+            try:
+                write_json_file(cache_file, {
+                    'date': level_date.isoformat(),
+                    'basis_key': basis_key,
+                    'symbol': symbol,
+                    'expiry': nearest_expiry,
+                    'updated_at': datetime.now().strftime('%Y-%m-%d %H:%M:%S'),
+                    'strikes': existing,
+                })
+            except Exception as _we:
+                # The levels are still used from memory; only the file copy is missing.
+                print(f"[STRIKE MAPPER] ⚠️ could not save {os.path.basename(cache_file)}: {_we}")
 
             if mode == "session":
                 with self.lock:

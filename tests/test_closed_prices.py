@@ -61,6 +61,16 @@ app.FeedEngine.seed_closed_prices(types.SimpleNamespace(token_list=fake.token_li
 assert len(got) == 3 and got[0]["last_traded_price"] == 11850 and got[0]["closed_price"] == 9500, got
 print("PASS closed-market prices from daily candles")
 
+# Crude's MCX future has no OPTFUT candles: the FUTCOM ones are used
+class AD3:
+    seen = []
+    def daily_candles(s, sid, segment, instrument, days):
+        AD3.seen.append(instrument)
+        return [("2026-12-24", 1, 2, 1, 6000.0)] if instrument == "FUTCOM" else []
+out = app.FeedEngine._closed_from_candles(None, AD3(), "MCX_COMM", [472789])
+assert out["472789"]["last_price"] == 6000.0 and AD3.seen == ["OPTFUT", "FUTCOM"], (out, AD3.seen)
+print("PASS Crude future price from FUTCOM candles")
+
 # Dhan keeps failing on the cloud server (no route to Angel One): stay on Dhan and retry
 os.environ["PIVOT_SERVER"] = "1"; os.environ.pop("ANGEL_BACKUP", None)
 assert app.angel_backup_allowed() is False

@@ -5766,13 +5766,19 @@ class FeedEngine:
 
     def _closed_from_candles(self, ad, seg, ids):
         """{security id: {"last_price", "ohlc"}} from the last daily candle of each contract."""
-        inst = {"IDX_I": "INDEX", "NSE_FNO": "OPTIDX", "BSE_FNO": "OPTIDX", "MCX_COMM": "OPTFUT"}.get(seg, "OPTIDX")
+        # options first, then the future (Crude's price at the top comes from its MCX future)
+        insts = {"IDX_I": ("INDEX",), "NSE_FNO": ("OPTIDX", "FUTIDX"), "BSE_FNO": ("OPTIDX", "FUTIDX"),
+                 "MCX_COMM": ("OPTFUT", "FUTCOM")}.get(seg, ("OPTIDX",))
         out = {}
         for sid in ids:
-            try:
-                bars = ad.daily_candles(sid, segment=seg, instrument=inst, days=12)
-            except Exception:
-                bars = []
+            bars = []
+            for inst in insts:
+                try:
+                    bars = ad.daily_candles(sid, segment=seg, instrument=inst, days=12)
+                except Exception:
+                    bars = []
+                if bars:
+                    break
             if bars:
                 d, o, h, l, c = bars[-1]
                 prev = bars[-2][4] if len(bars) > 1 else c

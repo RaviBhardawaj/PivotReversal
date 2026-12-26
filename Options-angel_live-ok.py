@@ -5745,11 +5745,13 @@ class FeedEngine:
         token, fed in like ticks so the watchlist, spot and strikes show the last prices.
         Their trade time is left at 0, so they never count as today's trading (no setups, no
         entries; entries are also blocked outside market hours)."""
+        self.closed_note = "loading last prices"
         try:
             import dhan_data as _dd
             ad = _dhan_data_login()
         except Exception as e:
-            print(f"[CLOSED] Last prices not loaded (Dhan login: {str(e)[:100]})")
+            self.closed_note = f"Dhan login: {str(e)[:100]}"
+            print(f"[CLOSED] Last prices not loaded ({self.closed_note})")
             return
         req, back = {}, {}
         for item in self.token_list:
@@ -5775,7 +5777,10 @@ class FeedEngine:
                     r = ad._http.post("https://api.dhan.co/v2/marketfeed/quote", json={seg: ids[j:j + 900]},
                                       headers=ad._headers(), timeout=15)
                     data = ((r.json() or {}).get("data") or {}).get(seg) or {}
+                    if not data:
+                        self.closed_note = f"{seg}: HTTP {r.status_code} {r.text[:160]}"
                 except Exception as e:
+                    self.closed_note = f"{seg}: {str(e)[:100]}"
                     print(f"[CLOSED] Last prices for {seg} not loaded: {str(e)[:100]}")
                     continue
                 for sid, q in data.items():
@@ -5799,7 +5804,9 @@ class FeedEngine:
                         n += 1
                     except Exception as e:
                         print(f"[CLOSED] tick {tok}: {str(e)[:80]}")
-        print(f"[CLOSED] Market closed: last prices loaded for {n} of {len(back)} contracts")
+        if n or not getattr(self, "closed_note", "").startswith(("NSE", "IDX", "MCX", "BSE")):
+            self.closed_note = f"last prices loaded for {n} of {len(back)} contracts"
+        print(f"[CLOSED] Market closed: {self.closed_note}")
         if self.status_cb and n:
             try: self.status_cb(f"● Market closed: showing last prices ({n} contracts)", "#d29922")
             except Exception: pass

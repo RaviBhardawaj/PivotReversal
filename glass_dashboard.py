@@ -276,6 +276,7 @@ class GlassDashboard:
             "feed_running": bool(getattr(feed, "running", False)),
             "launcher_running": bool(launcher_pids()),
             "closed_prices": getattr(feed, "closed_note", ""),
+            "mapper": getattr(feed, "mapper_note", ""),
             "spot": {"symbol": sym, "price": spot, "zone": zone, "direction": mkt_dir.get("direction", ""),
                      "dir_color": mkt_dir.get("color", ""), "dir_desc": mkt_dir.get("desc", ""),
                      "h1_bias": h1b.get("bias", ""), "h1_zone": h1b.get("zone", ""), "h1_action": h1b.get("action", "")},

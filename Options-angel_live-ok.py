@@ -5546,6 +5546,10 @@ class FeedEngine:
                 self._pivot_jobs = jobs
 
             label = "next session" if mode == "next" else "session"
+            _fw = next(iter(failed.values()), "")
+            self.mapper_note = (f"{datetime.now():%H:%M} {symbol} {target_expiry} {mode}: {len(mapped)} mapped, "
+                                f"{len(failed)} without data, {len(fetch_tokens)} fetched of {len(tokens)}"
+                                + (f" (e.g. {str(_fw)[:120]})" if _fw else ""))
             print(f"[STRIKE MAPPER] ✅ {len(mapped)} strike(s) mapped for {symbol} {target_expiry} "
                   f"({label} {level_date.isoformat()}, {len(failed)} without data)"
                   + (f" | cross-source check: {checks.get('MATCH', 0)} match, {checks.get('MISMATCH', 0)} differ, "
@@ -5553,6 +5557,7 @@ class FeedEngine:
             self.level_check_summary = dict(checks)
             return {t: existing[t] for t in tokens if t in existing}
         except Exception as ex:
+            self.mapper_note = f"{datetime.now():%H:%M} error: {str(ex)[:160]}"
             print(f"[STRIKE MAPPER] Error: {ex}")
             return {}
 

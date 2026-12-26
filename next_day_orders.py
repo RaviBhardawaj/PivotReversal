@@ -62,6 +62,16 @@ def _rr(entry, sl, t1, buy):
     return f"{((t1 - entry) if buy else (entry - t1)) / max(risk, 0.5):.1f}:1"
 
 
+def _tick(symbol: str) -> float:
+    """Price tick of the symbol's options: 0.10 for Crude Oil (MCX), else 0.05."""
+    return 0.10 if "CRUDE" in str(symbol or "").upper() else 0.05
+
+
+def _tp(px: float, tick: float) -> float:
+    """A price on the exchange tick (the order prices the broker accepts); 0 stays 0."""
+    return round(round(px / tick) * tick, 2) if px and px > 0 else 0.0
+
+
 def find_levels(strike_levels: dict, opt_type: str, strike: int, expiry: str = ""):
     """The levels of one contract from {token: levels} (strike_pivot_cache*.json 'strikes')."""
     for v in (strike_levels or {}).values():
@@ -93,7 +103,9 @@ def build_setups(symbol: str, target_date: str, expiry: str, focus: dict, strike
         plans += [("SELL", x) for x in _sell_plans(lv, sell_choice)]
         for side, (lvl, entry, sl, tgts) in plans:
             buy = side == "BUY"
-            tgts = [round(t, 2) for t in tgts if t > 0 and ((t > entry) if buy else (t < entry))]
+            tk = _tick(symbol)
+            entry, sl = _tp(entry, tk), _tp(sl, tk)
+            tgts = [_tp(t, tk) for t in tgts if t > 0 and ((t > entry) if buy else (t < entry))]
             tgts += [0.0] * (5 - len(tgts))
             exp = lv.get("expiry") or expiry
             setups.append({

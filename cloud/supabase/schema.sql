@@ -59,7 +59,7 @@ $$;
 create or replace function public.is_allowed() returns boolean
 language sql stable security definer set search_path = public as $$ select public.my_role() is not null $$;
 create or replace function public.is_owner() returns boolean
-language sql stable security definer set search_path = public as $$ select public.my_role() = 'owner' $$;
+language sql stable security definer set search_path = public as $$ select coalesce(public.my_role() = 'owner', false) $$;   -- never NULL: 'if not is_owner()' must refuse
 
 -- Only listed emails can create a login at all.
 create or replace function public.block_unlisted_signup() returns trigger

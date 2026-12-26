@@ -5740,6 +5740,22 @@ class FeedEngine:
             # Market closed: the socket sends nothing, so show the last traded prices instead
             threading.Thread(target=self.seed_closed_prices, daemon=True).start()
 
+    def _closed_from_candles(self, ad, seg, ids):
+        """{security id: {"last_price", "ohlc"}} from the last daily candle of each contract."""
+        inst = {"IDX_I": "INDEX", "NSE_FNO": "OPTIDX", "BSE_FNO": "OPTIDX", "MCX_COMM": "OPTFUT"}.get(seg, "OPTIDX")
+        out = {}
+        for sid in ids:
+            try:
+                bars = ad.daily_candles(sid, segment=seg, instrument=inst, days=12)
+            except Exception:
+                bars = []
+            if bars:
+                d, o, h, l, c = bars[-1]
+                prev = bars[-2][4] if len(bars) > 1 else c
+                out[str(sid)] = {"last_price": c, "ohlc": {"open": o, "high": h, "low": l, "close": prev}}
+            time.sleep(0.25)                             # historical API: a few requests a second
+        return out
+
     def seed_closed_prices(self):
         """Market closed (night, weekend, holiday): one Dhan quote request for every subscribed
         token, fed in like ticks so the watchlist, spot and strikes show the last prices.
@@ -5789,6 +5805,10 @@ class FeedEngine:
                     except Exception as e:
                         why = f"{kind}: {str(e)[:100]}"
                     time.sleep(2.5)                      # 429 / busy: wait and try again
+                if not data:
+                    # Dhan's quote service is often down when the market is closed (HTTP 502 on
+                    # weekends): take each contract's last daily candle from the historical API
+                    data = self._closed_from_candles(ad, seg, ids[j:j + 900])
                 if not data:
                     self.closed_note = f"{seg}: {why}"
                     print(f"[CLOSED] Last prices for {seg} not loaded: {why}")

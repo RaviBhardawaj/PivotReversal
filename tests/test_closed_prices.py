@@ -42,3 +42,21 @@ t = got[0]
 assert t["last_traded_price"] == 10050 and t["closed_price"] == 9500 and t["last_traded_timestamp"] == 0
 assert app.traded_today_tick(t, 100.5) is False        # never counts as today's trading
 print("PASS closed-market prices")
+
+# quote service down (HTTP 502 on weekends): the last daily candles are used
+class R502:
+    status_code, text = 502, "<html>502 Bad Gateway</html>"
+    def json(s): raise ValueError("not json")
+class HTTP502:
+    def post(s, *a, **k): return R502()
+class AD2:
+    _http = HTTP502()
+    def _headers(s): return {}
+    def daily_candles(s, sid, segment, instrument, days):
+        return [("2026-12-23", 90, 110, 80, 95.0), ("2026-12-24", 96, 120, 94, 118.5)]
+app._dhan_data_login = lambda: AD2()
+got.clear()
+app.FeedEngine.seed_closed_prices(types.SimpleNamespace(token_list=fake.token_list, status_cb=None,
+    _on_data_impl=lambda ws, t: got.append(t), _closed_from_candles=lambda ad, seg, ids: app.FeedEngine._closed_from_candles(None, ad, seg, ids)))
+assert len(got) == 3 and got[0]["last_traded_price"] == 11850 and got[0]["closed_price"] == 9500, got
+print("PASS closed-market prices from daily candles")

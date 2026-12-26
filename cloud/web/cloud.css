@@ -18,3 +18,4 @@ html.cl-viewer #b-mapped,html.cl-viewer #b-gap,
 html.cl-viewer #mo-form,html.cl-viewer [data-exit],html.cl-viewer [data-modify]{display:none!important}
 /* settings and keys live only on the computer running the app */
 #b-settings{display:none!important}
+.cl-demo{background:rgba(251,191,36,.14)!important;border-color:rgba(251,191,36,.5)!important;color:#fbbf24;font-weight:700;padding:9px 14px;margin-bottom:8px}

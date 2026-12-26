@@ -11,8 +11,11 @@
   const realFetch = window.fetch.bind(window);
   const m = location.pathname.match(/\/m\/([A-Za-z0-9_-]+)/);
   const MARKET = (m ? m[1] : "NIFTY").toUpperCase();
-  const LABELS = {NIFTY: "NIFTY", CRUDEOIL: "CRUDE OIL"};
-  const MARKETS = [{key: "NIFTY", url: "/"}, {key: "CRUDEOIL", url: "/m/CRUDEOIL/"}];
+  const LABELS = {NIFTY: "NIFTY", CRUDEOIL: "CRUDE OIL", DEMONIFTY: "NIFTY (DEMO)", DEMOCRUDE: "CRUDE OIL (DEMO)"};
+  // DEMO markets: sample data made by the demo engine (tests/run_glass_demo.py), never real trades
+  const DEMO = MARKET.startsWith("DEMO");
+  const MARKETS = DEMO ? [{key: "DEMONIFTY", url: "/m/DEMONIFTY/"}, {key: "DEMOCRUDE", url: "/m/DEMOCRUDE/"}]
+                       : [{key: "NIFTY", url: "/"}, {key: "CRUDEOIL", url: "/m/CRUDEOIL/"}];
   const KINDS = {"/api/state": "state", "/api/next-day-plan": "next_day_plan", "/api/orders/recent": "orders_recent",
                  "/api/ai": "ai", "/api/mapped-strikes": "mapped_strikes"};
   let me = {email: "", role: ""};
@@ -43,6 +46,13 @@
   }
 
   const fresh = (snap) => snap && Date.now() / 1000 - (snap.pushed_at || 0) < C.offlineAfterS;
+  if (DEMO) document.addEventListener("DOMContentLoaded", () => {
+    const b = document.createElement("div");
+    b.className = "glass banner cl-demo";
+    b.textContent = "DEMO: sample data to show how the dashboard works. Not real prices or trades. Buttons are off here.";
+    const w = document.querySelector(".wrap");
+    if (w) w.insertBefore(b, w.children[1] || null);
+  });
   const ago = (t) => new Date(t * 1000).toLocaleString("en-IN", {hour: "2-digit", minute: "2-digit", day: "numeric", month: "short"});
 
   async function getState() {
@@ -59,6 +69,7 @@
   }
 
   async function sendCommand(path, body) {
+    if (DEMO) return {ok: false, error: "Demo: buttons are off on sample data."};
     if (me.role !== "owner") return {ok: false, error: "View-only login: only the owner can press buttons."};
     const s = await snapshot(MARKET, "state");
     if (!fresh(s)) return {ok: false, error: "The engine is offline, so the button can't run now."};
@@ -138,7 +149,8 @@
     const bar = document.createElement("div");
     bar.id = "cl-bar";
     const page = location.pathname.startsWith("/report") ? "report" : "dash";
-    bar.innerHTML = `${page === "report" ? '<a href="/">Dashboard</a>' : '<a href="/report">Report</a>'}
+    const demoQ = DEMO || /demo/.test(location.search) ? "?demo=1" : "";
+    bar.innerHTML = `${page === "report" ? `<a href="${demoQ ? "/m/DEMONIFTY/" : "/"}">Dashboard</a>` : `<a href="/report${demoQ}">Report</a>`}
       <span class="cl-who"></span><a href="#" id="cl-out">Sign out</a>`;
     bar.querySelector(".cl-who").textContent = `${me.email}${me.role === "owner" ? " · owner" : " · view only"}`;
     document.body.appendChild(bar);

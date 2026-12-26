@@ -6,7 +6,8 @@
   const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({"&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;"}[c]));
   const rs = (v) => (v < 0 ? "−₹" : "₹") + Math.abs(v).toLocaleString("en-IN", {maximumFractionDigits: 0});
   const cls = (v) => (v > 0 ? "pos" : v < 0 ? "neg" : "");
-  const MK = {NIFTY: "NIFTY", CRUDEOIL: "CRUDE OIL"};
+  const MK = {NIFTY: "NIFTY", CRUDEOIL: "CRUDE OIL", DEMONIFTY: "NIFTY (DEMO)", DEMOCRUDE: "CRUDE OIL (DEMO)"};
+  const DEMO = /demo/.test(location.search);     // ?demo=1: only the sample trades; otherwise never them
   let rows = [], pickedDay = "";
   const sb = () => window.PIVOT_SB;
 
@@ -17,7 +18,8 @@
     const days = Number($("f-days").value);
     const since = new Date(Date.now() - days * 864e5).toISOString().slice(0, 10);
     let q = sb().from("trades").select("*").gte("day", since).order("day", {ascending: false}).limit(5000);
-    if ($("f-market").value) q = q.eq("market", $("f-market").value);
+    if ($("f-market").value) q = q.eq("market", (DEMO ? "DEMO" : "") + ($("f-market").value === "CRUDEOIL" && DEMO ? "CRUDE" : $("f-market").value));
+    q = DEMO ? q.like("market", "DEMO%") : q.not("market", "like", "DEMO%");
     if ($("f-mode").value) q = q.eq("mode", $("f-mode").value);
     const {data, error} = await q;
     if (error) { $("kpis").innerHTML = `<div class="glass card empty">${esc(error.message)}</div>`; return; }
@@ -41,7 +43,7 @@
   function render() {
     const by = (f) => rows.filter(f);
     $("kpis").innerHTML = kpi("Total", rows) + kpi("TEST", by((t) => t.mode === "TEST")) + kpi("LIVE", by((t) => t.mode === "LIVE"))
-      + kpi("NIFTY", by((t) => t.market === "NIFTY")) + kpi("CRUDE OIL", by((t) => t.market === "CRUDEOIL"))
+      + kpi("NIFTY", by((t) => t.market.endsWith("NIFTY"))) + kpi("CRUDE OIL", by((t) => /CRUDE/.test(t.market)))
       + kpi("Today", by((t) => t.day === new Date().toLocaleDateString("en-CA", {timeZone: "Asia/Kolkata"})));
 
     // one row per day × market × mode
@@ -135,6 +137,14 @@
   ["f-market", "f-mode", "f-days"].forEach((id) => $(id).addEventListener("change", () => { pickedDay = ""; load(); }));
   $("f-csv").addEventListener("click", csv);
 
+  if (DEMO) {
+    const b = document.createElement("div");
+    b.className = "glass banner cl-demo";
+    b.textContent = "DEMO: made-up sample trades to show the report. Your real report (without ?demo) never includes them.";
+    const w = document.querySelector(".wrap");
+    w.insertBefore(b, w.children[1]);
+    $("f-days").value = "90";
+  }
   let started = false;
   document.addEventListener("pivot-signed-in", (e) => {
     if (started) return;

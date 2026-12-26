@@ -6041,7 +6041,12 @@ class FeedEngine:
                 self._ws_fail_count = fails + 1
                 print(f"[WS] 🔄 Auto-reconnecting {self.data_source} WebSocket ({reason}) — attempt {self._ws_fail_count}...")
                 if self.status_cb:
-                    try: self.status_cb(f"🔄 Reconnecting WS ({reason})...", "#f0883e")
+                    if is_live_market_open():
+                        msg = f"🔄 Live feed dropped, reconnecting (try {self._ws_fail_count}): {reason}"
+                    else:
+                        msg = (f"🔄 Market closed: live feed reconnecting (try {self._ws_fail_count}). "
+                               "No trades affected; last prices stay on screen")
+                    try: self.status_cb(msg, "#f0883e")
                     except Exception: pass
 
                 old = self.sws

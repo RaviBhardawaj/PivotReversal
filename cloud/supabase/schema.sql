@@ -94,13 +94,15 @@ drop policy if exists trades_read on public.trades;
 create policy trades_read on public.trades for select to authenticated using (public.is_allowed());
 
 drop policy if exists cmd_add on public.commands;
-create policy cmd_add on public.commands for insert to authenticated
-  with check (public.is_owner() and status = 'new' and path not in
-              ('/api/settings/keys', '/api/settings/use', '/api/settings/test', '/api/ai/key'));
+create policy cmd_add on public.commands for insert to authenticated   -- owner only; never keys, never LIVE mode
+  with check (public.is_owner() and status = 'new'
+              and path not in ('/api/settings/keys', '/api/settings/use', '/api/settings/test', '/api/ai/key')
+              and not (path = '/api/orders/mode' and lower(coalesce(body->>'test', 'true')) in ('false', '0')));
 drop policy if exists cmd_read on public.commands;
 create policy cmd_read on public.commands for select to authenticated using (public.is_owner());
 
 revoke all on public.engine_tokens from anon, authenticated;
+revoke all on public.allowed_users, public.snapshots, public.trades, public.commands from anon;
 grant select on public.allowed_users, public.snapshots, public.trades, public.commands to authenticated;
 grant insert, delete on public.allowed_users to authenticated;
 grant insert on public.commands to authenticated;
@@ -155,8 +157,8 @@ begin
    where market = upper(p_market) and status = 'new' and created_at < now() - interval '60 seconds';
   return query
     update public.commands set status = 'running'
-     where id in (select id from public.commands where market = upper(p_market) and status = 'new'
-                  order by id for update skip locked)
+     where id in (select c.id from public.commands c where c.market = upper(p_market) and c.status = 'new'
+                  order by c.id for update skip locked)
     returning *;
 end $$;
 
@@ -169,13 +171,67 @@ begin
 end $$;
 
 revoke all on function public._engine_ok(text) from public, anon, authenticated;
-revoke all on function public.engine_push(text, text, text, text) from public;
-revoke all on function public.engine_trades(text, jsonb) from public;
-revoke all on function public.engine_take_commands(text, text) from public;
-revoke all on function public.engine_command_done(text, bigint, jsonb) from public;
+revoke all on function public.engine_push(text, text, text, text) from public, authenticated;
+revoke all on function public.engine_trades(text, jsonb) from public, authenticated;
+revoke all on function public.engine_take_commands(text, text) from public, authenticated;
+revoke all on function public.engine_command_done(text, bigint, jsonb) from public, authenticated;
 grant execute on function public.engine_push(text, text, text, text) to anon;
 grant execute on function public.engine_trades(text, jsonb) to anon;
 grant execute on function public.engine_take_commands(text, text) to anon;
 grant execute on function public.engine_command_done(text, bigint, jsonb) to anon;
 revoke all on function public.block_unlisted_signup() from public, anon, authenticated;
-grant execute on function public.my_role() to authenticated;
+
+-- ── logins: email + password, made by the owner on the Report page (no emails are sent) ──
+create or replace function public.owner_add_user(p_email text, p_password text)
+returns text language plpgsql security definer set search_path = public, extensions, auth as $$
+declare e text := lower(trim(p_email)); uid uuid;
+begin
+  if not public.is_owner() then raise exception 'Only the owner can add users'; end if;
+  if e !~ '^[^@\s]+@[^@\s]+\.[^@\s]+$' then raise exception 'Not an email address'; end if;
+  if length(coalesce(p_password, '')) < 8 then raise exception 'Password needs at least 8 characters'; end if;
+  insert into public.allowed_users (email, role) values (e, 'viewer') on conflict (email) do nothing;
+  select id into uid from auth.users where lower(email) = e;
+  if uid is null then
+    uid := gen_random_uuid();
+    insert into auth.users (instance_id, id, aud, role, email, encrypted_password, email_confirmed_at,
+                            raw_app_meta_data, raw_user_meta_data, created_at, updated_at,
+                            confirmation_token, recovery_token, email_change_token_new, email_change,
+                            email_change_token_current, phone_change, phone_change_token, reauthentication_token)
+    values ('00000000-0000-0000-0000-000000000000', uid, 'authenticated', 'authenticated', e,
+            extensions.crypt(p_password, extensions.gen_salt('bf')), now(),
+            '{"provider":"email","providers":["email"]}', '{}', now(), now(), '', '', '', '', '', '', '', '');
+    insert into auth.identities (id, user_id, provider_id, identity_data, provider, last_sign_in_at, created_at, updated_at)
+    values (gen_random_uuid(), uid, uid::text,
+            jsonb_build_object('sub', uid::text, 'email', e, 'email_verified', true), 'email', now(), now(), now());
+    return 'added';
+  end if;
+  if e = lower(auth.jwt() ->> 'email') or exists (select 1 from public.allowed_users where email = e and role = 'viewer') then
+    update auth.users set encrypted_password = extensions.crypt(p_password, extensions.gen_salt('bf')),
+                          email_confirmed_at = coalesce(email_confirmed_at, now()), updated_at = now()
+     where id = uid;
+    return 'password changed';
+  end if;
+  raise exception 'That login belongs to an owner';
+end $$;
+
+create or replace function public.owner_remove_user(p_email text)
+returns text language plpgsql security definer set search_path = public, auth as $$
+declare e text := lower(trim(p_email));
+begin
+  if not public.is_owner() then raise exception 'Only the owner can remove users'; end if;
+  if not exists (select 1 from public.allowed_users where email = e and role = 'viewer') then
+    raise exception 'Only view-only users can be removed';
+  end if;
+  delete from public.allowed_users where email = e;
+  delete from auth.users where lower(email) = e;
+  return 'removed';
+end $$;
+
+revoke all on function public.owner_add_user(text, text) from public, anon;
+revoke all on function public.owner_remove_user(text) from public, anon;
+grant execute on function public.owner_add_user(text, text) to authenticated;
+grant execute on function public.owner_remove_user(text) to authenticated;
+
+-- The owner: insert into public.allowed_users (email, role) values ('<owner email>', 'owner');
+-- The engine's password: insert into public.engine_tokens (token_hash, label)
+--   values (encode(extensions.digest('<PIVOT_ENGINE_TOKEN>', 'sha256'), 'hex'), 'engine');

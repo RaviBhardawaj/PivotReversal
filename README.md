@@ -38,6 +38,7 @@ placement through Dhan.
 | `dhan_login.py` | Stand-alone Dhan PIN + TOTP login helper |
 | `entry_logic.md` | Strategy notes |
 | `Fibonacci_Pivot_Reversal_Strategy.pdf` | Strategy spec |
+| `cloud/`, `cloud_sync.py`, `auto_runner.py`, `Auto Mode On/Off` | Private web dashboard on pivotreversal.pages.dev (Supabase) and auto mode: see `cloud/README.md` |
 | `tests/`, `run_tests.py` | Automated tests (`python3 run_tests.py`); GitHub runs them on every change |
 
 ## Run it on any Mac (from GitHub)

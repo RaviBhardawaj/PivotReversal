@@ -1,0 +1,20 @@
+/* Web dashboard extras: sign-in screen and top bar. Uses the glass theme's colours. */
+html.cl-locked .wrap{filter:blur(6px);pointer-events:none;user-select:none}
+#cl-login{position:fixed;inset:0;z-index:100;display:grid;place-items:center;background:rgba(3,12,14,.72)}
+#cl-login[hidden]{display:none}
+.cl-card{width:min(360px,92vw);padding:26px 24px;display:flex;flex-direction:column;gap:10px;text-align:center}
+.cl-card .logo{margin:0 auto}
+.cl-card h2{margin:4px 0 0;font-size:18px}
+.cl-card input{background:rgba(255,255,255,.05);border:1px solid var(--line2);border-radius:10px;padding:10px 12px;color:var(--tx);font:inherit;font-size:14px}
+.cl-card .btn{padding:10px;font-size:14px;justify-content:center}
+#cl-bar{position:fixed;right:14px;bottom:12px;z-index:60;display:flex;gap:12px;align-items:center;padding:7px 12px;border-radius:12px;
+  background:rgba(8,24,27,.9);border:1px solid var(--line2);font-size:12px;box-shadow:0 6px 20px rgba(0,0,0,.35)}
+#cl-bar a{color:var(--aqua);text-decoration:none;font-weight:600}
+#cl-bar .cl-who{color:var(--mut)}
+html.cl-locked #cl-bar{display:none}
+/* view-only logins: buttons that change anything are hidden */
+html.cl-viewer #b-start,html.cl-viewer #b-stop,html.cl-viewer #b-kill,html.cl-viewer #b-auto,html.cl-viewer #b-mode,html.cl-viewer #b-map,
+html.cl-viewer #b-mapped,html.cl-viewer #b-gap,
+html.cl-viewer #mo-form,html.cl-viewer [data-exit],html.cl-viewer [data-modify]{display:none!important}
+/* settings and keys live only on the computer running the app */
+#b-settings{display:none!important}

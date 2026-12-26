@@ -487,11 +487,12 @@ class DhanAdapter(BrokerAdapter):
             pass
         if not fresh:
             try:
-                r = requests.get(SCRIP_URL, timeout=60)
-                r.raise_for_status()
                 tmp = self.cache_file + ".tmp"
-                with open(tmp, "wb") as f:
-                    f.write(r.content)
+                with requests.get(SCRIP_URL, timeout=60, stream=True) as r:     # streamed: low memory
+                    r.raise_for_status()
+                    with open(tmp, "wb") as f:
+                        for chunk in r.iter_content(1 << 16):
+                            f.write(chunk)
                 os.replace(tmp, self.cache_file)
             except Exception as e:
                 if not os.path.exists(self.cache_file):
@@ -500,6 +501,7 @@ class DhanAdapter(BrokerAdapter):
                     return
                 self.log("[DHAN] Instrument list download failed; using yesterday's copy")
         idx = {}
+        keep = {x.strip().upper() for x in (os.getenv("PIVOT_KEEP_SYMBOLS", "") or "").split(",") if x.strip()}
         try:
             with open(self.cache_file, newline="", encoding="utf-8", errors="ignore") as f:
                 rd = csv.reader(f)
@@ -519,6 +521,8 @@ class DhanAdapter(BrokerAdapter):
                         if row[c_inst].strip() not in ("OPTIDX", "OPTFUT"):   # OPTFUT = MCX (Crude Oil) options
                             continue
                         und = (row[c_und] if c_und >= 0 else row[c_sym].split("-")[0]).strip().upper()
+                        if keep and und not in keep:
+                            continue
                         key = (und, row[c_exp].strip()[:10], round(float(row[c_stk]), 2), row[c_opt].strip().upper())
                         idx[key] = (row[c_id].strip(), int(float(row[c_lot])))
                     except Exception:

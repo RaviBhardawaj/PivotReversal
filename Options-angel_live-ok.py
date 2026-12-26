@@ -3961,6 +3961,9 @@ def get_gspread_client():
                         "6. Download JSON and save as:\n"
                         f"   {creds_file}"
                     )
+                if os.getenv("PIVOT_SERVER") == "1":
+                    raise RuntimeError("Google login needs a browser; on the server use a service account "
+                                       "(GOOGLE_SERVICE_ACCOUNT_FILE) or a valid token.pickle")
                 flow  = InstalledAppFlow.from_client_secrets_file(creds_file, SCOPES)
                 # access_type=offline + consent: Google always returns a fresh refresh token
                 creds = flow.run_local_server(port=0, access_type="offline", prompt="consent")
@@ -4028,6 +4031,7 @@ class Session:
             if cached is not None:
                 made = datetime.fromtimestamp(os.path.getmtime(cache_path))
                 fresh = made.date() == now.date() and (made >= refresh_after or now < refresh_after)
+                cached = slim_to_symbols(cached)
                 if fresh:
                     cls.scrip_df = cached
                     print(f"   ScripMaster loaded from today's cache ({len(cached)} instruments)")
@@ -4050,7 +4054,14 @@ class Session:
         try:
             resp = requests.get(SCRIP_URL, timeout=60, stream=True)
             resp.raise_for_status()
-            df = pd.DataFrame(resp.json())
+            keep = keep_symbols()
+            if keep:      # small server: drop the rows before they become a DataFrame (less memory)
+                rows = [r for r in resp.json() if str(r.get("name", "")).upper() in keep
+                        or r.get("instrumenttype") == "AMXIDX"]
+                df = pd.DataFrame(rows)
+                del rows
+            else:
+                df = pd.DataFrame(resp.json())
         except Exception as e:
             if cached is not None:
                 print(f"   Download failed ({e}) — using the previous cache ({len(cached)} instruments)")
@@ -4090,6 +4101,23 @@ _ANGEL_RELOGIN_AT = 0.0      # when the app last logged in again because Angel r
 _ANGEL_RATE_ERRORS = ("AB1004", "AB1019", "EXCEEDING ACCESS RATE", "TOO MANY REQUESTS")
 
 
+
+
+def keep_symbols() -> set:
+    """PIVOT_KEEP_SYMBOLS=NIFTY,CRUDEOIL (set on a small cloud server): keep only these underlyings'
+    contracts plus the index spot rows in memory. Empty = keep everything (default)."""
+    return {x.strip().upper() for x in (os.getenv("PIVOT_KEEP_SYMBOLS", "") or "").split(",") if x.strip()}
+
+
+def slim_to_symbols(df, keep=None):
+    keep = keep if keep is not None else keep_symbols()
+    if not keep or df is None:
+        return df
+    try:
+        m = df["name"].astype(str).str.upper().isin(keep) | (df["instrumenttype"].astype(str) == "AMXIDX")
+        return df[m].reset_index(drop=True)
+    except Exception:
+        return df
 
 
 def pivot_session_date(now: datetime = None, symbol: str = None) -> date:

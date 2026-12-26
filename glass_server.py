@@ -175,6 +175,49 @@ def watch_parent():
     threading.Thread(target=run, daemon=True).start()
 
 
+def auto_start_feed(dash, symbol):
+    """GLASS_AUTOSTART=1 (set by auto_runner.py): press START by itself on a trading day, at
+    GLASS_AUTOSTART_AT (default 09:00 IST, for NIFTY and Crude alike), or GLASS_AUTOSTART_LEAD
+    minutes before the market opens when no time is set, until the market closes. START connects
+    the WebSocket and maps the strikes. Tries again every 15 s until the scanner runs; once a day."""
+    if os.getenv("GLASS_AUTOSTART") != "1":
+        return
+    import trading_calendar as tc
+    from datetime import datetime, timedelta
+    lead = timedelta(minutes=int(os.getenv("GLASS_AUTOSTART_LEAD", "20") or 20))
+    at = (os.getenv("GLASS_AUTOSTART_AT", "09:00") or "").strip()
+
+    def run():
+        done_day = None
+        while True:
+            now = datetime.now()
+            try:
+                if done_day != now.date() and tc.is_trading_day(now.date(), symbol):
+                    o, c = tc.session_times(symbol, now.date())
+                    if at:
+                        hh, mm = (int(x) for x in at.split(":"))
+                        opens = now.replace(hour=hh, minute=mm, second=0, microsecond=0)
+                    else:
+                        opens = datetime.combine(now.date(), o) - lead
+                    closes = datetime.combine(now.date(), c)
+                    if opens <= now < closes:
+                        with dash.snap_lock:
+                            snap = dict(dash.snap)
+                        if snap.get("stop_enabled"):
+                            done_day = now.date()          # already running
+                        elif snap.get("ready") and (snap.get("controls") or {}).get("expiry"):
+                            r = dash.start()
+                            if r.get("ok"):
+                                print(f"[AUTO] ▶️  {symbol}: scanner started by itself at {now:%H:%M}")
+                                done_day = now.date()
+                            elif time.time() % 300 < 15:
+                                print(f"[AUTO] {symbol}: not started yet: {r.get('error')}")
+            except Exception as e:
+                print(f"[AUTO] {symbol}: auto start note: {e}")
+            time.sleep(15)
+    threading.Thread(target=run, name="auto-start", daemon=True).start()
+
+
 def main():
     watch_parent()
     print("Loading the strategy engine...")
@@ -200,6 +243,18 @@ def main():
     headless_tk.SINK.append(lambda kind, title, msg: srv.dash.note(f"{title}: {msg}" if title else msg,
                                                                    "error" if kind in ("error", "warning") else "info"))
     url = f"http://127.0.0.1:{srv.server_address[1]}/"
+    symbol = (os.getenv("PIVOT_SYMBOL") or "NIFTY").strip().upper()
+    if os.getenv("PIVOT_FORCE_TEST") == "1":       # auto mode: orders stay simulated until LIVE is allowed
+        try:
+            eng = m.live_order_manager.engine
+            if not eng.test_mode:
+                ok, msg = eng.set_test_mode(True)
+                print(f"[AUTO] Orders set to TEST (no real orders): {msg}")
+        except Exception as e:
+            print(f"[AUTO] ⚠️ Could not set TEST mode: {e}")
+    auto_start_feed(srv.dash, symbol)
+    import cloud_sync
+    cloud_sync.start(srv.dash, srv.server_address[1])
     stop_crude = None
     if not os.getenv("PIVOT_SYMBOL") and os.getenv("GLASS_WITH_CRUDE", "1") != "0":
         stop_crude = start_crude_companion(srv.server_address[1])

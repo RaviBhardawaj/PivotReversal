@@ -1,0 +1,64 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="robots" content="noindex,nofollow">
+<title>Trap Reversal · Report</title>
+<link rel="stylesheet" href="/glass.css">
+<link rel="stylesheet" href="/cloud.css">
+<link rel="stylesheet" href="/report.css">
+</head>
+<body>
+<div class="wrap">
+<header class="glass hdr">
+  <div class="brand"><div class="logo">◆</div>
+    <div><h1>Daily trade report</h1><p>P&amp;L per day · TEST and LIVE kept apart · NIFTY and CRUDE OIL</p></div></div>
+  <div class="row r-filters">
+    <select id="f-market"><option value="">All markets</option><option value="NIFTY">NIFTY</option><option value="CRUDEOIL">CRUDE OIL</option></select>
+    <select id="f-mode"><option value="">TEST + LIVE</option><option value="TEST">TEST</option><option value="LIVE">LIVE</option></select>
+    <select id="f-days"><option value="7">Last 7 days</option><option value="30" selected>Last 30 days</option><option value="90">Last 90 days</option><option value="365">Last year</option></select>
+    <button class="btn" id="f-csv">⬇ CSV</button>
+  </div>
+</header>
+
+<section class="r-kpis" id="kpis"></section>
+
+<section class="glass card mt14">
+  <h3>P&amp;L by day</h3>
+  <div id="chart" class="r-chart"></div>
+  <div class="tablewrap mt"><table class="r-table" id="days"></table></div>
+</section>
+
+<section class="glass card mt14">
+  <div class="card-h"><h3 id="t-title">Trades</h3><span class="small">Click a day above to see only that day</span></div>
+  <div class="tablewrap"><table class="r-table" id="trades"></table></div>
+</section>
+
+<section class="glass card mt14" id="users-card" hidden>
+  <h3>Who can sign in</h3>
+  <p class="small">Added people can only view: no buttons, no settings. Give them the email and password you set here.</p>
+  <table class="r-table" id="users"></table>
+  <form class="row mt" id="u-add">
+    <input id="u-email" type="email" placeholder="Their email" required>
+    <input id="u-pass" type="text" placeholder="Password for them (8+ characters)" minlength="8" required>
+    <button class="btn" type="submit">Add / change password</button>
+  </form>
+  <p class="small" id="u-msg"></p>
+</section>
+
+<section class="glass card mt14">
+  <h3>My password</h3>
+  <form class="row" id="p-form">
+    <input id="p-new" type="password" placeholder="New password (8+ characters)" minlength="8" autocomplete="new-password" required>
+    <button class="btn" type="submit">Change my password</button>
+  </form>
+  <p class="small" id="p-msg"></p>
+</section>
+</div>
+<script src="/config.js"></script>
+<script src="/vendor/supabase-2.121.0.js"></script>
+<script src="/cloud.js"></script>
+<script src="/report.js"></script>
+</body>
+</html>

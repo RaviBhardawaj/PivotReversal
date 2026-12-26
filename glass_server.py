@@ -232,6 +232,10 @@ def auto_start_feed(dash, symbol):
                         break
                     if snap.get("ready") and (snap.get("controls") or {}).get("expiry") and dash.start().get("ok"):
                         print(f"[AUTO] ▶️  {symbol}: started from the web (market closed): mapping strikes, last prices")
+                        time.sleep(90)
+                        feed = dash.m.feed
+                        if not getattr(feed, "closed_note", "") and feed.token_list:
+                            feed.seed_closed_prices()     # the socket never opened: load them anyway
                         break
                 except Exception as e:
                     print(f"[AUTO] {symbol}: wake start note: {e}")

@@ -130,6 +130,18 @@ PY
 echo "4/4  Start"
 if [ "$UPLOAD" = 1 ]; then railway up --detach >/dev/null; else railway redeploy -y >/dev/null; fi
 grep -q '^PIVOT_ENGINE_TOKEN=' "$APP/.env" || printf '\nPIVOT_ENGINE_TOKEN=%s\n' "$TOKEN" >> "$APP/.env"
+
+echo "     Forward-test trades from your Google Sheet → web report"
+IMP="$(mktemp -d)"
+for f in cloud_sync.py cloud/import_sheet.py; do
+  curl -fsSL "https://raw.githubusercontent.com/RaviBhardawaj/PivotReversal/$BRANCH/$f" -o "$IMP/$(basename "$f")" || true
+done
+PY="python3"
+for p in /Library/Frameworks/Python.framework/Versions/3.12/bin/python3 /Library/Frameworks/Python.framework/Versions/3.11/bin/python3 /usr/local/bin/python3 /opt/homebrew/bin/python3; do
+  [ -x "$p" ] && { PY="$p"; break; }
+done
+PIVOT_APP="$APP" "$PY" "$IMP/import_sheet.py" || echo "     (report import skipped; run again later)"
+rm -rf "$IMP"
 echo ""
 echo "✅ Deployed. Railway builds it in 2-3 minutes, then the engine waits for 09:00 on trading days."
 echo "   Web dashboard: https://pivotreversal.pages.dev   ·   Railway: https://railway.com/dashboard"

@@ -19,3 +19,6 @@ html.cl-viewer #mo-form,html.cl-viewer [data-exit],html.cl-viewer [data-modify]{
 /* settings and keys live only on the computer running the app */
 #b-settings{display:none!important}
 .cl-demo{background:rgba(251,191,36,.14)!important;border-color:rgba(251,191,36,.5)!important;color:#fbbf24;font-weight:700;padding:9px 14px;margin-bottom:8px}
+#cl-bar .cl-auto{padding:2px 8px;border-radius:8px;border:1px solid rgba(255,255,255,.18)}
+#cl-bar .cl-auto.on{color:#3ddc97;border-color:rgba(61,220,151,.5)}
+#cl-bar .cl-auto.off{color:#ff8a8a;border-color:rgba(255,138,138,.5)}

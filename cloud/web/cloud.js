@@ -151,10 +151,40 @@
     const page = location.pathname.startsWith("/report") ? "report" : "dash";
     const demoQ = DEMO || /demo/.test(location.search) ? "?demo=1" : "";
     bar.innerHTML = `${page === "report" ? `<a href="${demoQ ? "/m/DEMONIFTY/" : "/"}">Dashboard</a>` : `<a href="/report${demoQ}">Report</a>`}
+      <a href="#" id="cl-auto" class="cl-auto" title="Autopilot: the cloud engine's daily run (orders always TEST)">Autopilot …</a>
       <span class="cl-who"></span><a href="#" id="cl-out">Sign out</a>`;
     bar.querySelector(".cl-who").textContent = `${me.email}${me.role === "owner" ? " · owner" : " · view only"}`;
     document.body.appendChild(bar);
+    autopilotButton(bar.querySelector("#cl-auto"));
     document.getElementById("cl-out").addEventListener("click", async (e) => { e.preventDefault(); await sb.auth.signOut(); location.reload(); });
+  }
+
+  // Autopilot: ON = the cloud engine runs every trading day by itself; OFF = no new trades (open
+  // ones run to their exit) and no start until it is ON again. Orders stay TEST either way.
+  async function autopilotButton(btn) {
+    let on = null;
+    const show = () => {
+      btn.textContent = on === null ? "Autopilot ?" : `Autopilot ${on ? "ON" : "OFF"}`;
+      btn.classList.toggle("on", on === true);
+      btn.classList.toggle("off", on === false);
+    };
+    const {data} = await sb.from("app_settings").select("value").eq("key", "autopilot").maybeSingle();
+    on = data && data.value ? !!data.value.on : null;
+    show();
+    btn.addEventListener("click", async (e) => {
+      e.preventDefault();
+      if (me.role !== "owner") return alert("Only the owner can change Autopilot.");
+      if (DEMO) return alert("Demo page: Autopilot is changed on the real dashboard.");
+      const next = !on;
+      const ask = next
+        ? "Turn Autopilot ON?\n\nThe cloud engine starts by itself every trading day (09:00 START for NIFTY and Crude Oil, stop 23:30). Orders stay TEST: nothing is sent to Dhan."
+        : "Turn Autopilot OFF?\n\nNo new trades from now. Trades already open still run to their exit, then the engine stops and does not start again until you turn Autopilot ON.";
+      if (!confirm(ask)) return;
+      const {data: v, error} = await sb.rpc("owner_set_autopilot", {p_on: next});
+      if (error) return alert("Not changed: " + error.message);
+      on = !!(v && v.on);
+      show();
+    });
   }
 
   async function onSession(session) {

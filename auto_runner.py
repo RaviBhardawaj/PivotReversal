@@ -21,6 +21,9 @@ It works the same on a Mac, a Windows PC or a Linux server (for example Oracle C
 server); times are always India time (Asia/Kolkata), whatever the computer's clock zone.
 Start it at login with cloud/install_autostart (Mac / Windows / Linux), or run it by hand.
 
+Autopilot (cloud server): the owner's ON/OFF switch on the web dashboard. OFF: no new trades,
+open ones run to their exit, then the app stops and does not start again until it is ON.
+
 Orders stay in TEST (simulated, nothing sent to Dhan) in auto mode. Put PIVOT_FORCE_TEST=0 in .env
 only once Dhan has your fixed IP and you want LIVE orders.
 
@@ -152,6 +155,50 @@ def cloud_alive() -> bool:
         return False
 
 
+PAUSE_FILE = os.path.join(BASE_DIR, ".autopilot_off")   # the engine opens no new trades while it exists
+_autopilot = {"on": True, "at": 0.0}
+
+
+def autopilot_on() -> bool:
+    """Autopilot switch on the web dashboard (owner only), read every minute. ON: the daily run as
+    usual. OFF: no new trades (open ones still run to their exit), and no start the next day.
+    If the switch can't be read, the last value stays (ON at first). Orders are TEST either way."""
+    if time.time() - _autopilot["at"] > 60:
+        _autopilot["at"] = time.time()
+        try:
+            import cloud_sync
+            v = cloud_sync.engine_setting("autopilot")
+            if isinstance(v, dict) and "on" in v:
+                if bool(v["on"]) != _autopilot["on"]:
+                    log(f"Autopilot turned {'ON' if v['on'] else 'OFF'} on the web dashboard")
+                _autopilot["on"] = bool(v["on"])
+        except Exception as e:
+            log(f"Autopilot switch not read ({str(e)[:80]}); keeping it {'ON' if _autopilot['on'] else 'OFF'}")
+    try:
+        if _autopilot["on"]:
+            if os.path.exists(PAUSE_FILE):
+                os.remove(PAUSE_FILE)
+        elif not os.path.exists(PAUSE_FILE):
+            open(PAUSE_FILE, "w").write("Autopilot OFF on the web dashboard\n")
+    except OSError:
+        pass
+    return _autopilot["on"]
+
+
+def open_forward_trades() -> int:
+    """Forward-test trades still open, NIFTY and Crude (their CSV rows say ACTIVE)."""
+    import csv
+    n = 0
+    for f in (os.path.join(BASE_DIR, "forward_test_trades.csv"),
+              os.path.join(BASE_DIR, "instances", "CRUDEOIL", "forward_test_trades.csv")):
+        try:
+            with open(f, newline="") as fh:
+                n += sum(1 for r in csv.DictReader(fh) if str(r.get("Status", "")).strip() == "ACTIVE")
+        except OSError:
+            pass
+    return n
+
+
 def main():
     log(f"Auto mode on: runs each trading day {RUN_FROM:%H:%M}-{RUN_UNTIL:%H:%M} IST")
     proc, waited_note, started_at, misses = None, 0.0, 0.0, 0
@@ -178,6 +225,15 @@ def main():
                 if time.time() - cloud_note > 1800:
                     cloud_note = time.time()
                     log("The cloud server is running the app; this computer waits (it takes over if the cloud stops)")
+            elif should_run(now) and SERVER and not autopilot_on():
+                # Autopilot OFF: no new trades; a running app keeps managing open trades, then stops
+                if proc is not None and proc.poll() is None:
+                    if time.time() - started_at > 240 and open_forward_trades() == 0:
+                        stop_app(proc, "Autopilot is OFF and no trade is open")
+                        proc = None
+                elif time.time() - waited_note > 3 * 3600:
+                    waited_note = time.time()
+                    log("Autopilot is OFF on the web dashboard: not starting today")
             elif should_run(now):
                 if proc is None or proc.poll() is not None:
                     if proc is not None:

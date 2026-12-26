@@ -2840,6 +2840,8 @@ class ForwardTestTracker:
 
         if not self.expiry_allowed(expiry):
             return None   # Next expiry not enabled — only current-expiry trades/orders
+        if os.path.exists(os.path.join(BASE_DIR, ".autopilot_off")):
+            return None   # Autopilot OFF on the web dashboard: open trades run to their exit, no new ones
         if not is_live_market_open():
             return None   # Entries strictly allowed during live market hours
         if datetime.now().time() >= eod_square_off_time():
@@ -3919,6 +3921,10 @@ def get_gspread_client():
     if not os.path.isabs(sa_file):
         sa_file = os.path.join(BASE_DIR, sa_file)
 
+    if os.getenv("PIVOT_SERVER") == "1":
+        # Cloud server: its trade files start empty, and the sheet start-up rewrites tabs from them,
+        # which would wipe the Mac's Google Sheet. The server reports to the web dashboard instead.
+        raise RuntimeError("Google Sheet is kept on the Mac; the cloud server reports to the web dashboard")
     if os.path.exists(sa_file):
         from google.oauth2.service_account import Credentials as _SACreds
         creds = _SACreds.from_service_account_file(sa_file, scopes=SCOPES)

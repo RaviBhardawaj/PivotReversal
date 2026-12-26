@@ -245,3 +245,43 @@ language sql stable security definer set search_path = public as $$
 $$;
 revoke all on function public.engine_status() from public;
 grant execute on function public.engine_status() to anon, authenticated;
+
+-- ── Autopilot: the owner's ON/OFF switch for the cloud engine's daily run (TEST orders only) ──
+create table if not exists public.app_settings (
+  key text primary key,
+  value jsonb not null,
+  updated_at timestamptz not null default now(),
+  updated_by text
+);
+alter table public.app_settings enable row level security;
+revoke all on public.app_settings from anon, authenticated;
+grant select on public.app_settings to authenticated;
+drop policy if exists settings_read on public.app_settings;
+create policy settings_read on public.app_settings for select to authenticated using (public.is_allowed());
+insert into public.app_settings (key, value, updated_by) values ('autopilot', '{"on": true}', 'setup')
+  on conflict (key) do nothing;
+
+-- Owner flips Autopilot. It only starts/stops the daily run: orders stay TEST whatever it says.
+create or replace function public.owner_set_autopilot(p_on boolean) returns jsonb
+language plpgsql security definer set search_path = public as $$
+declare v jsonb;
+begin
+  if not public.is_owner() then raise exception 'Only the owner can change Autopilot'; end if;
+  v := jsonb_build_object('on', p_on);
+  insert into public.app_settings (key, value, updated_at, updated_by)
+    values ('autopilot', v, now(), coalesce(auth.jwt()->>'email', ''))
+    on conflict (key) do update set value = excluded.value, updated_at = now(), updated_by = excluded.updated_by;
+  return v;
+end $$;
+revoke all on function public.owner_set_autopilot(boolean) from public, anon;
+grant execute on function public.owner_set_autopilot(boolean) to authenticated;
+
+-- The engine reads the switch (engine token checked).
+create or replace function public.engine_setting(p_token text, p_key text) returns jsonb
+language plpgsql security definer set search_path = public as $$
+begin
+  perform public._engine_ok(p_token);
+  return (select value from public.app_settings where key = p_key);
+end $$;
+revoke all on function public.engine_setting(text, text) from public, authenticated;
+grant execute on function public.engine_setting(text, text) to anon;

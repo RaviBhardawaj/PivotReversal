@@ -130,5 +130,65 @@ class CloudSyncTests(unittest.TestCase):
         self.assertIsNone(cloud_sync.start(FakeDash(), 8780))
 
 
+class ForwardAndAutopilotTests(unittest.TestCase):
+    def test_forward_rows_points_to_rupees_one_lot(self):
+        rows = cloud_sync.forward_rows("NIFTY", [
+            {"Trade_ID": "NIFTY_CE_26000_20261224_093000", "Date": "2026-12-24", "Timeframe": "15M Intraday",
+             "Type": "CE", "Strike": "26000", "Action": "BUY", "Entry_Price": "120", "Exit_Price": "140",
+             "Exit_Reason": "T1 Hit", "PnL_Pts": "20", "Status": "CLOSED"},
+            {"Trade_ID": "x", "Date": "24/12/2026", "Type": "PE", "Strike": "25900.0", "Action": "SELL",
+             "Entry_Price": "90", "PnL_Pts": "0", "Status": "ACTIVE"},
+            {"Trade_ID": "bad", "Date": "— No closed trades —"},
+        ])
+        assert len(rows) == 2
+        a, b = rows
+        assert a["trade_id"] == "FT-NIFTY_CE_26000_20261224_093000" and a["mode"] == "TEST"
+        assert a["pnl"] == 1300 and a["qty"] == 65 and a["state"] == "Closed" and a["contract"] == "NIFTY 26000 CE"
+        assert b["day"] == "2026-12-24" and b["pnl"] is None and b["state"] == "Open"
+        assert cloud_sync.forward_rows("CRUDEOIL", [dict(rows and {"Trade_ID": "c", "Date": "2026-12-24",
+                                                     "PnL_Pts": "-5", "Status": "CLOSED"})])[0]["pnl"] == -500
+
+
+    def test_import_sheet_reads_side_tabs(self):
+        import importlib.util, os
+        spec = importlib.util.spec_from_file_location(
+            "import_sheet", os.path.join(os.path.dirname(__file__), "..", "cloud", "import_sheet.py"))
+        mod = importlib.util.module_from_spec(spec); spec.loader.exec_module(mod)
+        vals = [["🟢 BUY TRADES — ALL DAYS"], mod_hdr := ['Date', 'Entry_Time', 'Timeframe', 'Symbol', 'Type', 'Strike',
+                'Entry', 'SL', 'T1', 'Risk (Pts)', 'Best Move For Us (Pts)', 'Exit / 3PM LTP', 'Exit_Time',
+                'Exit Reason', 'PnL (Pts)', 'Status'],
+                ['2026-12-24', '09:30:00', '15M Intraday', 'NIFTY', 'CE', '26000', '120', '100', '140', '20', '25',
+                 '140', '10:05:00', 'T1 Hit', '20', 'CLOSED'],
+                ['2026-12-24', '11:00:00', '15M Intraday', 'NIFTY', 'PE', '25900', '80', '60', '100', '20', '5',
+                 '85', '', 'OPEN (live)', '5', 'ACTIVE']]
+        out = mod.sheet_rows(vals, "BUY")
+        assert len(out) == 1 and out[0]["Exit_Price"] == "140" and out[0]["Action"] == "BUY"
+        assert mod.trade_key(out[0]) == mod.trade_key({"Date": "2026-12-24", "Entry_Time": "09:30:12", "Type": "CE",
+                                                       "Strike": "26000.0", "Action": "BUY"})
+
+
+    def test_autopilot_off_pauses_new_trades(self):
+        import tempfile, importlib
+        os.environ["PIVOT_ENGINE_TOKEN"] = "t"
+        import auto_runner
+        d = tempfile.mkdtemp()
+        auto_runner.PAUSE_FILE = os.path.join(d, ".autopilot_off")
+        orig = cloud_sync.engine_setting
+        try:
+            cloud_sync.engine_setting = lambda key, **k: {"on": False}
+            auto_runner._autopilot.update(on=True, at=0.0)
+            self.assertFalse(auto_runner.autopilot_on())
+            self.assertTrue(os.path.exists(auto_runner.PAUSE_FILE))
+            cloud_sync.engine_setting = lambda key, **k: (_ for _ in ()).throw(RuntimeError("offline"))
+            auto_runner._autopilot["at"] = 0.0
+            self.assertFalse(auto_runner.autopilot_on())      # unreadable: keeps the last value
+            cloud_sync.engine_setting = lambda key, **k: {"on": True}
+            auto_runner._autopilot["at"] = 0.0
+            self.assertTrue(auto_runner.autopilot_on())
+            self.assertFalse(os.path.exists(auto_runner.PAUSE_FILE))
+        finally:
+            cloud_sync.engine_setting = orig
+
+
 if __name__ == "__main__":
     unittest.main()

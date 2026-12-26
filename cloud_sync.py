@@ -16,7 +16,7 @@ http://127.0.0.1:<port>/api/..., exactly as if it was pressed on the local page.
 
 What is sent: the dashboard state (every 3 s while the scanner runs, every 30 s otherwise), the
 next-day plan, recent orders, AI panel and mapped strikes (every minute), and every order-engine
-trade with its TEST / LIVE mode for the report page. Keys, settings and the .env are never sent.
+trade with its TEST / LIVE mode, and every forward-test trade (as TEST, 1 lot), for the report page. Keys, settings and the .env are never sent.
 """
 
 import base64
@@ -75,6 +75,64 @@ def trade_rows(market: str, orders: dict, day: str):
     return out
 
 
+LOT_SIZES = {"NIFTY": 65, "CRUDEOIL": 100}
+
+
+def _num(v):
+    try:
+        return float(str(v).replace(",", "").strip())
+    except Exception:
+        return None
+
+
+def _day(v) -> str:
+    """'2026-12-24', '24/12/2026', '24-Dec-2026' or '2026-12-24 09:30' → '2026-12-24' ('' if not a date)."""
+    v = str(v or "").strip()[:11].strip()
+    for fmt in ("%Y-%m-%d", "%d/%m/%Y", "%d-%m-%Y", "%d-%b-%Y", "%d %b %Y", "%m/%d/%Y"):
+        try:
+            return datetime.strptime(v, fmt).strftime("%Y-%m-%d")
+        except ValueError:
+            pass
+    return ""
+
+
+def forward_rows(market: str, rows):
+    """Forward-test trades (forward_test_trades.csv, also shown on the Google Sheet) → trades rows.
+    Each signal counts as 1 lot: P&L ₹ = points × lot size (NIFTY 65, Crude Oil 100)."""
+    market = (market or "").upper()
+    lot = LOT_SIZES.get(market, 1)
+    out = []
+    for r in rows or []:
+        tid, day = str(r.get("Trade_ID") or "").strip(), _day(r.get("Date"))
+        if not tid or not day:
+            continue
+        pts = _num(r.get("PnL_Pts")) or 0.0
+        closed = str(r.get("Status", "")).strip().upper() == "CLOSED"
+        strike, typ = r.get("Strike"), str(r.get("Type") or "").strip()
+        reason = str(r.get("Exit_Reason") or "").strip()
+        out.append({
+            "market": market, "mode": "TEST", "trade_id": "FT-" + tid, "day": day,
+            "contract": f"{market} {str(strike).split('.')[0]} {typ}".strip(), "symbol": market,
+            "strike": _num(strike), "opt_type": typ, "expiry": None,
+            "source": "Forward test · " + (str(r.get("Timeframe") or "").strip() or "15M Intraday"),
+            "side": str(r.get("Action") or "").strip().upper(), "qty": lot, "lots": 1,
+            "entry": _num(r.get("Entry_Price")), "exit": _num(r.get("Exit_Price")),
+            "pnl": round(pts * lot, 2) if closed else None,
+            "state": "Closed" if closed else "Open",
+            "reason": (f"{reason} · " if reason and reason != "ACTIVE" else "") + f"{pts:+.1f} pts",
+        })
+    return out
+
+
+def read_forward_csv(path):
+    import csv
+    try:
+        with open(path, newline="", encoding="utf-8", errors="ignore") as f:
+            return list(csv.DictReader(f))
+    except FileNotFoundError:
+        return []
+
+
 class CloudSync:
     def __init__(self, dash, port, market=None, url=None, key=None, token=None, session=None):
         self.dash = dash
@@ -109,6 +167,9 @@ class CloudSync:
 
     def push_trades(self, orders):
         rows = trade_rows(self.market, orders, datetime.now().strftime("%Y-%m-%d"))
+        ft_file = getattr(getattr(self.dash, "m", None), "FORWARD_TEST_FILE", None)
+        if ft_file:
+            rows += forward_rows(self.market, read_forward_csv(ft_file))
         fresh = []
         for r in rows:
             k = (r["mode"], r["trade_id"])
@@ -207,6 +268,14 @@ def _ts(v) -> float:
         return datetime.fromisoformat(str(v).replace("Z", "+00:00")).timestamp()
     except Exception:
         return time.time()
+
+
+def engine_setting(key, token=None, timeout=8):
+    """A switch set on the web dashboard (e.g. autopilot → {"on": true}); None if it can't be read."""
+    token = token or os.getenv("PIVOT_ENGINE_TOKEN", "").strip()
+    if not token:
+        return None
+    return _rpc_anon("engine_setting", timeout=timeout, p_token=token, p_key=key)
 
 
 def _rpc_anon(fn, timeout=8, **args):

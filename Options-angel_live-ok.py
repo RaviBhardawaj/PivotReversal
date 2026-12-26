@@ -5773,15 +5773,25 @@ class FeedEngine:
             for j in range(0, len(ids), 900):            # Dhan: up to 1000 instruments a request
                 if n or j:
                     time.sleep(1.1)                      # quote API: 1 request a second
-                try:
-                    r = ad._http.post("https://api.dhan.co/v2/marketfeed/quote", json={seg: ids[j:j + 900]},
-                                      headers=ad._headers(), timeout=15)
-                    data = ((r.json() or {}).get("data") or {}).get(seg) or {}
-                    if not data:
-                        self.closed_note = f"{seg}: HTTP {r.status_code} {r.text[:160]}"
-                except Exception as e:
-                    self.closed_note = f"{seg}: {str(e)[:100]}"
-                    print(f"[CLOSED] Last prices for {seg} not loaded: {str(e)[:100]}")
+                data, why = {}, ""
+                # full quote first (last price + day OHLC + OI); the plain last price if it is refused
+                for kind in ("quote", "ltp", "quote"):
+                    try:
+                        r = ad._http.post(f"https://api.dhan.co/v2/marketfeed/{kind}", json={seg: ids[j:j + 900]},
+                                          headers=ad._headers(), timeout=15)
+                        try:
+                            data = ((r.json() or {}).get("data") or {}).get(seg) or {}
+                        except ValueError:
+                            data = {}
+                        if data:
+                            break
+                        why = f"{kind} HTTP {r.status_code} {r.text[:140]!r}"
+                    except Exception as e:
+                        why = f"{kind}: {str(e)[:100]}"
+                    time.sleep(2.5)                      # 429 / busy: wait and try again
+                if not data:
+                    self.closed_note = f"{seg}: {why}"
+                    print(f"[CLOSED] Last prices for {seg} not loaded: {why}")
                     continue
                 for sid, q in data.items():
                     tok = back.get((seg, str(sid)))

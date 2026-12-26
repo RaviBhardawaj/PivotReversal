@@ -5,11 +5,11 @@
 # What it does, with nothing typed by hand:
 #   1. installs the Railway command-line tool (Homebrew, or Railway's installer) and signs you in
 #      (a browser window opens once)
-#   2. links your Railway project (the one whose name has "pivot"; creates "PivotReversal" only if
-#      there is none)
+#   2. links the Railway project whose service is connected to this GitHub repo (it rebuilds
+#      by itself when main changes); only if there is none does it upload the code
 #   3. copies every key from this folder's .env (and Dhan keys from config.json) into Railway's
 #      variables. Values go through stdin: they are never printed or put on a command line.
-#   4. uploads the latest app from GitHub and starts it: python auto_runner.py, in server mode
+#   4. restarts it with the keys: python auto_runner.py, in server mode
 #      (09:00 START for NIFTY and Crude, 23:30 stop, orders in TEST, data to the web dashboard)
 #   5. adds PIVOT_ENGINE_TOKEN to this Mac's .env, so the Mac can take over if the cloud stops
 # Run it again any time to update the cloud copy with the newest app and keys.
@@ -17,7 +17,7 @@ set -e
 TOKEN="${1:-}"
 APP="${APP:-$(cd "$(dirname "$0")/.." && pwd)}"
 BRANCH="${BRANCH:-main}"
-LINK_DIR="$HOME/.pivot_railway"
+LINK_DIR="$HOME/.pivot_railway_gh"
 SERVICE="engine"     # only used when it has to create the project
 
 [ -f "$APP/.env" ] || { echo "❌ No .env in $APP. Run this from the app folder (where .env is)."; exit 1; }
@@ -26,7 +26,7 @@ if [ -z "$TOKEN" ]; then
 fi
 [ -n "$TOKEN" ] || { echo "❌ Engine token missing: bash cloud/railway_deploy.sh <ENGINE_TOKEN>"; exit 1; }
 
-echo "1/5  Railway command-line tool"
+echo "1/4  Railway command-line tool"
 if ! command -v railway >/dev/null 2>&1; then
   if command -v brew >/dev/null 2>&1; then brew install railway >/dev/null
   else bash <(curl -fsSL https://railway.com/install.sh) >/dev/null; export PATH="$HOME/.railway/bin:$PATH"; fi
@@ -35,47 +35,61 @@ command -v railway >/dev/null 2>&1 || { echo "❌ Railway tool did not install";
 railway whoami >/dev/null 2>&1 || railway login
 echo "     signed in as: $(railway whoami 2>/dev/null | tail -1)"
 
-echo "2/5  Latest app from GitHub ($BRANCH)"
-mkdir -p "$LINK_DIR"
-SRC="$(mktemp -d)"
-curl -fsSL "https://codeload.github.com/RaviBhardawaj/PivotReversal/tar.gz/refs/heads/$BRANCH" | tar -xz -C "$SRC" --strip-components=1
-[ -f "$SRC/auto_runner.py" ] && [ -f "$SRC/railway.json" ] || { echo "❌ Download incomplete"; exit 1; }
-# keep Railway's link (.railway) and replace the code
-find "$LINK_DIR" -mindepth 1 -maxdepth 1 ! -name ".railway" -exec rm -rf {} +
-cp -R "$SRC"/. "$LINK_DIR"/
-rm -rf "$SRC"
-cd "$LINK_DIR"
-
-echo "3/5  Railway project"
-if ! railway status >/dev/null 2>&1; then
-  # Use the project you already made on Railway (its name has "pivot"), never a second one
-  PID="$(railway list --json 2>/dev/null | python3 -c '
-import json, sys
+echo "2/4  Railway project"
+# Prefer the project whose service is connected to the GitHub repo: it rebuilds by itself
+# whenever main changes, so no upload is needed. Falls back to uploading the code.
+mkdir -p "$LINK_DIR"; cd "$LINK_DIR"
+FOUND="$(railway list --json 2>/dev/null | python3 -c '
+import json, subprocess, sys
+def walk(o):
+    if isinstance(o, dict):
+        yield o
+        for v in o.values(): yield from walk(v)
+    elif isinstance(o, list):
+        for v in o: yield from walk(v)
 try:
-    d = json.load(sys.stdin)
+    projects = [p for p in walk(json.load(sys.stdin)) if p.get("id") and p.get("name") and "environments" in p]
 except Exception:
-    sys.exit(0)
-items = d if isinstance(d, list) else (d.get("projects") or d.get("data") or [])
-for p in items:
-    p = p.get("node", p) if isinstance(p, dict) else {}
-    if "pivot" in str(p.get("name", "")).lower():
-        print(p.get("id", "")); break
+    projects = []
+pick = None
+for p in projects:
+    try:
+        st = json.loads(subprocess.run(["railway", "status", "-p", p["id"], "-e", "production", "--json"],
+                                       capture_output=True, text=True, timeout=60).stdout or "{}")
+    except Exception:
+        continue
+    for n in walk(st):
+        src = n.get("source") or {}
+        if n.get("serviceName") and "pivotreversal" in str(src.get("repo") or "").lower():
+            meta = (n.get("latestDeployment") or {}).get("meta") or {}
+            pick = (p["id"], p["name"], n["serviceName"], str(meta.get("branch") or "?"))
+            break
+    if pick: break
+if pick: print("\t".join(pick))
 ')"
-  if [ -n "$PID" ]; then
-    echo "     found your Railway project; pick its service if asked"
-    railway link -p "$PID"
-  else
+UPLOAD=0
+if [ -n "$FOUND" ]; then
+  IFS=$'\t' read -r PID PNAME SVC GBRANCH <<<"$FOUND"
+  railway link -p "$PID" -e production -s "$SVC" >/dev/null
+  echo "     using project \"$PNAME\", service \"$SVC\" (GitHub, branch $GBRANCH)"
+  [ "$GBRANCH" = "main" ] || [ "$GBRANCH" = "?" ] || echo "     ⚠ it builds from $GBRANCH; set it to main in the service's Settings → Source"
+else
+  UPLOAD=1
+  echo "     no GitHub-connected project found; uploading the code instead"
+  SRC="$(mktemp -d)"
+  curl -fsSL "https://codeload.github.com/RaviBhardawaj/PivotReversal/tar.gz/refs/heads/$BRANCH" | tar -xz -C "$SRC" --strip-components=1
+  [ -f "$SRC/auto_runner.py" ] && [ -f "$SRC/main.py" ] || { echo "❌ Download incomplete"; exit 1; }
+  find "$LINK_DIR" -mindepth 1 -maxdepth 1 ! -name ".railway" -exec rm -rf {} +
+  cp -R "$SRC"/. "$LINK_DIR"/; rm -rf "$SRC"
+  if ! railway status >/dev/null 2>&1; then
     railway init --name PivotReversal >/dev/null
     railway add --service "$SERVICE" >/dev/null
     railway link -p PivotReversal -s "$SERVICE" >/dev/null 2>&1 || true
-    echo "     created project PivotReversal, service $SERVICE"
   fi
-else
-  echo "     using the linked project"
 fi
 railway status >/dev/null 2>&1 || { echo "❌ Not linked to a Railway project"; exit 1; }
 
-echo "4/5  Keys from .env → Railway variables (values not shown)"
+echo "3/4  Keys from .env → Railway variables (values not shown)"
 APP_DIR="$APP" ENGINE_TOKEN="$TOKEN" python3 - <<'PY'
 import json, os, subprocess
 app = os.environ["APP_DIR"]
@@ -113,8 +127,8 @@ names = sorted(vals)
 print("     names only: " + ", ".join(n for n in names))
 PY
 
-echo "5/5  Upload and start"
-railway up --detach >/dev/null
+echo "4/4  Start"
+if [ "$UPLOAD" = 1 ]; then railway up --detach >/dev/null; else railway redeploy -y >/dev/null; fi
 grep -q '^PIVOT_ENGINE_TOKEN=' "$APP/.env" || printf '\nPIVOT_ENGINE_TOKEN=%s\n' "$TOKEN" >> "$APP/.env"
 echo ""
 echo "✅ Deployed. Railway builds it in 2-3 minutes, then the engine waits for 09:00 on trading days."

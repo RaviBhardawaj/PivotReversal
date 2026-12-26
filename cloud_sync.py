@@ -294,7 +294,9 @@ def heartbeat(note="waiting"):
     token = os.getenv("PIVOT_ENGINE_TOKEN", "").strip()
     if token:
         _rpc_anon("engine_push", p_token=token, p_market="RUNNER", p_kind="heartbeat",
-                  p_data=pack({"pushed_at": time.time(), "data": {"note": note}}))
+                  p_data=pack({"pushed_at": time.time(), "data": {
+                      "note": note, "host": os.getenv("RAILWAY_PROJECT_NAME") or os.uname().nodename,
+                      "service": os.getenv("RAILWAY_SERVICE_NAME", "")}}))
 
 
 def cloud_engine_running(max_age_s=300) -> bool:

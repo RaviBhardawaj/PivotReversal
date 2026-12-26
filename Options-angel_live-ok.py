@@ -5350,11 +5350,17 @@ class FeedEngine:
         symbol = symbol or "NIFTY"
         try:
             if not Session.auth_token or not Session.feed_token:
-                Session.login()
+                try:
+                    Session.login()
+                except Exception as _le:
+                    # Angel One unreachable (the cloud server cannot reach it): the levels come
+                    # from Dhan's daily candles, which need no Angel login
+                    print(f"[STRIKE MAPPER] Angel One login not available ({str(_le)[:80]}); using Dhan")
             if Session.scrip_df is None:
                 Session.load_scrip()
             df = Session.scrip_df
             if df is None:
+                self.mapper_note = f"{datetime.now():%H:%M} no instrument list"
                 return {}
 
             exch = get_symbol_exchange(symbol)

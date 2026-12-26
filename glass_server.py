@@ -220,6 +220,21 @@ def auto_start_feed(dash, symbol):
 
     def run():
         done_day = None
+        if os.getenv("GLASS_WAKE_START") == "1":
+            # started from the web while the market is closed: START once, so the strikes are
+            # mapped and the last prices show (no trades: entries need the market open)
+            for _ in range(40):
+                time.sleep(15)
+                try:
+                    with dash.snap_lock:
+                        snap = dict(dash.snap)
+                    if snap.get("stop_enabled"):
+                        break
+                    if snap.get("ready") and (snap.get("controls") or {}).get("expiry") and dash.start().get("ok"):
+                        print(f"[AUTO] ▶️  {symbol}: started from the web (market closed): mapping strikes, last prices")
+                        break
+                except Exception as e:
+                    print(f"[AUTO] {symbol}: wake start note: {e}")
         while True:
             now = datetime.now()
             try:

@@ -94,12 +94,13 @@ def log(msg):
         pass
 
 
-def start_app():
+def start_app(wake=False):
     d = os.path.join(BASE_DIR, "logs", f"{datetime.now():%Y-%m-%d}")
     os.makedirs(d, exist_ok=True)
     out = open(os.path.join(d, "engine.log"), "a", encoding="utf-8")
     env = dict(os.environ, PIVOT_FORCE_TEST=os.getenv("PIVOT_FORCE_TEST", "1"), GLASS_NO_BROWSER="1", GLASS_AUTOSTART="1", GLASS_AUTO_TRADE="1" if SERVER else os.getenv("GLASS_AUTO_TRADE", "0"), PYTHONUTF8="1",
-               PYTHONIOENCODING="utf-8", PIVOT_NO_UTF8_RELAUNCH="1", PYTHONUNBUFFERED="1")
+               PYTHONIOENCODING="utf-8", PIVOT_NO_UTF8_RELAUNCH="1", PYTHONUNBUFFERED="1",
+               GLASS_WAKE_START="1" if wake else "0")
     kw = {}
     if os.name == "nt":
         kw["creationflags"] = subprocess.CREATE_NEW_PROCESS_GROUP
@@ -270,7 +271,7 @@ def main():
             elif SERVER and woken():
                 if proc is None or proc.poll() is not None:
                     log("Started from the web dashboard (market closed): mapping strikes and the next-day plan")
-                    proc = start_app()
+                    proc = start_app(wake=True)
                     started_at, misses = time.time(), 0
             else:
                 if proc is not None:

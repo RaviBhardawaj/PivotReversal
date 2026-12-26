@@ -4391,6 +4391,19 @@ LIVE_SOURCES = {"DHAN": "Dhan WebSocket (Angel backup)", "ANGEL": "Angel WebSock
 DHAN_FAILOVER_FAILS = int(os.getenv("DHAN_FAILOVER_FAILS", "3"))  # failed Dhan connects before Angel takes over
 
 
+def angel_backup_allowed() -> bool:
+    """Angel One's WebSocket as the backup when Dhan fails. Off on the cloud server
+    (PIVOT_SERVER=1), which cannot reach Angel One; ANGEL_BACKUP=1/0 overrides."""
+    v = (os.getenv("ANGEL_BACKUP") or "").strip()
+    if v in ("0", "1"):
+        return v == "1"
+    return os.getenv("PIVOT_SERVER") != "1"
+
+
+if not angel_backup_allowed():
+    LIVE_SOURCES["DHAN"] = "Dhan WebSocket (auto-reconnect)"
+
+
 def get_live_source() -> str:
     d = read_json_file(_DATA_SETTINGS_FILE)
     # A choice saved before Dhan + Angel only (NSE / Angel era) does not count: Dhan goes first
@@ -5955,6 +5968,16 @@ class FeedEngine:
         """Dhan's feed cannot be used (no Data APIs plan, login refused, or it kept failing):
         Angel One's WebSocket takes over until the feed is restarted."""
         self.dhan_error = str(why)[:300]
+        if self.data_source == "DHAN" and not angel_backup_allowed():
+            # the cloud server cannot reach Angel One: switching would leave no prices at all,
+            # so keep reconnecting to Dhan (fresh login every 3rd try, waits up to 30 s)
+            print(f"[FEED] Dhan live feed failing ({self.dhan_error}): no Angel backup here, retrying Dhan")
+            self._ws_fail_count = 0
+            self._dhan_drops = 0
+            if self.status_cb:
+                try: self.status_cb("⚠ Dhan feed dropped: reconnecting", "#f0883e")
+                except Exception: pass
+            return
         if self.data_source == "DHAN":
             print(f"[FEED] Dhan live feed unavailable ({self.dhan_error}) — Angel One WebSocket takes over")
             self.data_source = "ANGEL"
@@ -5988,7 +6011,16 @@ class FeedEngine:
                     # Dhan accepts the socket and then drops it when the account has no Data
                     # APIs plan: count drops with no price in between (a connect resets fails)
                     self._dhan_drops = getattr(self, "_dhan_drops", 0) + 1
-                if self.data_source == "DHAN" and (fails + 1 >= DHAN_FAILOVER_FAILS or is_dhan_plan_error(reason)
+                if self.data_source == "ANGEL" and getattr(self, "dhan_backup_on", False) \
+                        and fails + 1 >= DHAN_FAILOVER_FAILS:
+                    # the Angel backup keeps failing too: go back to Dhan rather than stay stuck
+                    print("[FEED] Angel One backup not connecting: back to the Dhan WebSocket")
+                    self.data_source = "DHAN"
+                    self.dhan_backup_on = False
+                    self._dhan_drops = 0
+                    self._dhan_got_tick = False
+                    fails = 0
+                elif self.data_source == "DHAN" and (fails + 1 >= DHAN_FAILOVER_FAILS or is_dhan_plan_error(reason)
                                                    or getattr(self, "_dhan_drops", 0) >= DHAN_FAILOVER_FAILS):
                     self._dhan_failed(reason)
                     fails = 0

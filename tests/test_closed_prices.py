@@ -60,3 +60,30 @@ app.FeedEngine.seed_closed_prices(types.SimpleNamespace(token_list=fake.token_li
     _on_data_impl=lambda ws, t: got.append(t), _closed_from_candles=lambda ad, seg, ids: app.FeedEngine._closed_from_candles(None, ad, seg, ids)))
 assert len(got) == 3 and got[0]["last_traded_price"] == 11850 and got[0]["closed_price"] == 9500, got
 print("PASS closed-market prices from daily candles")
+
+# Dhan keeps failing on the cloud server (no route to Angel One): stay on Dhan and retry
+os.environ["PIVOT_SERVER"] = "1"; os.environ.pop("ANGEL_BACKUP", None)
+assert app.angel_backup_allowed() is False
+f2 = types.SimpleNamespace(data_source="DHAN", status_cb=None, _ws_fail_count=5, _dhan_drops=4)
+app.FeedEngine._dhan_failed(f2, "connect refused")
+assert f2.data_source == "DHAN" and f2._ws_fail_count == 0 and f2._dhan_drops == 0, vars(f2)
+os.environ["PIVOT_SERVER"] = "0"
+assert app.angel_backup_allowed() is True
+f3 = types.SimpleNamespace(data_source="DHAN", status_cb=None, _ws_fail_count=5)
+app.FeedEngine._dhan_failed(f3, "connect refused")
+assert f3.data_source == "ANGEL" and f3.dhan_backup_on, vars(f3)
+
+# web wake on a feed that was already running with the index price at 0: load the last prices
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."))
+import glass_server
+calls = []
+feed = types.SimpleNamespace(token_list=[1], closed_note="", spot_price={"NIFTY": 0.0}, seed_closed_prices=lambda: calls.append(1))
+dash = types.SimpleNamespace(m=types.SimpleNamespace(feed=feed, is_live_market_open=lambda: False))
+glass_server.seed_closed_once(dash, "NIFTY", wait=0); assert calls == [1]
+feed.closed_note, feed.spot_price = "last prices loaded for 5 of 5 contracts", {"NIFTY": 25280.4}
+glass_server.seed_closed_once(dash, "NIFTY", wait=0); assert calls == [1]
+feed.spot_price = {"NIFTY": 0.0}
+glass_server.seed_closed_once(dash, "NIFTY", wait=0); assert calls == [1, 1]
+dash.m.is_live_market_open = lambda: True
+glass_server.seed_closed_once(dash, "NIFTY", wait=0); assert calls == [1, 1]
+print("server feed rules OK")

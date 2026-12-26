@@ -55,24 +55,47 @@
   });
   const ago = (t) => new Date(t * 1000).toLocaleString("en-IN", {hour: "2-digit", minute: "2-digit", day: "numeric", month: "short"});
 
+  // The cloud runner's heartbeat (every 2 minutes, also nights and weekends)
+  async function runnerAlive() {
+    const h = await snapshot("RUNNER", "heartbeat").catch(() => null);
+    return !!h && Date.now() / 1000 - (h.pushed_at || 0) < 300;
+  }
+  const SLEEP_TEXT = "The cloud engine is on and waiting for the next market day: it starts by itself at 09:00. "
+    + "To map strikes or see the next-day plan now, press ▶ Start now at the bottom (owner).";
+
   async function getState() {
     const s = await snapshot(MARKET, "state");
-    window.PIVOT_WAIT_TEXT = `No data from the ${LABELS[MARKET] || MARKET} engine yet. It appears once the app runs on your computer with auto mode on.`;
+    const alive = !DEMO && (s ? !fresh(s) : true) && await runnerAlive();
+    window.PIVOT_WAIT_TEXT = alive ? SLEEP_TEXT
+      : `No data from the ${LABELS[MARKET] || MARKET} engine yet. It appears once the cloud engine or your computer runs the app.`;
     if (!s) return {ready: false};
     const st = s.data || {};
     if (!fresh(s)) {
       st.feed_running = false;
       st.start_enabled = false; st.stop_enabled = false;
-      st.status = {text: `Engine offline since ${ago(s.pushed_at)}: the computer running the app is off or the app is stopped. Showing its last data.`, color: "#f87171"};
+      st.status = alive ? {text: SLEEP_TEXT + ` Last data: ${ago(s.pushed_at)}.`, color: "#fbbf24"}
+        : {text: `Engine offline since ${ago(s.pushed_at)}: the cloud engine and your computer are both off. Showing its last data.`, color: "#f87171"};
     }
     return st;
+  }
+
+  async function wakeEngine() {
+    const ok = confirm("The engine is sleeping because the market is closed.\n\nStart it now? It takes about 3 minutes to log in. "
+      + "It then maps strikes and shows the next-day plan, and stays on for 30 minutes. No trades are taken while the market is closed.");
+    if (!ok) return {ok: false, error: "Not started."};
+    const {error} = await sb.rpc("owner_wake");
+    if (error) return {ok: false, error: "Could not start it: " + error.message};
+    return {ok: true, message: "Starting the engine. Wait about 3 minutes, then press the button again."};
   }
 
   async function sendCommand(path, body) {
     if (DEMO) return {ok: false, error: "Demo: buttons are off on sample data."};
     if (me.role !== "owner") return {ok: false, error: "View-only login: only the owner can press buttons."};
     const s = await snapshot(MARKET, "state");
-    if (!fresh(s)) return {ok: false, error: "The engine is offline, so the button can't run now."};
+    if (!fresh(s)) {
+      if (await runnerAlive()) return wakeEngine();
+      return {ok: false, error: "The engine is offline (the cloud engine and your computer are both off), so the button can't run now."};
+    }
     const {data, error} = await sb.from("commands").insert({market: MARKET, path, body: body || {}}).select("id").single();
     if (error) return {ok: false, error: /row-level security/i.test(error.message) ? "Not allowed from the web page (LIVE mode and keys stay on the computer)." : error.message};
     const until = Date.now() + 45000;
@@ -156,6 +179,19 @@
     bar.querySelector(".cl-who").textContent = `${me.email}${me.role === "owner" ? " · owner" : " · view only"}`;
     document.body.appendChild(bar);
     autopilotButton(bar.querySelector("#cl-auto"));
+    if (me.role === "owner" && !DEMO) {
+      // "Start now": only while the engine sleeps (market closed) and the cloud runner is on
+      const w = document.createElement("a");
+      w.href = "#"; w.id = "cl-wake"; w.textContent = "▶ Start now"; w.hidden = true;
+      w.title = "Start the sleeping engine to map strikes and see the next-day plan (no trades while the market is closed)";
+      bar.insertBefore(w, bar.querySelector(".cl-who"));
+      w.addEventListener("click", async (e) => { e.preventDefault(); const r = await wakeEngine(); alert(r.message || r.error); });
+      const check = async () => {
+        const s = await snapshot(MARKET, "state").catch(() => null);
+        w.hidden = fresh(s) || !(await runnerAlive());
+      };
+      check(); setInterval(check, 30000);
+    }
     document.getElementById("cl-out").addEventListener("click", async (e) => { e.preventDefault(); await sb.auth.signOut(); location.reload(); });
   }
 

@@ -59,7 +59,7 @@ $$;
 create or replace function public.is_allowed() returns boolean
 language sql stable security definer set search_path = public as $$ select public.my_role() is not null $$;
 create or replace function public.is_owner() returns boolean
-language sql stable security definer set search_path = public as $$ select public.my_role() = 'owner' $$;
+language sql stable security definer set search_path = public as $$ select coalesce(public.my_role() = 'owner', false) $$;   -- never NULL: 'if not is_owner()' must refuse
 
 -- Only listed emails can create a login at all.
 create or replace function public.block_unlisted_signup() returns trigger
@@ -285,3 +285,19 @@ begin
 end $$;
 revoke all on function public.engine_setting(text, text) from public, authenticated;
 grant execute on function public.engine_setting(text, text) to anon;
+
+-- Owner: "start the engine now" while the market is closed (map strikes, next-day plan). The cloud
+-- runner keeps the app up for 30 minutes after the last press; START is not pressed outside market hours.
+create or replace function public.owner_wake() returns jsonb
+language plpgsql security definer set search_path = public as $$
+declare v jsonb;
+begin
+  if not public.is_owner() then raise exception 'Only the owner can start the engine'; end if;
+  v := jsonb_build_object('at', extract(epoch from now()));
+  insert into public.app_settings (key, value, updated_at, updated_by)
+    values ('wake', v, now(), coalesce(auth.jwt()->>'email', ''))
+    on conflict (key) do update set value = excluded.value, updated_at = now(), updated_by = excluded.updated_by;
+  return v;
+end $$;
+revoke all on function public.owner_wake() from public, anon;
+grant execute on function public.owner_wake() to authenticated;

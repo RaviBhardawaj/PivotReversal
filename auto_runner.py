@@ -185,6 +185,26 @@ def autopilot_on() -> bool:
     return _autopilot["on"]
 
 
+WAKE_KEEP_S = 30 * 60
+_wake = {"at": 0.0, "checked": 0.0}
+
+
+def woken() -> bool:
+    """Owner pressed "start now" on the web dashboard (market closed, e.g. to map strikes and see the
+    next day's plan): the app runs for 30 minutes after the last press, also on holidays. It does not
+    press START outside market hours, so no trades are taken."""
+    if time.time() - _wake["checked"] > 20:
+        _wake["checked"] = time.time()
+        try:
+            import cloud_sync
+            v = cloud_sync.engine_setting("wake")
+            if isinstance(v, dict) and v.get("at"):
+                _wake["at"] = float(v["at"])
+        except Exception:
+            pass
+    return time.time() - _wake["at"] < WAKE_KEEP_S
+
+
 def open_forward_trades() -> int:
     """Forward-test trades still open, NIFTY and Crude (their CSV rows say ACTIVE)."""
     import csv
@@ -247,6 +267,11 @@ def main():
                         stop_app(proc, "it stopped answering (frozen)")
                         proc = start_app()
                         started_at, misses = time.time(), 0
+            elif SERVER and woken():
+                if proc is None or proc.poll() is not None:
+                    log("Started from the web dashboard (market closed): mapping strikes and the next-day plan")
+                    proc = start_app()
+                    started_at, misses = time.time(), 0
             else:
                 if proc is not None:
                     stop_app(proc, "outside trading hours")

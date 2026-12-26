@@ -178,7 +178,14 @@
       <span class="cl-who"></span><a href="#" id="cl-out">Sign out</a>`;
     bar.querySelector(".cl-who").textContent = `${me.email}${me.role === "owner" ? " · owner" : " · view only"}`;
     document.body.appendChild(bar);
-    autopilotButton(bar.querySelector("#cl-auto"));
+    // Autopilot sits in the page header (top right), where it is easy to find; the bar keeps it on other pages
+    const auto = bar.querySelector("#cl-auto"), pills = document.querySelector("header .pills");
+    if (pills) { auto.classList.add("pill", "cl-auto-top"); pills.insertBefore(auto, pills.firstChild); }
+    else {
+      const head = document.querySelector("header");
+      if (head) { auto.classList.add("cl-auto-top"); auto.style.marginLeft = "auto"; head.appendChild(auto); }
+    }
+    autopilotButton(auto);
     if (me.role === "owner" && !DEMO) {
       // "Start now": only while the engine sleeps (market closed) and the cloud runner is on
       const w = document.createElement("a");

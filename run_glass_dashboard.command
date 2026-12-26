@@ -30,6 +30,13 @@ if pgrep -f "Options-angel_live-ok.py" >/dev/null 2>&1; then
     echo "    The dashboard opens, but START and AUTO-TRADE stay blocked until you close the launcher."
     echo ""
 fi
+# The cloud server runs the app (its heartbeat is fresh): open the web dashboard instead of logging
+# in to Dhan a second time, which would log the cloud copy out. PIVOT_FORCE_LOCAL=1 starts it anyway.
+if [ "$PIVOT_FORCE_LOCAL" != "1" ] && "$PYTHON" -c "import cloud_sync,sys; sys.exit(0 if cloud_sync.cloud_engine_running() else 1)" 2>/dev/null; then
+    echo "  ☁️  The app is running on the cloud server. Opening the web dashboard: https://pivotreversal.pages.dev"
+    open "https://pivotreversal.pages.dev" 2>/dev/null
+    read -r -t 15 -p "  (this window closes by itself)"; exit 0
+fi
 # Auto mode already runs the app (NIFTY + Crude) on this Mac: don't start a second copy (it would log
 # in to Dhan again and double the feed, sheet and orders). Open the running dashboard instead.
 if curl -s -m 3 "http://127.0.0.1:${GLASS_DASHBOARD_PORT:-8780}/api/health" 2>/dev/null | grep -q '"ok"'; then

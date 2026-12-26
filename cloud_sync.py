@@ -209,6 +209,36 @@ def _ts(v) -> float:
         return time.time()
 
 
+def _rpc_anon(fn, timeout=8, **args):
+    url = (os.getenv("PIVOT_CLOUD_URL") or DEFAULT_URL).rstrip("/")
+    key = os.getenv("PIVOT_CLOUD_KEY") or DEFAULT_KEY
+    r = requests.post(f"{url}/rest/v1/rpc/{fn}", json=args, timeout=timeout,
+                      headers={"apikey": key, "Content-Type": "application/json"})
+    if r.status_code >= 300:
+        raise RuntimeError(f"{fn}: HTTP {r.status_code} {r.text[:200]}")
+    return r.json() if r.text else None
+
+
+def heartbeat(note="waiting"):
+    """The cloud server's auto_runner says it is alive (every 2 minutes, also overnight), so the
+    Mac knows the cloud copy runs and stays out of the way."""
+    token = os.getenv("PIVOT_ENGINE_TOKEN", "").strip()
+    if token:
+        _rpc_anon("engine_push", p_token=token, p_market="RUNNER", p_kind="heartbeat",
+                  p_data=pack({"pushed_at": time.time(), "data": {"note": note}}))
+
+
+def cloud_engine_running(max_age_s=300) -> bool:
+    """True when the cloud server's auto_runner sent a heartbeat in the last few minutes."""
+    try:
+        for row in _rpc_anon("engine_status") or []:
+            if row.get("market") == "RUNNER" and time.time() - _ts(row.get("updated_at")) < max_age_s:
+                return True
+    except Exception:
+        pass
+    return False
+
+
 def start(dash, port):
     """Start the sync for this engine if it is set up (PIVOT_ENGINE_TOKEN in .env). Returns it or None."""
     if os.getenv("PIVOT_CLOUD", "1") == "0":

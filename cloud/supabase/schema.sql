@@ -235,3 +235,13 @@ grant execute on function public.owner_remove_user(text) to authenticated;
 -- The owner: insert into public.allowed_users (email, role) values ('<owner email>', 'owner');
 -- The engine's password: insert into public.engine_tokens (token_hash, label)
 --   values (encode(extensions.digest('<PIVOT_ENGINE_TOKEN>', 'sha256'), 'hex'), 'engine');
+
+-- When each engine and the cloud runner last sent anything (timestamps only, no data): the Mac's
+-- launcher and auto mode use it to see that the cloud copy runs, so only one copy logs in to Dhan.
+create or replace function public.engine_status()
+returns table (market text, updated_at timestamptz)
+language sql stable security definer set search_path = public as $$
+  select market, updated_at from public.snapshots where kind = 'state' or market = 'RUNNER'
+$$;
+revoke all on function public.engine_status() from public;
+grant execute on function public.engine_status() to anon, authenticated;

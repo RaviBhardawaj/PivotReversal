@@ -11,7 +11,11 @@ themselves at 09:00: WebSocket on, strikes mapped. Open trades are squared off b
 stops the app at 23:30 and starts it fresh the next trading day (fresh login, fresh levels).
 Expiry rolls by itself: each fresh start picks the nearest expiry that has not passed (NIFTY
 weekly, Crude monthly) and maps its strikes. If the app crashes or freezes it is started again in 30 s.
-Starting the app by hand while auto mode runs opens the running dashboard instead of a second copy. Weekends and holidays it just waits.
+Starting the app by hand while auto mode runs opens the running dashboard instead of a second copy.
+
+Cloud server + Mac: on the cloud server (PIVOT_SERVER=1) it sends a heartbeat every 2 minutes. While
+that heartbeat is fresh, the Mac's auto mode waits and only takes over when the cloud copy stops, and
+hands back when it returns, so only one copy is ever logged in to Dhan. Weekends and holidays it just waits.
 
 It works the same on a Mac, a Windows PC or a Linux server (for example Oracle Cloud's Always Free
 server); times are always India time (Asia/Kolkata), whatever the computer's clock zone.
@@ -46,6 +50,11 @@ try:
     load_dotenv(os.path.join(BASE_DIR, ".env"))
 except Exception:
     pass
+
+if os.getenv("PIVOT_SERVER") == "1":
+    # small cloud server (Railway, 0.5 GB): only NIFTY and Crude contracts in memory, no browser
+    os.environ.setdefault("PIVOT_KEEP_SYMBOLS", "NIFTY,CRUDEOIL")
+    os.environ.setdefault("PIVOT_CLOUD", "1")
 
 import trading_calendar as tc  # noqa: E402
 
@@ -129,13 +138,46 @@ def healthy(port=None) -> bool:
         return False
 
 
+SERVER = os.getenv("PIVOT_SERVER") == "1"     # the cloud server (Railway); unset on the Mac
+
+
+def cloud_alive() -> bool:
+    if SERVER or os.getenv("PIVOT_FORCE_LOCAL") == "1":
+        return False
+    try:
+        import cloud_sync
+        return cloud_sync.cloud_engine_running()
+    except Exception:
+        return False
+
+
 def main():
     log(f"Auto mode on: runs each trading day {RUN_FROM:%H:%M}-{RUN_UNTIL:%H:%M} IST")
     proc, waited_note, started_at, misses = None, 0.0, 0.0, 0
+    beat_at, cloud_note, cloud_check = 0.0, 0.0, 0.0
     try:
         while True:
             now = datetime.now()
-            if should_run(now):
+            if SERVER and time.time() - beat_at > 120:
+                beat_at = time.time()
+                try:
+                    import cloud_sync
+                    cloud_sync.heartbeat("running" if proc is not None and proc.poll() is None else "waiting")
+                except Exception as e:
+                    log(f"Heartbeat not sent: {e}")
+            idle = proc is None or proc.poll() is not None
+            if should_run(now) and not SERVER and not idle and time.time() - cloud_check > 120:
+                cloud_check = time.time()
+                if cloud_alive():
+                    stop_app(proc, "the cloud server is running the app again")
+                    proc, idle = None, True
+            if should_run(now) and idle and cloud_alive():
+                # The cloud server runs the app: this computer is only the fallback (one Dhan login)
+                proc = None
+                if time.time() - cloud_note > 1800:
+                    cloud_note = time.time()
+                    log("The cloud server is running the app; this computer waits (it takes over if the cloud stops)")
+            elif should_run(now):
                 if proc is None or proc.poll() is not None:
                     if proc is not None:
                         log(f"App exited with code {proc.returncode}; starting it again in 30 s")

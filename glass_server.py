@@ -175,6 +175,37 @@ def watch_parent():
     threading.Thread(target=run, daemon=True).start()
 
 
+def auto_trade_test(dash, symbol):
+    """GLASS_AUTO_TRADE=1 (cloud server, Autopilot ON): after START, turn AUTO-TRADE on so the order
+    engine takes each entry, in TEST only (simulated, nothing sent to Dhan). Never while orders are
+    LIVE, never while Autopilot is OFF. Waits up to 10 minutes for the broker to connect."""
+    if os.getenv("GLASS_AUTO_TRADE") != "1":
+        return
+
+    def run():
+        base = os.path.dirname(os.path.abspath(__file__))
+        for _ in range(40):
+            try:
+                eng = dash.m.live_order_manager.engine
+                if os.path.exists(os.path.join(base, ".autopilot_off")):
+                    print(f"[AUTO] {symbol}: Autopilot is OFF: AUTO-TRADE stays off")
+                    return
+                if not eng.test_mode:
+                    print(f"[AUTO] {symbol}: orders are LIVE: AUTO-TRADE is not turned on by itself")
+                    return
+                if getattr(eng, "auto_trade", False):
+                    return
+                if eng.connected:
+                    r = dash.auto_trade({"on": True, "confirmed": True})
+                    print(f"[AUTO] {symbol}: AUTO-TRADE in TEST: {r.get('message') or r.get('error')}")
+                    if r.get("ok"):
+                        return
+            except Exception as e:
+                print(f"[AUTO] {symbol}: auto-trade note: {e}")
+            time.sleep(15)
+    threading.Thread(target=run, name="auto-trade", daemon=True).start()
+
+
 def auto_start_feed(dash, symbol):
     """GLASS_AUTOSTART=1 (set by auto_runner.py): press START by itself on a trading day, at
     GLASS_AUTOSTART_AT (default 09:00 IST, for NIFTY and Crude alike), or GLASS_AUTOSTART_LEAD
@@ -205,11 +236,13 @@ def auto_start_feed(dash, symbol):
                             snap = dict(dash.snap)
                         if snap.get("stop_enabled"):
                             done_day = now.date()          # already running
+                            auto_trade_test(dash, symbol)
                         elif snap.get("ready") and (snap.get("controls") or {}).get("expiry"):
                             r = dash.start()
                             if r.get("ok"):
                                 print(f"[AUTO] ▶️  {symbol}: scanner started by itself at {now:%H:%M}")
                                 done_day = now.date()
+                                auto_trade_test(dash, symbol)
                             elif time.time() % 300 < 15:
                                 print(f"[AUTO] {symbol}: not started yet: {r.get('error')}")
             except Exception as e:

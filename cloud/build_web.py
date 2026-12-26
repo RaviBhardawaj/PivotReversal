@@ -39,6 +39,11 @@ def build():
     assert '<link rel="stylesheet" href="/glass.css">' in html and '<script src="/glass_sort.js"></script>' in html
     html = html.replace('<link rel="stylesheet" href="/glass.css">', '<link rel="stylesheet" href="/glass.css">\n' + HEAD, 1)
     html = html.replace('<script src="/glass_sort.js"></script>', SCRIPTS + '<script src="/glass_sort.js"></script>', 1)
+    # No password box on the web page: the browser's password manager would put the saved login
+    # email into the Symbol box next to it. AI keys are set on the server, not from the web.
+    ai_key = '<input id="ai-key" type="password"'
+    assert ai_key in html, "ai-key input changed in glass_web/index.html"
+    html = html.replace(ai_key, '<input id="ai-key" type="text" disabled value="" placeholder="Set on the server only"', 1)
     with open(idx, "w", encoding="utf-8") as f:
         f.write(html)
     gj = os.path.join(DIST, "glass.js")

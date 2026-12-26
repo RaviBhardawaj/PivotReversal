@@ -1,0 +1,44 @@
+"""Market closed: the last prices come from one Dhan quote request and fill the watchlist,
+without counting as today's trading. Run: python3 tests/test_closed_prices.py"""
+import sys, os, types, importlib.util
+from datetime import datetime, timedelta
+tk=types.ModuleType("tkinter")
+class _W:
+    def __init__(s,*a,**k): pass
+    def __getattr__(s,n): return lambda *a,**k: None
+for n in ["Tk","Label","Frame","Button","StringVar","BooleanVar","IntVar","Radiobutton","Checkbutton","Toplevel","Entry","Canvas","Scrollbar","Text","Menu","OptionMenu","Spinbox","PhotoImage","Listbox"]:
+    setattr(tk,n,_W)
+ttk=types.ModuleType("tkinter.ttk"); ttk.Combobox=_W; ttk.Treeview=_W; ttk.Style=_W; ttk.Scrollbar=_W; ttk.Notebook=_W; ttk.Progressbar=_W
+mb=types.ModuleType("tkinter.messagebox"); tk.ttk=ttk; tk.messagebox=mb
+sys.modules.update({"tkinter":tk,"tkinter.ttk":ttk,"tkinter.messagebox":mb})
+_src=os.path.join(os.path.dirname(os.path.abspath(__file__)),"..","Options-angel_live-ok.py")
+_spec=importlib.util.spec_from_file_location("app",_src); app=importlib.util.module_from_spec(_spec); _spec.loader.exec_module(app)
+
+class R:
+    def __init__(s, d): s.d = d
+    def json(s): return s.d
+class HTTP:
+    def __init__(s): s.calls = []
+    def post(s, url, json=None, headers=None, timeout=None):
+        s.calls.append((url, json))
+        seg = list(json)[0]
+        data = {seg: {str(i): {"last_price": 100.5 + k, "ohlc": {"open": 90, "close": 95, "high": 110, "low": 80}, "oi": 1000, "volume": 5}
+                      for k, i in enumerate(json[seg])}}
+        return R({"status": "success", "data": data})
+class AD:
+    _http = HTTP()
+    def _headers(s): return {}
+app._dhan_data_login = lambda: AD()
+app.time.sleep = lambda s: None
+app.is_live_market_open = lambda *a, **k: False
+got = []
+fake = types.SimpleNamespace(token_list=[{"exchangeType": 2, "tokens": ["49081", "49082"]}, {"exchangeType": 1, "tokens": ["99926000"]}],
+                             _on_data_impl=lambda ws, t: got.append(t), status_cb=None)
+app.FeedEngine.seed_closed_prices(fake)
+assert len(got) == 3, got
+assert {t["token"] for t in got} == {"49081", "49082", "99926000"}, got
+assert AD._http.calls[0][0].endswith("/marketfeed/quote") and AD._http.calls[1][1] == {"IDX_I": [13]}, AD._http.calls
+t = got[0]
+assert t["last_traded_price"] == 10050 and t["closed_price"] == 9500 and t["last_traded_timestamp"] == 0
+assert app.traded_today_tick(t, 100.5) is False        # never counts as today's trading
+print("PASS closed-market prices")

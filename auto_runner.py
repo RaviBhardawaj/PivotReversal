@@ -98,7 +98,7 @@ def start_app():
     d = os.path.join(BASE_DIR, "logs", f"{datetime.now():%Y-%m-%d}")
     os.makedirs(d, exist_ok=True)
     out = open(os.path.join(d, "engine.log"), "a", encoding="utf-8")
-    env = dict(os.environ, PIVOT_FORCE_TEST=os.getenv("PIVOT_FORCE_TEST", "1"), GLASS_NO_BROWSER="1", GLASS_AUTOSTART="1", PYTHONUTF8="1",
+    env = dict(os.environ, PIVOT_FORCE_TEST=os.getenv("PIVOT_FORCE_TEST", "1"), GLASS_NO_BROWSER="1", GLASS_AUTOSTART="1", GLASS_AUTO_TRADE="1" if SERVER else os.getenv("GLASS_AUTO_TRADE", "0"), PYTHONUTF8="1",
                PYTHONIOENCODING="utf-8", PIVOT_NO_UTF8_RELAUNCH="1", PYTHONUNBUFFERED="1")
     kw = {}
     if os.name == "nt":

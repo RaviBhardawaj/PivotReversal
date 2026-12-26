@@ -5736,6 +5736,73 @@ class FeedEngine:
         if self.status_cb:
             try: self.status_cb(f"● LIVE WS Connected ({total_tokens} tokens)", "#3fb950")
             except Exception: pass
+        if not is_live_market_open():
+            # Market closed: the socket sends nothing, so show the last traded prices instead
+            threading.Thread(target=self.seed_closed_prices, daemon=True).start()
+
+    def seed_closed_prices(self):
+        """Market closed (night, weekend, holiday): one Dhan quote request for every subscribed
+        token, fed in like ticks so the watchlist, spot and strikes show the last prices.
+        Their trade time is left at 0, so they never count as today's trading (no setups, no
+        entries; entries are also blocked outside market hours)."""
+        try:
+            import dhan_data as _dd
+            ad = _dhan_data_login()
+        except Exception as e:
+            print(f"[CLOSED] Last prices not loaded (Dhan login: {str(e)[:100]})")
+            return
+        req, back = {}, {}
+        for item in self.token_list:
+            et = item.get("exchangeType", 2)
+            for t in item.get("tokens", []):
+                t = str(t)
+                if t in _dd.ANGEL_INDEX_TO_DHAN:
+                    seg, sid = "IDX_I", _dd.ANGEL_INDEX_TO_DHAN[t]
+                else:
+                    seg, sid = _dd.EXCHANGE_TYPE_TO_SEG.get(et, "NSE_FNO"), t
+                try:
+                    req.setdefault(seg, []).append(int(sid))
+                except ValueError:
+                    continue
+                back[(seg, str(sid))] = t
+        n = 0
+        segs = list(req.items())
+        for i, (seg, ids) in enumerate(segs):
+            for j in range(0, len(ids), 900):            # Dhan: up to 1000 instruments a request
+                if n or j:
+                    time.sleep(1.1)                      # quote API: 1 request a second
+                try:
+                    r = ad._http.post("https://api.dhan.co/v2/marketfeed/quote", json={seg: ids[j:j + 900]},
+                                      headers=ad._headers(), timeout=15)
+                    data = ((r.json() or {}).get("data") or {}).get(seg) or {}
+                except Exception as e:
+                    print(f"[CLOSED] Last prices for {seg} not loaded: {str(e)[:100]}")
+                    continue
+                for sid, q in data.items():
+                    tok = back.get((seg, str(sid)))
+                    if not tok or not isinstance(q, dict):
+                        continue
+                    ohlc = q.get("ohlc") or {}
+                    lp = float(q.get("last_price") or 0)
+                    if lp <= 0:
+                        continue
+                    tick = {"token": tok, "source": "DHAN_CLOSED", "last_traded_price": lp * 100,
+                            "closed_price": float(ohlc.get("close") or 0) * 100,
+                            "open_price_of_the_day": float(ohlc.get("open") or 0) * 100,
+                            "high_price_of_the_day": float(ohlc.get("high") or 0) * 100,
+                            "low_price_of_the_day": float(ohlc.get("low") or 0) * 100,
+                            "open_interest": int(q.get("oi") or 0),
+                            "volume_trade_for_the_day": int(q.get("volume") or 0),
+                            "last_traded_timestamp": 0}
+                    try:
+                        self._on_data_impl(None, tick)
+                        n += 1
+                    except Exception as e:
+                        print(f"[CLOSED] tick {tok}: {str(e)[:80]}")
+        print(f"[CLOSED] Market closed: last prices loaded for {n} of {len(back)} contracts")
+        if self.status_cb and n:
+            try: self.status_cb(f"● Market closed: showing last prices ({n} contracts)", "#d29922")
+            except Exception: pass
 
     def on_error(self, wsapp, error, gen=None):
         print(f"[WS] ⚠️ Error: {error}")

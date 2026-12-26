@@ -1,0 +1,144 @@
+#!/usr/bin/env python3
+"""
+Auto mode: keeps the app running every trading day with no clicks, for NIFTY and Crude Oil.
+
+    python3 auto_runner.py
+
+Each trading day (NSE or MCX) it starts the glass dashboard at 08:30 IST (both engines: NIFTY and
+CRUDE OIL), which presses START by itself 20 minutes before each market opens, so the levels are
+mapped before 09:15 / 09:00. It stops the app at 23:59 after Crude Oil closes, and starts it fresh
+the next trading day (fresh login, fresh levels). If the app crashes it is started again in 30 s.
+Weekends and holidays it just waits.
+
+It works the same on a Mac, a Windows PC or a Linux server (for example Oracle Cloud's Always Free
+server); times are always India time (Asia/Kolkata), whatever the computer's clock zone.
+Start it at login with cloud/install_autostart (Mac / Windows / Linux), or run it by hand.
+
+Orders stay in TEST (simulated, nothing sent to Dhan) in auto mode. Put PIVOT_FORCE_TEST=0 in .env
+only once Dhan has your fixed IP and you want LIVE orders.
+
+Settings (.env or environment): PIVOT_RUN_FROM=08:30, PIVOT_RUN_UNTIL=23:59, PIVOT_FORCE_TEST=1.
+Output goes to logs/<date>/engine.log.
+"""
+
+import os
+import signal
+import subprocess
+import sys
+import time
+from datetime import datetime, time as dt_time
+
+BASE_DIR = os.path.dirname(os.path.abspath(__file__))
+os.chdir(BASE_DIR)
+if BASE_DIR not in sys.path:
+    sys.path.insert(0, BASE_DIR)
+
+os.environ["TZ"] = "Asia/Kolkata"
+if hasattr(time, "tzset"):
+    time.tzset()
+
+try:
+    from dotenv import load_dotenv
+    load_dotenv(os.path.join(BASE_DIR, ".env"))
+except Exception:
+    pass
+
+import trading_calendar as tc  # noqa: E402
+
+
+def _hm(v, default):
+    try:
+        h, m = str(v or default).split(":")
+        return dt_time(int(h), int(m))
+    except Exception:
+        h, m = default.split(":")
+        return dt_time(int(h), int(m))
+
+
+RUN_FROM = _hm(os.getenv("PIVOT_RUN_FROM"), "08:30")
+RUN_UNTIL = _hm(os.getenv("PIVOT_RUN_UNTIL"), "23:59")
+
+
+def should_run(now: datetime) -> bool:
+    d = now.date()
+    trading = tc.is_trading_day(d, "NIFTY") or tc.is_trading_day(d, "CRUDEOIL")
+    return trading and RUN_FROM <= now.time() < RUN_UNTIL
+
+
+def log(msg):
+    line = f"{datetime.now():%Y-%m-%d %H:%M:%S} [RUNNER] {msg}"
+    print(line, flush=True)
+    try:
+        d = os.path.join(BASE_DIR, "logs", f"{datetime.now():%Y-%m-%d}")
+        os.makedirs(d, exist_ok=True)
+        with open(os.path.join(d, "engine.log"), "a", encoding="utf-8") as f:
+            f.write(line + "\n")
+    except Exception:
+        pass
+
+
+def start_app():
+    d = os.path.join(BASE_DIR, "logs", f"{datetime.now():%Y-%m-%d}")
+    os.makedirs(d, exist_ok=True)
+    out = open(os.path.join(d, "engine.log"), "a", encoding="utf-8")
+    env = dict(os.environ, PIVOT_FORCE_TEST=os.getenv("PIVOT_FORCE_TEST", "1"), GLASS_NO_BROWSER="1", GLASS_AUTOSTART="1", PYTHONUTF8="1",
+               PYTHONIOENCODING="utf-8", PIVOT_NO_UTF8_RELAUNCH="1", PYTHONUNBUFFERED="1")
+    kw = {}
+    if os.name == "nt":
+        kw["creationflags"] = subprocess.CREATE_NEW_PROCESS_GROUP
+    proc = subprocess.Popen([sys.executable, "-X", "utf8", os.path.join(BASE_DIR, "glass_server.py")],
+                            cwd=BASE_DIR, env=env, stdout=out, stderr=subprocess.STDOUT, **kw)
+    proc._log = out
+    log(f"App started (pid {proc.pid}): NIFTY + CRUDE OIL, web dashboard sync on")
+    return proc
+
+
+def stop_app(proc, why):
+    if proc is None or proc.poll() is not None:
+        return
+    log(f"Stopping the app: {why}")
+    try:
+        if os.name == "nt":
+            proc.send_signal(signal.CTRL_BREAK_EVENT)
+        else:
+            proc.send_signal(signal.SIGINT)        # glass_server stops the feed and Crude engine cleanly
+        proc.wait(timeout=60)
+    except Exception:
+        try:
+            proc.kill()
+        except Exception:
+            pass
+    try:
+        proc._log.close()
+    except Exception:
+        pass
+
+
+def main():
+    log(f"Auto mode on: runs each trading day {RUN_FROM:%H:%M}-{RUN_UNTIL:%H:%M} IST")
+    proc, waited_note = None, 0.0
+    try:
+        while True:
+            now = datetime.now()
+            if should_run(now):
+                if proc is None or proc.poll() is not None:
+                    if proc is not None:
+                        log(f"App exited with code {proc.returncode}; starting it again in 30 s")
+                        time.sleep(30)
+                    proc = start_app()
+            else:
+                if proc is not None:
+                    stop_app(proc, "outside trading hours")
+                    proc = None
+                if time.time() - waited_note > 3 * 3600:
+                    waited_note = time.time()
+                    log("Waiting for the next trading day")
+            time.sleep(20)
+    except KeyboardInterrupt:
+        pass
+    finally:
+        stop_app(proc, "auto mode stopped")
+
+
+if __name__ == "__main__":
+    main()

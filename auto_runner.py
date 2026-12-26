@@ -4,11 +4,12 @@ Auto mode: keeps the app running every trading day with no clicks, for NIFTY and
 
     python3 auto_runner.py
 
-Each trading day (NSE or MCX) it starts the glass dashboard at 08:30 IST (both engines: NIFTY and
-CRUDE OIL), which presses START by itself 20 minutes before each market opens, so the levels are
-mapped before 09:15 / 09:00. It stops the app at 23:59 after Crude Oil closes, and starts it fresh
-the next trading day (fresh login, fresh levels). If the app crashes it is started again in 30 s.
-Weekends and holidays it just waits.
+Each trading day (NSE or MCX) it starts the glass dashboard at 08:45 IST (both engines: NIFTY and
+CRUDE OIL, each on its own Dhan WebSocket of the same login; Dhan allows 5), which press START by
+themselves at 09:00: WebSocket on, strikes mapped. Open trades are squared off by the app itself
+(NIFTY 15:00, Crude 30 minutes before MCX closes: 23:00 in the US summer, 23:25 in winter). It
+stops the app at 23:30 and starts it fresh the next trading day (fresh login, fresh levels).
+If the app crashes or freezes it is started again in 30 s. Weekends and holidays it just waits.
 
 It works the same on a Mac, a Windows PC or a Linux server (for example Oracle Cloud's Always Free
 server); times are always India time (Asia/Kolkata), whatever the computer's clock zone.
@@ -17,7 +18,8 @@ Start it at login with cloud/install_autostart (Mac / Windows / Linux), or run i
 Orders stay in TEST (simulated, nothing sent to Dhan) in auto mode. Put PIVOT_FORCE_TEST=0 in .env
 only once Dhan has your fixed IP and you want LIVE orders.
 
-Settings (.env or environment): PIVOT_RUN_FROM=08:30, PIVOT_RUN_UNTIL=23:59, PIVOT_FORCE_TEST=1.
+Settings (.env or environment): PIVOT_RUN_FROM=08:45, PIVOT_RUN_UNTIL=23:30, GLASS_AUTOSTART_AT=09:00,
+PIVOT_FORCE_TEST=1.
 Output goes to logs/<date>/engine.log.
 """
 
@@ -55,8 +57,8 @@ def _hm(v, default):
         return dt_time(int(h), int(m))
 
 
-RUN_FROM = _hm(os.getenv("PIVOT_RUN_FROM"), "08:30")
-RUN_UNTIL = _hm(os.getenv("PIVOT_RUN_UNTIL"), "23:59")
+RUN_FROM = _hm(os.getenv("PIVOT_RUN_FROM"), "08:45")
+RUN_UNTIL = _hm(os.getenv("PIVOT_RUN_UNTIL"), "23:30")
 
 
 def should_run(now: datetime) -> bool:
@@ -114,9 +116,20 @@ def stop_app(proc, why):
         pass
 
 
+def healthy(port=None) -> bool:
+    """The dashboard answers on its port (a frozen app does not)."""
+    import urllib.request
+    port = port or int(os.getenv("GLASS_DASHBOARD_PORT", "8780") or 8780)
+    try:
+        with urllib.request.urlopen(f"http://127.0.0.1:{port}/api/health", timeout=15) as r:
+            return r.status == 200
+    except Exception:
+        return False
+
+
 def main():
     log(f"Auto mode on: runs each trading day {RUN_FROM:%H:%M}-{RUN_UNTIL:%H:%M} IST")
-    proc, waited_note = None, 0.0
+    proc, waited_note, started_at, misses = None, 0.0, 0.0, 0
     try:
         while True:
             now = datetime.now()
@@ -126,6 +139,13 @@ def main():
                         log(f"App exited with code {proc.returncode}; starting it again in 30 s")
                         time.sleep(30)
                     proc = start_app()
+                    started_at, misses = time.time(), 0
+                elif time.time() - started_at > 240:          # give it 4 minutes to log in and load
+                    misses = 0 if healthy() else misses + 1
+                    if misses >= 6:                            # about 2 minutes without an answer
+                        stop_app(proc, "it stopped answering (frozen)")
+                        proc = start_app()
+                        started_at, misses = time.time(), 0
             else:
                 if proc is not None:
                     stop_app(proc, "outside trading hours")

@@ -1,6 +1,6 @@
 #!/bin/bash
 # Mac: double-click once. The app then runs by itself every trading day (NIFTY + CRUDE OIL):
-# starts 08:30 IST, presses START before the open, stops after Crude closes, and sends
+# starts 08:45 IST, presses START at 09:00 (WebSocket + strike mapping), stops at 23:30, and sends
 # everything to the web dashboard. It starts again by itself after a restart or login.
 # Turn it off with "Auto Mode Off.command".
 DIR="$(cd "$(dirname "$0")" && pwd)"
@@ -30,7 +30,7 @@ cat > "$PLIST" <<PL
 </dict></plist>
 PL
 launchctl unload "$PLIST" 2>/dev/null
-launchctl load -w "$PLIST" && echo "✅ Auto mode is ON. The app runs by itself every trading day from 08:30." \
+launchctl load -w "$PLIST" && echo "✅ Auto mode is ON. The app runs by itself every trading day, 09:00 to 23:30." \
                             || echo "❌ Could not turn on auto mode."
 echo "   Keep the Mac plugged in and online. The lid can be closed only with an external screen."
 echo "   Logs: $DIR/logs/<date>/engine.log"

@@ -176,14 +176,16 @@ def watch_parent():
 
 
 def auto_start_feed(dash, symbol):
-    """GLASS_AUTOSTART=1 (set by auto_runner.py): press START by itself on a trading day, from
-    GLASS_AUTOSTART_LEAD minutes (default 20) before the market opens until it closes, so the
-    levels are mapped before the open. Tries again every 15 s until the scanner runs; once a day."""
+    """GLASS_AUTOSTART=1 (set by auto_runner.py): press START by itself on a trading day, at
+    GLASS_AUTOSTART_AT (default 09:00 IST, for NIFTY and Crude alike), or GLASS_AUTOSTART_LEAD
+    minutes before the market opens when no time is set, until the market closes. START connects
+    the WebSocket and maps the strikes. Tries again every 15 s until the scanner runs; once a day."""
     if os.getenv("GLASS_AUTOSTART") != "1":
         return
     import trading_calendar as tc
     from datetime import datetime, timedelta
     lead = timedelta(minutes=int(os.getenv("GLASS_AUTOSTART_LEAD", "20") or 20))
+    at = (os.getenv("GLASS_AUTOSTART_AT", "09:00") or "").strip()
 
     def run():
         done_day = None
@@ -192,7 +194,11 @@ def auto_start_feed(dash, symbol):
             try:
                 if done_day != now.date() and tc.is_trading_day(now.date(), symbol):
                     o, c = tc.session_times(symbol, now.date())
-                    opens = datetime.combine(now.date(), o) - lead
+                    if at:
+                        hh, mm = (int(x) for x in at.split(":"))
+                        opens = now.replace(hour=hh, minute=mm, second=0, microsecond=0)
+                    else:
+                        opens = datetime.combine(now.date(), o) - lead
                     closes = datetime.combine(now.date(), c)
                     if opens <= now < closes:
                         with dash.snap_lock:

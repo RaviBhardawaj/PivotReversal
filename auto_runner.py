@@ -9,7 +9,9 @@ CRUDE OIL, each on its own Dhan WebSocket of the same login; Dhan allows 5), whi
 themselves at 09:00: WebSocket on, strikes mapped. Open trades are squared off by the app itself
 (NIFTY 15:00, Crude 30 minutes before MCX closes: 23:00 in the US summer, 23:25 in winter). It
 stops the app at 23:30 and starts it fresh the next trading day (fresh login, fresh levels).
-If the app crashes or freezes it is started again in 30 s. Weekends and holidays it just waits.
+Expiry rolls by itself: each fresh start picks the nearest expiry that has not passed (NIFTY
+weekly, Crude monthly) and maps its strikes. If the app crashes or freezes it is started again in 30 s.
+Starting the app by hand while auto mode runs opens the running dashboard instead of a second copy. Weekends and holidays it just waits.
 
 It works the same on a Mac, a Windows PC or a Linux server (for example Oracle Cloud's Always Free
 server); times are always India time (Asia/Kolkata), whatever the computer's clock zone.

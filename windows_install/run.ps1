@@ -31,6 +31,19 @@ function Find-Python {
     return $null
 }
 
+# Auto mode already runs the app on this PC: open its dashboard instead of starting a second copy
+# (a second copy would log in to Dhan again and double the feed, sheet and orders).
+if ($What -eq 'glass' -or $What -eq 'scanner') {
+    $port = if ($env:GLASS_DASHBOARD_PORT) { $env:GLASS_DASHBOARD_PORT } else { 8780 }
+    try {
+        $h = Invoke-WebRequest -UseBasicParsing -TimeoutSec 3 "http://127.0.0.1:$port/api/health"
+        if ($h.Content -match '"ok"') {
+            Write-Host "The app is already running (auto mode). Opening http://127.0.0.1:$port/"
+            Start-Process "http://127.0.0.1:$port/"; Start-Sleep 5; exit 0
+        }
+    } catch {}
+}
+
 $Py = Find-Python
 if (-not $Py) {
     & (Join-Path $PSScriptRoot 'install.ps1')

@@ -30,6 +30,14 @@ if pgrep -f "Options-angel_live-ok.py" >/dev/null 2>&1; then
     echo "    The dashboard opens, but START and AUTO-TRADE stay blocked until you close the launcher."
     echo ""
 fi
+# Auto mode already runs the app (NIFTY + Crude) on this Mac: don't start a second copy (it would log
+# in to Dhan again and double the feed, sheet and orders). Open the running dashboard instead.
+if curl -s -m 3 "http://127.0.0.1:${GLASS_DASHBOARD_PORT:-8780}/api/health" 2>/dev/null | grep -q '"ok"'; then
+    echo "  ✅ The app is already running (auto mode). Opening its dashboard: http://127.0.0.1:${GLASS_DASHBOARD_PORT:-8780}/"
+    echo "     The web dashboard shows the same: https://pivotreversal.pages.dev"
+    open "http://127.0.0.1:${GLASS_DASHBOARD_PORT:-8780}/" 2>/dev/null
+    read -r -t 15 -p "  (this window closes by itself)"; exit 0
+fi
 echo "  Python : $PYTHON ($("$PYTHON" --version 2>&1))"
 echo "  URL    : http://127.0.0.1:${GLASS_DASHBOARD_PORT:-8780}/"
 echo ""

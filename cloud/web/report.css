@@ -21,3 +21,4 @@
 .r-chart .wrapb{flex:1;display:flex;flex-direction:column;justify-content:flex-end;height:100%;position:relative}
 .r-chart .zero{position:absolute;left:0;right:0;border-top:1px dashed var(--line2)}
 .empty{padding:16px;color:var(--mut);text-align:center}
+.tag-FWD{color:#a78bfa;font-weight:700}

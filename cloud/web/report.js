@@ -20,7 +20,11 @@
     let q = sb().from("trades").select("*").gte("day", since).order("day", {ascending: false}).limit(5000);
     if ($("f-market").value) q = q.eq("market", (DEMO ? "DEMO" : "") + ($("f-market").value === "CRUDEOIL" && DEMO ? "CRUDE" : $("f-market").value));
     q = DEMO ? q.like("market", "DEMO%") : q.not("market", "like", "DEMO%");
-    if ($("f-mode").value) q = q.eq("mode", $("f-mode").value);
+    // Forward test = every signal at 1 lot (trade id FT-…); TEST / LIVE orders = the order engine
+    const fm = $("f-mode").value;
+    if (fm === "FWD") q = q.eq("mode", "TEST").like("trade_id", "FT-%");
+    else if (fm === "TEST") q = q.eq("mode", "TEST").not("trade_id", "like", "FT-%");
+    else if (fm) q = q.eq("mode", fm);
     const {data, error} = await q;
     if (error) { $("kpis").innerHTML = `<div class="glass card empty">${esc(error.message)}</div>`; return; }
     rows = (data || []).filter(counted).map((t) => Object.assign(t, {pnl: Number(t.pnl) || 0}));
@@ -40,22 +44,26 @@
       <div class="s">${s.n} trades · ${wr}${s.open ? ` · ${s.open} open` : ""}</div></div>`;
   }
 
+  const isFwd = (t) => t.mode === "TEST" && String(t.trade_id || "").startsWith("FT-");
+  const kind = (t) => (isFwd(t) ? "FWD" : t.mode);
+  const LBL = {FWD: "FORWARD", TEST: "TEST", LIVE: "LIVE"};
+
   function render() {
     const by = (f) => rows.filter(f);
-    $("kpis").innerHTML = kpi("Total", rows) + kpi("TEST", by((t) => t.mode === "TEST")) + kpi("LIVE", by((t) => t.mode === "LIVE"))
+    $("kpis").innerHTML = kpi("Forward test", by(isFwd)) + kpi("TEST orders", by((t) => t.mode === "TEST" && !isFwd(t))) + kpi("LIVE orders", by((t) => t.mode === "LIVE"))
       + kpi("NIFTY", by((t) => t.market.endsWith("NIFTY"))) + kpi("CRUDE OIL", by((t) => /CRUDE/.test(t.market)))
       + kpi("Today", by((t) => t.day === new Date().toLocaleDateString("en-CA", {timeZone: "Asia/Kolkata"})));
 
     // one row per day × market × mode
     const groups = {};
-    for (const t of rows) (groups[`${t.day}|${t.market}|${t.mode}`] ||= []).push(t);
+    for (const t of rows) (groups[`${t.day}|${t.market}|${kind(t)}`] ||= []).push(t);
     const keys = Object.keys(groups).sort().reverse();
     $("days").innerHTML = keys.length ? `<tr><th>Day</th><th>Market</th><th>Mode</th><th class="n">Trades</th><th class="n">Wins</th>
       <th class="n">Losses</th><th class="n">Best</th><th class="n">Worst</th><th class="n">P&amp;L</th></tr>` + keys.map((k) => {
         const [day, mk, mode] = k.split("|"), g = groups[k], s = sumBy(g);
         const best = Math.max(...g.map((t) => t.pnl)), worst = Math.min(...g.map((t) => t.pnl));
         return `<tr class="click${pickedDay === day ? " sel" : ""}" data-day="${esc(day)}"><td>${esc(day)}</td><td>${esc(MK[mk] || mk)}</td>
-          <td class="tag-${esc(mode)}">${esc(mode)}</td><td class="n">${s.n}</td><td class="n">${s.wins}</td>
+          <td class="tag-${esc(mode)}">${esc(LBL[mode] || mode)}</td><td class="n">${s.n}</td><td class="n">${s.wins}</td>
           <td class="n">${s.closed - s.wins}</td><td class="n ${cls(best)}">${rs(best)}</td><td class="n ${cls(worst)}">${rs(worst)}</td>
           <td class="n ${cls(s.pnl)}"><b>${rs(s.pnl)}</b></td></tr>`;
       }).join("") : `<tr><td class="empty">No trades in this period yet. They appear here as the engine takes them.</td></tr>`;
@@ -68,7 +76,7 @@
     $("t-title").textContent = pickedDay ? `Trades on ${pickedDay}` : "All trades";
     $("trades").innerHTML = list.length ? `<tr><th>Day</th><th>Market</th><th>Mode</th><th>Contract</th><th>Setup</th><th>Side</th>
       <th class="n">Qty</th><th class="n">Entry</th><th class="n">Exit</th><th>Status</th><th>Exit reason</th><th class="n">P&amp;L</th></tr>`
-      + list.map((t) => `<tr><td>${esc(t.day)}</td><td>${esc(MK[t.market] || t.market)}</td><td class="tag-${esc(t.mode)}">${esc(t.mode)}</td>
+      + list.map((t) => `<tr><td>${esc(t.day)}</td><td>${esc(MK[t.market] || t.market)}</td><td class="tag-${esc(kind(t))}">${esc(LBL[kind(t)] || kind(t))}</td>
         <td>${esc(t.contract)}</td><td>${esc(t.source)}</td><td>${esc(t.side)}</td><td class="n">${esc(t.qty ?? "")}</td>
         <td class="n">${esc(t.entry ?? "")}</td><td class="n">${esc(Number(t.exit) ? t.exit : "")}</td><td>${esc(t.state)}</td>
         <td>${esc(t.reason)}</td><td class="n ${cls(t.pnl)}">${rs(t.pnl)}</td></tr>`).join("")

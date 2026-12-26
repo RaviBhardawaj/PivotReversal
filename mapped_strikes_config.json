@@ -8,7 +8,7 @@
       "strike": 23000.0,
       "opt_type": "PE",
       "lots": 1,
-      "enabled": true,
+      "enabled": false,
       "source": "Manual",
       "notes": "Mapped NIFTY 23000 PE",
       "added_at": "2026-10-20 01:23:29"

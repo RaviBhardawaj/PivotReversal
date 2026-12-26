@@ -55,6 +55,7 @@ if os.getenv("PIVOT_SERVER") == "1":
     # small cloud server (Railway, 0.5 GB): only NIFTY and Crude contracts in memory, no browser
     os.environ.setdefault("PIVOT_KEEP_SYMBOLS", "NIFTY,CRUDEOIL")
     os.environ.setdefault("PIVOT_CLOUD", "1")
+    os.environ["PIVOT_FORCE_TEST"] = "1"      # no fixed IP on the free server: orders always TEST
 
 import trading_calendar as tc  # noqa: E402
 

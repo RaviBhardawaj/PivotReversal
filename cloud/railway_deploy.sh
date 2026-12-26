@@ -5,7 +5,8 @@
 # What it does, with nothing typed by hand:
 #   1. installs the Railway command-line tool (Homebrew, or Railway's installer) and signs you in
 #      (a browser window opens once)
-#   2. creates the Railway project "PivotReversal" with one service "engine" (only the first time)
+#   2. links your Railway project (the one whose name has "pivot"; creates "PivotReversal" only if
+#      there is none)
 #   3. copies every key from this folder's .env (and Dhan keys from config.json) into Railway's
 #      variables. Values go through stdin: they are never printed or put on a command line.
 #   4. uploads the latest app from GitHub and starts it: python auto_runner.py, in server mode
@@ -17,7 +18,7 @@ TOKEN="${1:-}"
 APP="${APP:-$(cd "$(dirname "$0")/.." && pwd)}"
 BRANCH="${BRANCH:-main}"
 LINK_DIR="$HOME/.pivot_railway"
-SERVICE="engine"
+SERVICE="engine"     # only used when it has to create the project
 
 [ -f "$APP/.env" ] || { echo "❌ No .env in $APP. Run this from the app folder (where .env is)."; exit 1; }
 if [ -z "$TOKEN" ]; then
@@ -47,18 +48,37 @@ cd "$LINK_DIR"
 
 echo "3/5  Railway project"
 if ! railway status >/dev/null 2>&1; then
-  railway init --name PivotReversal >/dev/null
-  railway add --service "$SERVICE" >/dev/null
-  echo "     created project PivotReversal, service $SERVICE"
+  # Use the project you already made on Railway (its name has "pivot"), never a second one
+  PID="$(railway list --json 2>/dev/null | python3 -c '
+import json, sys
+try:
+    d = json.load(sys.stdin)
+except Exception:
+    sys.exit(0)
+items = d if isinstance(d, list) else (d.get("projects") or d.get("data") or [])
+for p in items:
+    p = p.get("node", p) if isinstance(p, dict) else {}
+    if "pivot" in str(p.get("name", "")).lower():
+        print(p.get("id", "")); break
+')"
+  if [ -n "$PID" ]; then
+    echo "     found your Railway project; pick its service if asked"
+    railway link -p "$PID"
+  else
+    railway init --name PivotReversal >/dev/null
+    railway add --service "$SERVICE" >/dev/null
+    railway link -p PivotReversal -s "$SERVICE" >/dev/null 2>&1 || true
+    echo "     created project PivotReversal, service $SERVICE"
+  fi
 else
-  railway service link "$SERVICE" >/dev/null 2>&1 || railway add --service "$SERVICE" >/dev/null
-  echo "     using the existing project"
+  echo "     using the linked project"
 fi
+railway status >/dev/null 2>&1 || { echo "❌ Not linked to a Railway project"; exit 1; }
 
 echo "4/5  Keys from .env → Railway variables (values not shown)"
-APP_DIR="$APP" ENGINE_TOKEN="$TOKEN" SERVICE="$SERVICE" python3 - <<'PY'
+APP_DIR="$APP" ENGINE_TOKEN="$TOKEN" python3 - <<'PY'
 import json, os, subprocess
-app, svc = os.environ["APP_DIR"], os.environ["SERVICE"]
+app = os.environ["APP_DIR"]
 vals = {}
 for line in open(os.path.join(app, ".env"), encoding="utf-8", errors="ignore"):
     line = line.strip()
@@ -69,7 +89,9 @@ for line in open(os.path.join(app, ".env"), encoding="utf-8", errors="ignore"):
     k = k[7:].strip() if k.startswith("export ") else k
     if len(v) >= 2 and v[0] == v[-1] and v[0] in "\"'":
         v = v[1:-1]
-    if k and v and k not in ("PIVOT_FORCE_LOCAL", "PIVOT_SERVER", "GLASS_DASHBOARD_PORT"):
+    # never copied: anything that would allow LIVE orders or change how the server runs
+    if k and v and k not in ("PIVOT_FORCE_LOCAL", "PIVOT_SERVER", "GLASS_DASHBOARD_PORT", "PIVOT_FORCE_TEST",
+                             "PIVOT_WEB_ALLOW_LIVE", "PIVOT_RUN_FROM", "PIVOT_RUN_UNTIL", "GLASS_AUTOSTART_AT"):
         vals[k] = v
 try:   # Dhan keys kept in config.json instead of .env
     cfg = json.load(open(os.path.join(app, "config.json")))
@@ -78,11 +100,11 @@ try:   # Dhan keys kept in config.json instead of .env
             vals[k] = str(cfg[c]).strip()
 except Exception:
     pass
-vals.update({"PIVOT_ENGINE_TOKEN": os.environ["ENGINE_TOKEN"], "PIVOT_SERVER": "1",
+vals.update({"PIVOT_ENGINE_TOKEN": os.environ["ENGINE_TOKEN"], "PIVOT_SERVER": "1", "PIVOT_FORCE_TEST": "1",
              "PIVOT_KEEP_SYMBOLS": "NIFTY,CRUDEOIL", "TZ": "Asia/Kolkata", "PYTHONUNBUFFERED": "1"})
 bad = []
 for k, v in vals.items():
-    r = subprocess.run(["railway", "variable", "set", k, "--stdin", "--skip-deploys", "-s", svc],
+    r = subprocess.run(["railway", "variable", "set", k, "--stdin", "--skip-deploys"],
                        input=v, text=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
     if r.returncode:
         bad.append(k)
@@ -92,7 +114,7 @@ print("     names only: " + ", ".join(n for n in names))
 PY
 
 echo "5/5  Upload and start"
-railway up --detach -s "$SERVICE" >/dev/null
+railway up --detach >/dev/null
 grep -q '^PIVOT_ENGINE_TOKEN=' "$APP/.env" || printf '\nPIVOT_ENGINE_TOKEN=%s\n' "$TOKEN" >> "$APP/.env"
 echo ""
 echo "✅ Deployed. Railway builds it in 2-3 minutes, then the engine waits for 09:00 on trading days."

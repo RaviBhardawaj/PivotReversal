@@ -605,6 +605,8 @@ class OrderEngine:
             lots, price, sl, target = int(lots), float(price or 0), float(sl or 0), float(target or 0)
         except (TypeError, ValueError):
             return False, "Lots, price, SL and target must be numbers", ""
+        _tk = inst_tick(inst)          # typed prices snap to the contract's tick (0.05 / Crude 0.10)
+        price, sl, target = (tick_round(v, _tk) for v in (price, sl, target))
         ref = price if otype == "LIMIT" else float(inst.get("ltp") or inst.get("ask") or 0)
         why = ""
         if not self.connected or self.broker is None:
@@ -678,6 +680,8 @@ class OrderEngine:
             price = None if price is None else float(price)
         except (TypeError, ValueError):
             return False, "SL, target and price must be numbers"
+        _tk = inst_tick(pos.get("inst"))
+        sl, target, price = (None if v is None else tick_round(v, _tk) for v in (sl, target, price))
         if sl is not None and sl > 0 and ref > 0 and ((buy and sl >= ref) or (not buy and sl <= ref)):
             return False, f"SL {sl:g} is on the wrong side of the price {ref:g}"
         if sl is not None and sl <= 0:
@@ -840,7 +844,7 @@ class OrderEngine:
         book_lots = lots // 2
         keep = int(pos["filled"]) - book_lots * unit
         exit_side = "SELL" if buy else "BUY"
-        trig = tick_round(t4, float(pos["inst"].get("tick") or 0.05))
+        trig = tick_round(t4, inst_tick(pos["inst"]))
         try:
             self.broker.modify(pos["sl_oid"], pos["inst"], exit_side, keep, "SL", price=self._sl_order_px(pos, trig),
                                trigger=trig, product=self.settings["product"], tag=pos["sl_tag"])
@@ -1040,6 +1044,8 @@ class OrderEngine:
             otype, price = "LIMIT", tick_round(px * buf)
         else:
             otype, price = "MARKET", 0.0
+        if price:     # every order price is a multiple of the contract's tick (0.05 NIFTY, 0.10 Crude)
+            price = tick_round(price, inst_tick(pos["inst"]))
         try:
             oid = b.place(pos["inst"], pos["side"], pos["qty"], otype, price=price,
                           product=s["product"], tag=pos["entry_tag"])
@@ -1101,12 +1107,12 @@ class OrderEngine:
 
     def _sl_order_px(self, pos, trigger):
         gap = float(self.settings["sl_limit_gap_pct"]) / 100
-        return tick_round(trigger * (1 - gap) if pos["side"] == "BUY" else trigger * (1 + gap))
+        return tick_round(trigger * (1 - gap) if pos["side"] == "BUY" else trigger * (1 + gap), inst_tick(pos["inst"]))
 
     def _job_place_sl(self, pos):
         if pos["state"] != "OPEN" or pos["sl_oid"] or not self.settings["sl_at_broker"]:
             return
-        trig = tick_round(pos["sl_want"])
+        trig = tick_round(pos["sl_want"], inst_tick(pos["inst"]))
         if trig <= 0:
             return
         ltp = pos.get("last_ltp") or pos["entry_px"]
@@ -1140,8 +1146,8 @@ class OrderEngine:
             return
         if not pos["sl_oid"]:
             return self._job_place_sl(pos)
-        trig = tick_round(pos["sl_want"])
-        if abs(trig - pos["sl_trigger"]) < 0.05:
+        trig = tick_round(pos["sl_want"], inst_tick(pos["inst"]))
+        if abs(trig - pos["sl_trigger"]) < inst_tick(pos["inst"]) / 2:
             return
         exit_side = "SELL" if pos["side"] == "BUY" else "BUY"
         try:
@@ -1228,6 +1234,8 @@ class OrderEngine:
             buf = float(self.settings["limit_buffer_pct"]) * 4 / 100          # marketable limit: 4× the entry buffer
             price = tick_round(ltp * (1 - buf) if exit_side == "SELL" else ltp * (1 + buf))
             otype = "LIMIT"
+        if price:
+            price = tick_round(price, inst_tick(pos["inst"]))
         pos["exit_tag"] = self._tag("X")
         pos["exit_tries"] += 1
         try:

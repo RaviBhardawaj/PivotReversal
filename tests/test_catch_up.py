@@ -100,13 +100,14 @@ by = {int(t["Strike"]): t for t in done}
 # Crude needs a minute that really traded at the entry price, as NIFTY (AJ, 22 Dec)
 check(7350 not in by, "7350 PE never traded at S1 after the first minute: no new trade")
 check(old["Trade_ID"] in open(os.path.join(W, "ft.csv")).read(), "7350 PE: its old row is left as it is")
+T = lambda v: round(round(v / 0.1) * 0.1, 2)      # Crude prices are on the 0.10 tick
 e = by.pop(7400, {})
-check(e.get("Entry_Price") == round(piv["S2"], 2) and e.get("Target_1") == round(S1, 2) and e.get("Status") != "CLOSED"
+check(e.get("Entry_Price") == T(piv["S2"]) and e.get("Target_1") == T(S1) and e.get("Status") != "CLOSED"
       and e.get("Entry_Time", "").startswith("10:30") and e.get("Initial_SL") == 165,
       f"7400 PE below S1 but above S2: added from S2 {e.get('Entry_Price')}, T1 S1 {e.get('Target_1')}")
 live = {t.get("Trade_ID"): t for t in f.forward_tracker.get_active_trades()}
 a = live.get(old2["Trade_ID"], {})
-check(a.get("Status") == "ACTIVE" and a.get("Initial_SL") == round(round(S1, 2) * 0.9, 2),
+check(a.get("Status") == "ACTIVE" and a.get("Initial_SL") == T(T(S1) * 0.9),
       f"open 7450 PE with SL S3 KEPT open, only its SL fixed (never below entry: 10% under entry) ({a.get('Initial_SL')}, {a.get('SL')})")
 check(not any(_safe(t.get("Initial_SL")) == piv["S3"] for t in live.values()), "no live trade has SL S3")
 g = by.pop(7250, {})
@@ -134,7 +135,7 @@ tr7600 = f.forward_tracker.active_trades[("CRUDEOIL", "CE", 7600, EXP)]
 want_ll = min(b[3] for b in up[:4])
 tr7600["Initial_SL"] = tr7600["SL"] = round(want_ll + 2, 2); tr7600["Target_Hit"] = 0
 f.catch_up_missed_entries("CRUDEOIL", now=NOW, fetch_bars=lambda s, e, k, o, d, tok, ex: BARS[k])
-check(tr7600["Initial_SL"] == round(want_ll, 2) and tr7600["SL"] == round(want_ll, 2),
+check(tr7600["Initial_SL"] == T(want_ll) and tr7600["SL"] == T(want_ll),
       f"open 7600 CE: first SL widened to the whole LL {want_ll:.2f} ({tr7600['Initial_SL']})")
 again = f.catch_up_missed_entries("CRUDEOIL", now=NOW, fetch_bars=lambda s, e, k, o, d, tok, ex: BARS[k])
 check(again == [], "a second run adds nothing")

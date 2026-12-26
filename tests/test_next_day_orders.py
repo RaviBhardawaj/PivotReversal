@@ -137,7 +137,8 @@ plan=plans["NIFTY_2026-10-13"]
 assert plan["target_trading_date"]=="2026-10-13" and plan["setups"] and not plan["missing_levels"], plan.get("missing_levels")
 for s in plan["setups"]:
     sp=ndo.find_levels(nj["strikes"],s["type"],s["strike"],s["expiry"])
-    assert s["side"]=="BUY" and s["level"]=="S1" and s["entry_price"]==sp["S1"] and s["sl"]==sp["S2"] and s["target_1"]==sp["P"], s
+    T=lambda v: round(round(v/0.05)*0.05,2)       # order prices are on the 0.05 tick
+    assert s["side"]=="BUY" and s["level"]=="S1" and s["entry_price"]==T(sp["S1"]) and s["sl"]==T(sp["S2"]) and s["target_1"]==T(sp["P"]), s
     assert s["expiry"]=="13OCT2026"
 print("4 after the close: %d next-day order(s) for 13 Oct from the next-session levels: OK"%len(plan["setups"]))
 
@@ -155,7 +156,7 @@ for t,v in nj["strikes"].items():
 plan=json.load(open(os.path.join(W,"next_day_plans.json")))["NIFTY_2026-10-13"]
 for s in plan["setups"]:
     sp=ndo.find_levels(nj["strikes"],s["type"],s["strike"],s["expiry"])
-    assert s["entry_price"]==sp["S1"] and s["level_source"]=="Dhan", s
+    assert s["entry_price"]==round(round(sp["S1"]/0.05)*0.05,2) and s["level_source"]=="Dhan", s
 f._last_next_upgrade=0
 assert not f.upgrade_next_session_levels(FakeDT.v)            # all official now: nothing to do
 print("5 official daily candle replaces the 1-minute rebuild; orders rebuilt with TradingView's levels: OK")

@@ -2031,6 +2031,23 @@ def _safe_float(val, default=0.0):
         return default
 
 
+def price_tick(symbol: str = "", exchange: str = "") -> float:
+    """Exchange price tick of an option: 0.05 for NSE/BSE index options, 0.10 for MCX (Crude Oil)."""
+    if str(exchange or "").upper() == "MCX" or "CRUDE" in str(symbol or "").upper():
+        return 0.10
+    return 0.05
+
+
+def tick_px(px, symbol: str = "", exchange: str = "", tick: float = 0.0) -> float:
+    """A price rounded to the nearest valid tick (0.05, Crude 0.10), so every entry, SL and target
+    the strategy works out is a price the broker accepts. 0 / blank stays 0."""
+    v = _safe_float(px)
+    if v <= 0:
+        return 0.0
+    tk = tick if tick and tick > 0 else price_tick(symbol, exchange)
+    return round(round(v / tk) * tk, 2)
+
+
 # ═══════════════════════════════════════════════════════════
 # LIVE ORDER MANAGER — real orders via Angel One / Dhan / XTS (brokers/)
 # ═══════════════════════════════════════════════════════════
@@ -2236,7 +2253,7 @@ class LiveOrderManager:
             try:
                 for t in list(feed.forward_tracker.active_trades.values()):
                     if t.get('Trade_ID') == trade_id:
-                        t['SL'] = round(float(sl), 2)
+                        t['SL'] = tick_px(sl, t.get('Symbol', ''), t.get('Exchange', ''))
             except Exception as e:
                 print(f"[ORDERS] Could not update the forward-test SL for {trade_id}: {e}")
         return ok, msg
@@ -2856,6 +2873,9 @@ class ForwardTestTracker:
             print(f"[DELETED STRIKES] check note: {_del_err}")
         if closed_key in self._closed_keys_today:
             return None   # same direction already had SL/target close today — no re-entry
+        # Entry, SL and targets on the exchange tick (0.05; Crude 0.10): these are the order prices
+        _tk = price_tick(symbol, exchange)
+        entry_price, sl, t1, t2, t3, t4, t5 = (tick_px(v, tick=_tk) for v in (entry_price, sl, t1, t2, t3, t4, t5))
         # A BUY needs its SL below the entry, a SELL above it — otherwise the trade would
         # close on the very next tick (stale/trailed SL carried into a new entry).
         if sl and entry_price and ((action == "BUY" and sl >= entry_price) or (action == "SELL" and sl <= entry_price)):
@@ -3142,8 +3162,8 @@ class ForwardTestTracker:
         for t in self.get_active_trades():
             if (t.get('Action') == 'BUY' and t.get('Type') == opt_type and int(_safe_float(t.get('Strike', 0))) == strike
                     and (t.get('Expiry', '') or '') == (expiry or '')
-                    and abs(_safe_float(t.get('Entry_Price', 0)) - entry) < 0.02
-                    and abs(_safe_float(t.get('Initial_SL') or t.get('SL', 0)) - s3) < 0.02):
+                    and abs(_safe_float(t.get('Entry_Price', 0)) - entry) < 0.06
+                    and abs(_safe_float(t.get('Initial_SL') or t.get('SL', 0)) - s3) < 0.06):
                 return t
         rows = self._read_rows()
         if len(rows) < 2:
@@ -3156,17 +3176,18 @@ class ForwardTestTracker:
                     and 'SL Hit' in str(d.get('Exit_Reason', ''))
                     and (not expiry or f"_{expiry}_" in str(d.get('Trade_ID', '')))
                     and (not symbol or d.get('Symbol') == symbol)
-                    and abs(_safe_float(d.get('Entry_Price', 0)) - entry) < 0.02
-                    and abs(_safe_float(d.get('SL', 0)) - s3) < 0.02):
+                    and abs(_safe_float(d.get('Entry_Price', 0)) - entry) < 0.06
+                    and abs(_safe_float(d.get('SL', 0)) - s3) < 0.06):
                 return d
         return None
 
     def set_initial_sl(self, trade, sl):
         """Give an open trade a new entry SL (the LL), keeping a trailed SL that is already higher."""
         old = _safe_float(trade.get('Initial_SL') or trade.get('SL', 0))
-        trade['Initial_SL'] = round(sl, 2)
+        sl = tick_px(sl, trade.get('Symbol', ''), trade.get('Exchange', ''))
+        trade['Initial_SL'] = sl
         if _safe_float(trade.get('SL', 0)) <= old + 0.001:      # not trailed past the old SL
-            trade['SL'] = round(sl, 2)
+            trade['SL'] = sl
         self._update_trade_in_file(trade)
         self._save_snapshot()
         print(f"♻️  [FWD TEST] {trade.get('Type')} {trade.get('Strike')} open trade: first SL {old} -> whole LL {sl:.2f}")
@@ -7632,15 +7653,15 @@ class FeedEngine:
                             "trade_status": st_buy.trade_status,
                             "ll":           eff_ll,
                             "hh":           hh_buy,
-                            "sl":           calc_sl_b,
-                            "entry_sl":     round(st_buy.entry_sl, 2),
-                            "entry_price":  calc_ep_b,
-                            "targets":      tgts_b,
-                            "target":       tgts_b[0] if tgts_b else 0.0,
-                            "t1":           round(tgts_b[0], 2) if len(tgts_b) > 0 else 0.0,
-                            "t2":           round(tgts_b[1], 2) if len(tgts_b) > 1 else 0.0,
-                            "t3":           round(tgts_b[2], 2) if len(tgts_b) > 2 else 0.0,
-                            "t4":           round(tgts_b[3], 2) if len(tgts_b) > 3 else 0.0,
+                            "sl":           tick_px(calc_sl_b, symbol, self.exchange),
+                            "entry_sl":     tick_px(st_buy.entry_sl, symbol, self.exchange),
+                            "entry_price":  tick_px(calc_ep_b, symbol, self.exchange),
+                            "targets":      [tick_px(v, symbol, self.exchange) for v in tgts_b],
+                            "target":       tick_px(tgts_b[0], symbol, self.exchange) if tgts_b else 0.0,
+                            "t1":           tick_px(tgts_b[0], symbol, self.exchange) if len(tgts_b) > 0 else 0.0,
+                            "t2":           tick_px(tgts_b[1], symbol, self.exchange) if len(tgts_b) > 1 else 0.0,
+                            "t3":           tick_px(tgts_b[2], symbol, self.exchange) if len(tgts_b) > 2 else 0.0,
+                            "t4":           tick_px(tgts_b[3], symbol, self.exchange) if len(tgts_b) > 3 else 0.0,
                             "plan_s2":      round(max(opt_piv.get("S2", 0), 0.05), 2),
                             "plan_s1":      round(max(opt_piv.get("S1", 0), 0.05), 2),
                             "plan_p":       round(opt_piv.get("P",  0), 2),
@@ -7696,15 +7717,15 @@ class FeedEngine:
                             "trade_status": st_sell.trade_status,
                             "ll":           ll_sell,
                             "hh":           eff_hh,
-                            "sl":           calc_sl_s,
-                            "entry_sl":     round(st_sell.entry_sl, 2),
-                            "entry_price":  calc_ep_s,
-                            "targets":      tgts_s,
-                            "target":       tgts_s[0] if tgts_s else 0.0,
-                            "t1":           round(tgts_s[0], 2) if len(tgts_s) > 0 else 0.0,
-                            "t2":           round(tgts_s[1], 2) if len(tgts_s) > 1 else 0.0,
-                            "t3":           round(tgts_s[2], 2) if len(tgts_s) > 2 else 0.0,
-                            "t4":           round(tgts_s[3], 2) if len(tgts_s) > 3 else 0.0,
+                            "sl":           tick_px(calc_sl_s, symbol, self.exchange),
+                            "entry_sl":     tick_px(st_sell.entry_sl, symbol, self.exchange),
+                            "entry_price":  tick_px(calc_ep_s, symbol, self.exchange),
+                            "targets":      [tick_px(v, symbol, self.exchange) for v in tgts_s],
+                            "target":       tick_px(tgts_s[0], symbol, self.exchange) if tgts_s else 0.0,
+                            "t1":           tick_px(tgts_s[0], symbol, self.exchange) if len(tgts_s) > 0 else 0.0,
+                            "t2":           tick_px(tgts_s[1], symbol, self.exchange) if len(tgts_s) > 1 else 0.0,
+                            "t3":           tick_px(tgts_s[2], symbol, self.exchange) if len(tgts_s) > 2 else 0.0,
+                            "t4":           tick_px(tgts_s[3], symbol, self.exchange) if len(tgts_s) > 3 else 0.0,
                             "plan_s2":      round(opt_piv.get("S2", 0), 2),
                             "plan_s1":      round(opt_piv.get("S1", 0), 2),
                             "plan_p":       round(opt_piv.get("P",  0), 2),

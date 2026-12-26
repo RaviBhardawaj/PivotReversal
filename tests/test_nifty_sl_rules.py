@@ -89,14 +89,14 @@ for px in (179, 159, 139, 200):
 # 3b. a NIFTY trade an earlier build closed by a trailed SL today reopens at START with the LL
 F3 = os.path.join(W, "ft3.csv")
 o = app.ForwardTestTracker(F3); o.paper_only = True
-x = o.log_entry("NIFTY", "PE", 25500, "BUY", 16.3, 14.67, 26.54, 37.0, 45.0, 55.0, 65.0, exchange="NFO", expiry=EXP)
+x = o.log_entry("NIFTY", "PE", 25500, "BUY", 16.3, 14.65, 26.54, 37.0, 45.0, 55.0, 65.0, exchange="NFO", expiry=EXP)
 x.update({"Trade_High": 51.2, "Exit_Price": 26.5, "Exit_Time": "09:15:22", "Status": "CLOSED",
           "Exit_Reason": "Trailing SL Hit", "PnL_Pts": 10.2})
 o.active_trades.clear(); o._update_trade_in_file(x); o._save_snapshot()
 p3 = app.ForwardTestTracker(F3)
 act = p3.get_active_trades()
-check(len(act) == 1 and act[0]["SL"] == 14.67 and act[0]["Entry_Price"] == 16.3 and act[0]["Status"] == "ACTIVE",
-      f"PE 25500 closed by a trailed SL reopened at 16.3 with SL LL 14.67 ({[(a['Entry_Price'], a['SL']) for a in act]})")
+check(len(act) == 1 and act[0]["SL"] == 14.65 and act[0]["Entry_Price"] == 16.3 and act[0]["Status"] == "ACTIVE",
+      f"PE 25500 closed by a trailed SL reopened at 16.3 with SL LL 14.65 ({[(a['Entry_Price'], a['SL']) for a in act]})")
 
 # 4. NIFTY above-entry catch-up: SL = LL, never S3
 f = app.FeedEngine(); f.forward_tracker = app.ForwardTestTracker(os.path.join(W, "ft2.csv"))

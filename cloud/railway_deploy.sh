@@ -39,7 +39,7 @@ echo "2/5  Latest app from GitHub ($BRANCH)"
 mkdir -p "$LINK_DIR"
 SRC="$(mktemp -d)"
 curl -fsSL "https://codeload.github.com/RaviBhardawaj/PivotReversal/tar.gz/refs/heads/$BRANCH" | tar -xz -C "$SRC" --strip-components=1
-[ -f "$SRC/auto_runner.py" ] && [ -f "$SRC/railway.json" ] || { echo "❌ Download incomplete"; exit 1; }
+[ -f "$SRC/auto_runner.py" ] && [ -f "$SRC/main.py" ] || { echo "❌ Download incomplete"; exit 1; }
 # keep Railway's link (.railway) and replace the code
 find "$LINK_DIR" -mindepth 1 -maxdepth 1 ! -name ".railway" -exec rm -rf {} +
 cp -R "$SRC"/. "$LINK_DIR"/

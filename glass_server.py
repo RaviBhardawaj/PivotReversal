@@ -206,6 +206,22 @@ def auto_trade_test(dash, symbol):
     threading.Thread(target=run, name="auto-trade", daemon=True).start()
 
 
+def seed_closed_once(dash, symbol, wait=90):
+    """Market closed: load the last prices once if the socket's own open did not (the index
+    price at the top stays 0 otherwise). Waits for the strikes to be mapped first."""
+    try:
+        time.sleep(wait)
+        feed = dash.m.feed
+        if not feed.token_list or dash.m.is_live_market_open():
+            return
+        note = getattr(feed, "closed_note", "") or ""
+        spot = float((getattr(feed, "spot_price", {}) or {}).get(symbol, 0) or 0)
+        if not note or (spot <= 0 and not note.startswith("loading")):
+            feed.seed_closed_prices()
+    except Exception as e:
+        print(f"[AUTO] {symbol}: last prices note: {e}")
+
+
 def auto_start_feed(dash, symbol):
     """GLASS_AUTOSTART=1 (set by auto_runner.py): press START by itself on a trading day, at
     GLASS_AUTOSTART_AT (default 09:00 IST, for NIFTY and Crude alike), or GLASS_AUTOSTART_LEAD
@@ -228,14 +244,15 @@ def auto_start_feed(dash, symbol):
                 try:
                     with dash.snap_lock:
                         snap = dict(dash.snap)
-                    if snap.get("stop_enabled"):
-                        break
-                    if snap.get("ready") and (snap.get("controls") or {}).get("expiry") and dash.start().get("ok"):
+                    running = bool(snap.get("stop_enabled"))
+                    if not running and snap.get("ready") and (snap.get("controls") or {}).get("expiry") \
+                            and dash.start().get("ok"):
                         print(f"[AUTO] ▶️  {symbol}: started from the web (market closed): mapping strikes, last prices")
-                        time.sleep(90)
-                        feed = dash.m.feed
-                        if not getattr(feed, "closed_note", "") and feed.token_list:
-                            feed.seed_closed_prices()     # the socket never opened: load them anyway
+                        running = True
+                    if running:
+                        # already running (resumed after a restart) or just started: make sure
+                        # the last prices are loaded, also the index price at the top
+                        seed_closed_once(dash, symbol)
                         break
                 except Exception as e:
                     print(f"[AUTO] {symbol}: wake start note: {e}")

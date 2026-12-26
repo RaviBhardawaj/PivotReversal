@@ -244,6 +244,9 @@
     const box = document.getElementById("cl-login");
     if (box) box.hidden = true;
     topBar();
+    // a browser autofill must never leave the login email in the Symbol box
+    setTimeout(() => { const sy = document.getElementById("c-symbol");
+      if (sy && sy.value.includes("@")) sy.value = MARKET.replace(/^DEMO/, "").replace("CRUDE", "CRUDEOIL").replace("CRUDEOILOIL", "CRUDEOIL"); }, 1500);
     document.dispatchEvent(new CustomEvent("pivot-signed-in", {detail: me}));
   }
 

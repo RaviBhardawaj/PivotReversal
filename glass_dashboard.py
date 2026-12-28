@@ -60,6 +60,27 @@ def _fmt(v):
 _LAUNCHER = {"at": 0.0, "pids": []}
 
 
+def _is_launcher(command: str) -> bool:
+    """A command line that runs the Tk launcher: a Python interpreter whose script is
+    Options-angel_live-ok.py. A pgrep, grep or editor that only names the file is not (AJ, 28 Dec:
+    each symbol's engine checking at the same time saw the others' pgrep and showed the banner)."""
+    cmd = command.strip()
+    if cmd.startswith('"'):                              # Windows: "C:\\...\\python.exe" "...\\Options-angel_live-ok.py"
+        exe, _, rest = cmd[1:].partition('"')
+    else:
+        exe, _, rest = cmd.partition(" ")
+    if "python" not in os.path.basename(exe.replace("\\", "/")).lower():
+        return False
+    name = "Options-angel_live-ok.py"
+    i = rest.find(name)
+    if i < 0 or (rest[i + len(name):i + len(name) + 1] not in ("", " ", '"')):
+        return False
+    before = rest[:i]
+    if ".py" in before or " -c " in f" {before} " or " -m " in f" {before} ":
+        return False                                     # another script or module is what runs
+    return True
+
+
 def launcher_pids():
     """PIDs of a running Tk launcher (Options-angel_live-ok.py), checked at most every 5 seconds."""
     if time.time() - _LAUNCHER["at"] < 5:
@@ -67,16 +88,20 @@ def launcher_pids():
     pids = []
     try:
         if sys.platform == "win32":
-            # Windows has no pgrep: list python processes whose command line names the launcher.
+            # Windows has no ps: python processes with their command lines, matched below
             ps = ("Get-CimInstance Win32_Process -Filter \"Name like 'python%'\" | "
                   "Where-Object { $_.CommandLine -like '*Options-angel_live-ok.py*' } | "
-                  "ForEach-Object { $_.ProcessId }")
+                  "ForEach-Object { \"$($_.ProcessId) $($_.CommandLine)\" }")
             out = subprocess.run(["powershell", "-NoProfile", "-Command", ps], capture_output=True, text=True,
                                  timeout=10, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0)).stdout
         else:
-            out = subprocess.run(["pgrep", "-f", "Options-angel_live-ok.py"], capture_output=True, text=True, timeout=3).stdout
+            out = subprocess.run(["ps", "-axww", "-o", "pid=,command="], capture_output=True, text=True, timeout=3).stdout
         me = os.getpid()
-        pids = [int(x) for x in out.split() if x.strip().isdigit() and int(x) != me]
+        for line in out.splitlines():
+            pid, _, cmd = line.strip().partition(" ")
+            if pid.isdigit() and int(pid) != me and "Options-angel_live-ok.py" in cmd and \
+                    _is_launcher(cmd.strip() if sys.platform != "win32" else cmd.strip().replace("\\", "/")):
+                pids.append(int(pid))
     except Exception:
         pass
     _LAUNCHER.update(at=time.time(), pids=pids)

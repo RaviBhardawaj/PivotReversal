@@ -24,7 +24,7 @@
 
   const wrap = q(".wrap");
   const holder = document.createElement("div"); holder.id = "ck-hold"; holder.hidden = true;
-  const sg = (x, d = 2) => { x = Number(x) || 0; return (x > 0 ? "+" : "") + x.toFixed(d); };
+  const sg = (x, d = 2) => { x = Number(x) || 0; return (x > 0 ? "+" : x < 0 ? "−" : "") + Math.abs(x).toLocaleString("en-IN", {minimumFractionDigits: d, maximumFractionDigits: d}); };
   const cls = (x) => (x > 0 ? "up" : x < 0 ? "dn" : "");
   const rs = (x) => (x < 0 ? "−₹" : "₹") + Math.abs(Math.round(Number(x) || 0)).toLocaleString("en-IN");
   const px = (v) => (v > 0 ? Number(v).toLocaleString("en-IN", {minimumFractionDigits: 2, maximumFractionDigits: 2}) : "-");
@@ -33,6 +33,7 @@
   const shell = document.createElement("div");
   shell.id = "ck";
   shell.innerHTML = `
+  <div class="ck-head" id="ck-head">
   <header class="ck-top">
     <div class="ck-brand"><i class="mk"></i><span>Trap Reversal</span></div>
     <div class="ck-k main"><span>Day points</span><b id="ck-pts">--</b><svg id="ck-spark" viewBox="0 0 100 26" preserveAspectRatio="none" aria-hidden="true"></svg></div>
@@ -49,6 +50,8 @@
       <button class="btn kill ck-stop" data-ck="stop">STOP</button>
     </div>
   </header>
+  <div class="ck-sub" id="ck-sub"></div>
+  </div>
   <div class="ck-notes" id="ck-notes"></div>
   <div class="ck-body">
     <main class="ck-list">
@@ -71,7 +74,12 @@
   holder.appendChild(wrap);
   // live status pills and the market switch move into the top strip (glass.js keeps updating them by id)
   for (const id of ["pill-market", "pill-feed", "o-conn", "pill-clock"]) { const e = document.getElementById(id); if (e) q("#ck-pills").appendChild(e); }
-  const mk = document.getElementById("mkt-switch"); if (mk) q(".ck-brand").after(mk);
+  // the symbol switch (NIFTY · CRUDE OIL · … · ALL · ＋) gets its own row under the strip, so it never pushes the strip off the page
+  const mk = document.getElementById("mkt-switch"); if (mk) q("#ck-sub").appendChild(mk);
+  // the header's real height (one or two rows, any zoom) places the detail panel, drawers and the report below it
+  const head = q("#ck-head");
+  const setH = () => document.documentElement.style.setProperty("--ckh", head.offsetHeight + "px");
+  new ResizeObserver(setH).observe(head); setH();
   for (const id of ["launcher-banner", "test-banner", "statusbar"]) { const e = document.getElementById(id); if (e) q("#ck-notes").appendChild(e); }
 
   // ── drawers: the existing sections, moved in and back out ──
@@ -317,7 +325,7 @@
     shell.querySelector(".ck-seg").classList.toggle("t", test);
     const au = shell.querySelector(".ck-auto");
     au.classList.toggle("on", !!o.auto); au.setAttribute("aria-pressed", !!o.auto);
-    au.lastElementChild.textContent = o.auto ? "Auto-trade on" : "Auto-trade off";
+    au.lastElementChild.textContent = o.auto ? "Auto-trade on" : "Auto-trade off"; au.title = au.lastElementChild.textContent;
   }
 
   window.cockpitRender = function (s) {

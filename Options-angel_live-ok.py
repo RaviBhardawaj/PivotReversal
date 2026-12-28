@@ -937,6 +937,18 @@ class StrategyStrikeState:
             return
 
         self.last_ltp = ltp
+        live_now = is_live_market_open(now)
+        # LL / HH are TODAY's session low and high: a new trading day starts them again, and
+        # ticks outside the session (pre-open, or the last prices loaded while the market is
+        # closed, which carry the previous session's high and low) never set them. Before
+        # (AJ, 28 Dec): the 09:00 start loaded the last session's lows first, and LL (and the
+        # LL stop loss) kept the old, lower value all day.
+        if getattr(self, "_day_date", None) != now.date():
+            self._day_date = now.date()
+            self.day_low = self.day_high = 0.0
+            self._seen_day_high = self._seen_day_low = 0.0
+        if not live_now:
+            opt_high = opt_low = 0.0
 
         # ── 5M candle builder from live ticks ──
         # The candle gets the day's high/low only when it moves while this candle is open
@@ -975,9 +987,9 @@ class StrategyStrikeState:
         valid_high = opt_high if opt_high > 0 else ltp
 
         # ── Always track the running day low/high for display in LL/HH columns ──
-        if valid_low > 0:
+        if live_now and valid_low > 0:
             self.day_low  = round(valid_low, 2)   if self.day_low  == 0 else round(min(self.day_low,  valid_low),  2)
-        if valid_high > 0:
+        if live_now and valid_high > 0:
             self.day_high = round(valid_high, 2)  if self.day_high == 0 else round(max(self.day_high, valid_high), 2)
 
         # ── Track post-entry peak High (BUY) & peak Low (SELL) for GSheet & tracker ──
@@ -987,7 +999,7 @@ class StrategyStrikeState:
                 self.post_entry_ll = round(min(self.post_entry_ll, ltp), 2) if self.post_entry_ll > 0 else round(ltp, 2)
 
         # ── Setup state machines and entries ONLY progress during LIVE MARKET hours ──
-        if not is_live_market_open(now):
+        if not live_now:
             if self.trade_status == "Waiting" and self.state == "WAITING":
                 self.signal = "★ Market Closed — Monitoring Setup"
             return

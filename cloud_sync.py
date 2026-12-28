@@ -14,7 +14,7 @@ http://127.0.0.1:<port>/api/..., exactly as if it was pressed on the local page.
     PIVOT_CLOUD=0        turns the sync off
     PIVOT_WEB_ALLOW_LIVE=1  lets the web page switch orders to LIVE (off: the web page stays TEST only)
 
-What is sent: the dashboard state (every 3 s while the scanner runs, every 30 s otherwise), the
+What is sent: the dashboard state (every second while the scanner runs, every 30 s otherwise), the
 next-day plan, recent orders, AI panel and mapped strikes (every minute), and every order-engine
 trade with its TEST / LIVE mode, and every forward-test trade (as TEST, 1 lot), for the report page. Keys, settings and the .env are never sent.
 """
@@ -38,7 +38,7 @@ DEFAULT_KEY = "sb_publishable_hZIhleqxReusgLtnaLdhyQ_BF1byci_"
 BLOCKED_PATHS = {"/api/settings/keys", "/api/settings/use", "/api/settings/test", "/api/ai/key"}
 CMD_MAX_AGE_S = 60          # a press older than this is not run (the engine was offline)
 
-FAST_S, SLOW_S, EXTRA_S, PLAN_S, TRADES_S, CMD_S = 3, 30, 60, 300, 15, 2
+FAST_S, SLOW_S, EXTRA_S, PLAN_S, TRADES_S, CMD_S = 1, 30, 60, 300, 15, 1
 
 
 def pack(obj) -> str:

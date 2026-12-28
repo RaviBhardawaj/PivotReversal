@@ -172,4 +172,11 @@ ph.write = real_write
 ids = [r[0] for r in rows_of(p)]
 assert "N_DEC_NEW" in ids and len(ids) == 63 and not any("STALE" in i for i in ids) and p in done
 print("F/G rerun is a no-op; a file the app writes mid-run is re-read, its new trade kept: OK")
+# H. every instances/<SYMBOL> engine's suffixed tabs are covered, other tabs are not
+os.makedirs(os.path.join(base2, "instances", "SENSEX"))
+ph.HERE = base2
+tabs = {"BUY Trades SENSEX": [["2026-10-05", "x"], ["2026-12-05", "y"]], "Orders Log CRUDE": [["2026-11-30 10:00:00"]],
+        "BUY Trades OTHER": [["2026-10-05"]], "SENSEX Scanner": [["2026-10-05"]]}
+assert ph.sheet_plan(tabs, "2026-12-01", base2) == {"BUY Trades SENSEX": [1], "Orders Log CRUDE": [1]}
+print("H suffixed tabs of every instances/<SYMBOL> engine: OK")
 print("PRUNE HISTORY TESTS PASSED")

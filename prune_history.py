@@ -12,8 +12,8 @@ Run from the app folder:  python3 prune_history.py                 (keep from 20
 2. Preview: per file, how many rows it deletes and keeps, and any row whose date it can't read.
 3. Deletes only after you type DELETE. Trades the app is still watching (its open-trades file) are always kept, and so is any
    row whose date can't be read (they are listed). Rows are judged by the file's own date column.
-4. Sheet: in the trade tabs (Forward Test, Daily PnL, BUY / SELL Trades, Orders Log and their CRUDE
-   copies) only rows dated before the cut-off are deleted, in place; headers, totals, hand-added rows
+4. Sheet: in the trade tabs (Forward Test, Daily PnL, BUY / SELL Trades, Orders Log and their copies for
+   every instances/<SYMBOL> engine, e.g. 'BUY Trades CRUDE', 'BUY Trades SENSEX') only rows dated before the cut-off are deleted, in place; headers, totals, hand-added rows
    and columns and every other tab stay. It first checks that the Sheet has no December trade the
    files lack (it stops and saves them if so), because the running app rewrites these tabs from the
    files: that is also why the app can't put the old rows back.
@@ -155,9 +155,19 @@ SHEET_TABS = ("Forward Test", "Daily PnL", "BUY Trades", "SELL Trades", "Orders 
 TS = re.compile(r"^(\d{4}-\d{2}-\d{2})")
 
 
-def is_trade_tab(title):
+def sheet_suffixes(base=HERE):
+    """Tab suffixes of the engines: none for the main one, CRUDE for instances/CRUDEOIL, and the
+    folder's own name for every other instances/<SYMBOL> (its PIVOT_SHEET_SUFFIX)."""
+    out = {"", "CRUDE"}
+    for rel, d in data_dirs(base):
+        if rel.startswith("instances"):
+            out.add(os.path.basename(d).upper())
+    return out
+
+
+def is_trade_tab(title, base=HERE, names=SHEET_TABS):
     t = str(title).strip()
-    return any(t == n or t == f"{n} CRUDE" for n in SHEET_TABS)
+    return any(t == (f"{n} {x}" if x else n) for n in names for x in sheet_suffixes(base))
 
 
 def row_day(row):
@@ -169,12 +179,12 @@ def row_day(row):
     return ""
 
 
-def sheet_plan(tabs, keep_from):
+def sheet_plan(tabs, keep_from, base=None):
     """{title: [1-based row numbers to delete]} for the trade tabs only; every other row stays
     (headers, totals, notes and anything added by hand without an old date)."""
     out = {}
     for title, vals in tabs.items():
-        if is_trade_tab(title):
+        if is_trade_tab(title, base or HERE):
             out[title] = [i + 1 for i, r in enumerate(vals) if row_day(r) and row_day(r) < keep_from]
     return out
 
@@ -190,7 +200,7 @@ def sheet_only_rows(tabs, base, keep_from):
                     have.add((r.get("Date", ""), r.get("Entry_Time", ""), str(r.get("Type", "")), str(r.get("Strike", ""))))
     out = []
     for title, vals in tabs.items():
-        if not re.match(r"^(BUY|SELL) Trades( CRUDE)?$", str(title).strip()):
+        if not is_trade_tab(title, base, ("BUY Trades", "SELL Trades")):
             continue
         for r in vals:
             day = row_day(r)

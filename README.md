@@ -35,6 +35,7 @@ placement through Dhan.
 | `glass_server.py`, `glass_dashboard.py`, `headless_tk.py`, `glass_web/`, `run_glass_dashboard.command` | Glass dashboard: the project's own web dashboard on http://127.0.0.1:8780, run on its own |
 | `app_python.py` | Lets the user scripts (`python3 prune_history.py`, ...) find the app's own Python |
 | `dhan_login.py` | Stand-alone Dhan PIN + TOTP login helper |
+| `futures_watch.py`, `futures_lab.py`, `glass_web/futures.js` | Futures watchlist: every future in one light TEST process on the shared feed |
 | `entry_logic.md` | Strategy notes |
 | `Fibonacci_Pivot_Reversal_Strategy.pdf` | Strategy spec |
 | `tests/`, `run_tests.py` | Automated tests (`python3 run_tests.py`); GitHub runs them on every change |
@@ -112,6 +113,26 @@ when you want live orders. `GLASS_WITH_CRUDE=0` starts NIFTY only.
   it as "not a multiple of the lot size", set `MCX_QTY_IN_UNITS=1` in `.env`. Crude option prices use the 0.10 tick.
 - Your Dhan / Angel account needs the MCX (commodity) segment enabled.
 - MCX holidays go in `trading_calendar.py` (`HOLIDAYS["MCX"]`) or `market_holidays.json`.
+
+## Futures watchlist (TEST only)
+
+The **Futures watchlist** card on the NIFTY dashboard: type a future (NIFTY, BANKNIFTY, SENSEX, CRUDEOIL, GOLD,
+a stock such as RELIANCE) and press Add; ✕ removes it (its trade history is kept). Each future trades the same
+strategy on its own price, as paper trades only (nothing is sent to Dhan):
+
+- Levels: the future's daily Fibonacci pivots from its previous session's official daily candle (Dhan first, Angel
+  backup, rebuilt from 1-minute candles until the daily candle is out), as an option strike's levels.
+- BUY at S1 (or S2, S1 → S2, Off): sweep, LL, reclaim, fast reclaim, retest, no chase; SL = LL; targets P, R1, R2, R3, R3+.
+  SELL at R1 (or R2, Off): sweep, HH, rejection, red 5M close, retest, break of its low; SL = HH; targets P, S1, S2, S3, S3-.
+- The option rule's near-touch percentages (sweep within 1%, retest 1.5%, entry 1%) are taken as a share of
+  yesterday's range instead of the price, because 1% of a future's price is most of its day (`bands` in
+  `futures_lab/watchlist.json`: `RANGE` default, `PRICE` = the percentages as they are).
+- Exits as the options' paper trades (SL, T1-T5, 5-lot exit from 29 Dec, one re-entry after an SL), square-off 30 minutes
+  before the future's own close (NSE 15:00, MCX 30 minutes before its close). Near month; from its expiry day the next month.
+- All futures run in one light process (`futures_lab.py`, started by the dashboard while the list has a future) on the
+  shared Dhan socket and login. Trades: `futures_lab/<SYMBOL>/forward_test_trades.csv`, in 📊 Report (Trades: Futures).
+- Try it without the market: `PIVOT_FUTURES_DIR=/tmp/fut_demo python3 tests/run_futures_demo.py` next to
+  `PIVOT_FUTURES_DIR=/tmp/fut_demo python3 tests/run_glass_demo.py`. Test: `python3 tests/test_futures_watchlist.py`.
 
 ## Market data: Dhan first, Angel One as backup (nothing else)
 

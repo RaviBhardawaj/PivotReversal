@@ -128,7 +128,7 @@ function renderSymbolsCard() {
       (m.enabled ? "" : ` <button class="btn sm stop" data-pl="remove" data-sym="${esc(m.symbol)}">Remove</button>`);
     return `<tr><td class="l"><b>${esc(m.label || m.symbol)}</b></td><td class="l">${esc(m.exchange === "BFO" ? "BSE" : m.exchange === "MCX" ? "MCX" : "NSE")}</td>
       <td class="c">${mode}</td><td class="l">${esc(buy)}</td><td class="l">${esc(levelTxt(el.SELL))}</td>
-      <td class="l small" title="Futures trading is the next step">next step</td>
+      <td class="l small"><a href="#fu-card" title="Futures are traded in TEST on the Futures watchlist card">Futures watchlist</a></td>
       <td class="mono ${(m.day_points || {}).total_pts > 0 ? "up" : (m.day_points || {}).total_pts < 0 ? "dn" : ""}">${m.up ? signed(Number((m.day_points || {}).total_pts) || 0) : "-"}</td>
       <td class="l small">${open}</td><td class="r">${ctl}</td></tr>`;
   }).join("");

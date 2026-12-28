@@ -206,6 +206,83 @@ class Companions:
                 self._stop(sym)
 
 
+class FuturesProcess:
+    """The futures watchlist's one light engine (futures_lab.py, TEST only): running while the
+    watchlist has a future, stopped when it is empty; restarted after a crash; stops with NIFTY."""
+
+    def __init__(self, every_s: float = 10.0, restart_s: float = 10.0):
+        import futures_watch as fw
+        self.fw, self.every_s, self.restart_s = fw, every_s, restart_s
+        self.proc, self.want, self.running = None, False, True
+        self.lock = threading.Lock()
+        threading.Thread(target=self._watch, name="futures-process", daemon=True).start()
+
+    def _watch(self):
+        while self.running:
+            try:
+                want = bool(self.fw.enabled_symbols(self.fw.load()))
+                with self.lock:
+                    if want and not self.want:
+                        self.want = True
+                        threading.Thread(target=self._run, name="futures-engine", daemon=True).start()
+                    elif not want and self.want:
+                        self.want = False
+                        self._kill()
+            except Exception as e:
+                print(f"   \u26a0\ufe0f  Futures watchlist: {e}")
+            time.sleep(self.every_s)
+
+    def _run(self):
+        env = dict(os.environ, PIVOT_DATA_DIR="futures_lab", PIVOT_SHEET_SUFFIX="FUT", PIVOT_EXCHANGE="NFO",
+                   GLASS_PARENT_PID=str(os.getpid()), GLASS_COMPANION="1", GLASS_NO_BROWSER="1",
+                   PYTHONUTF8="1", PYTHONIOENCODING="utf-8")
+        for k in ("PIVOT_SYMBOL", "GLASS_RUN_SECONDS", "GLASS_DASHBOARD_PORT"):
+            env.pop(k, None)
+        while self.running and self.want:
+            print("   \u25b6\ufe0f  Starting the futures watchlist engine (TEST only)...")
+            try:
+                p = subprocess.Popen([sys.executable or "python3", os.path.join(BASE_DIR, "futures_lab.py")], cwd=BASE_DIR,
+                                     env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, bufsize=1,
+                                     encoding="utf-8", errors="replace")
+            except Exception as e:
+                print(f"   \u26a0\ufe0f  Futures engine did not start: {e}; trying again in {self.restart_s} s")
+                time.sleep(self.restart_s)
+                continue
+            self.proc = p
+            for line in iter(p.stdout.readline, ""):
+                sys.stdout.write("[FUTURES] " + line if not line.startswith("[FUTURES]") else line)
+            code = p.wait()
+            if not (self.running and self.want):
+                return
+            print(f"   \u26a0\ufe0f  Futures engine exited with code {code}; restarting in {self.restart_s} s")
+            time.sleep(self.restart_s)
+
+    def _kill(self):
+        p = self.proc
+        if p and p.poll() is None:
+            print("   \u23f9\ufe0f  Stopping the futures watchlist engine (no future on the list)")
+            try:
+                p.terminate()
+                p.wait(timeout=10)
+            except Exception:
+                try:
+                    p.kill()
+                except Exception:
+                    pass
+
+    def stop(self):
+        self.running = False
+        with self.lock:
+            self.want = False
+            self._kill()
+
+
+def start_futures():
+    f = FuturesProcess()
+    atexit.register(f.stop)
+    return f.stop
+
+
 def start_companions(main_port: int):
     c = Companions(main_port)
     atexit.register(c.stop)
@@ -419,6 +496,9 @@ def main():
         stop_crude = start_companions(srv.server_address[1])
         import glass_dashboard as _gd
         _gd.keep_peers_running(srv.dash)     # the other symbols run whenever NIFTY's scanner runs
+    stop_futures = None
+    if not os.getenv("PIVOT_SYMBOL") and os.getenv("GLASS_FUTURES", "1") != "0":
+        stop_futures = start_futures()       # the futures watchlist (TEST), one light process for every future
     if os.getenv("GLASS_NO_BROWSER") != "1":
         threading.Timer(1.0, lambda: webbrowser.open(url)).start()
     print(f"\n✨ Glass dashboard ready: {url}   (Ctrl+C to stop)\n")
@@ -437,6 +517,8 @@ def main():
             pass
         if stop_crude:
             stop_crude()
+        if stop_futures:
+            stop_futures()
         if hub:
             hub.stop()
         srv.shutdown()

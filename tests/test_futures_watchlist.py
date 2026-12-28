@@ -1,0 +1,210 @@
+"""Futures watchlist (AJ, 28 Dec): add / remove futures, the contract (near month, next month from the
+expiry day), and the same strategy on a future's own price in TEST: BUY at S1 after a touch and
+reclaim (SL = LL), SELL at R1 after a sweep and rejection (SL = HH), exits, square-off, the record in
+futures_lab/<SYMBOL>/ and in the points report. No login, no orders: made-up prices only.
+Run: python3 tests/test_futures_watchlist.py"""
+import importlib.util
+import os
+import shutil
+import sys
+import tempfile
+import types
+from datetime import datetime
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+APP = os.path.dirname(HERE)
+sys.path.insert(0, APP)
+TMP = tempfile.mkdtemp(prefix="futlab_")
+LAB = os.path.join(TMP, "futures_lab")
+os.environ["PIVOT_DATA_DIR"] = os.path.join(TMP, "engine")
+os.environ.pop("FORCE_MARKET_OPEN", None)
+
+import futures_watch as fw   # noqa: E402
+
+# ── A. watchlist: add, aliases, duplicates, levels, remove ──
+r = fw.change({"action": "add", "symbol": "nifty"}, LAB)
+assert r["ok"] and fw.enabled_symbols(r["watchlist"]) == ["NIFTY"], r
+assert not fw.change({"action": "add", "symbol": "NIFTY FUT"}, LAB)["ok"]             # same future
+r = fw.change({"action": "add", "symbol": "crude"}, LAB)
+assert r["ok"] and fw.enabled_symbols(r["watchlist"]) == ["NIFTY", "CRUDEOIL"], r
+assert not fw.change({"action": "add", "symbol": "??"}, LAB)["ok"]
+r = fw.change({"action": "levels", "buy": "S1 → S2", "sell": "OFF"}, LAB)
+assert (r["watchlist"]["buy"], r["watchlist"]["sell"]) == ("S1S2", "OFF"), r
+r = fw.change({"action": "levels", "buy": "S9"}, LAB)
+assert r["watchlist"]["buy"] == "S1", r                                                # unknown -> default
+r = fw.change({"action": "remove", "symbol": "CRUDEOIL"}, LAB)
+assert r["ok"] and fw.enabled_symbols(fw.load(LAB)) == ["NIFTY"], r
+assert fw.load(LAB)["sell"] == "OFF"
+fw.change({"action": "levels", "buy": "S1", "sell": "R1"}, LAB)
+print("A watchlist add / alias / levels / remove: OK")
+
+# ── B. contract: near month; from its expiry day the next month ──
+ROWS = [
+    {"token": "11", "symbol": "NIFTY27OCT26FUT", "name": "NIFTY", "expiry": "27OCT2026", "exch_seg": "NFO",
+     "instrumenttype": "FUTIDX", "lotsize": "65", "tick_size": "10.000000"},
+    {"token": "12", "symbol": "NIFTY24NOV26FUT", "name": "NIFTY", "expiry": "24NOV2026", "exch_seg": "NFO",
+     "instrumenttype": "FUTIDX", "lotsize": "65", "tick_size": "10.000000"},
+    {"token": "99", "symbol": "NIFTY27OCT2625000CE", "name": "NIFTY", "expiry": "27OCT2026", "exch_seg": "NFO",
+     "instrumenttype": "OPTIDX", "lotsize": "65", "tick_size": "5.000000"},
+]
+c = fw.pick_contract(ROWS, datetime(2026, 10, 9).date())
+assert (c["token"], c["expiry"], c["lot"], c["tick"], c["exchange_type"]) == ("11", "27OCT2026", 65, 0.1, 2), c
+c2 = fw.pick_contract(ROWS, datetime(2026, 10, 27).date())
+assert c2["token"] == "12" and c2["rolled"], c2
+assert fw.pick_contract(ROWS[2:], datetime(2026, 10, 9).date()) is None
+print("B contract: near month, next month on the expiry day, options ignored: OK")
+
+# ── C. the engine, in this test process (as futures_lab.py loads it) ──
+tk = types.ModuleType("tkinter")
+
+
+class _W:
+    def __init__(s, *a, **k): pass
+    def __getattr__(s, n): return lambda *a, **k: None
+
+
+for n in ["Tk", "Label", "Frame", "Button", "StringVar", "BooleanVar", "IntVar", "Radiobutton", "Checkbutton", "Toplevel",
+          "Entry", "Canvas", "Scrollbar", "Text", "Menu", "OptionMenu", "Spinbox", "PhotoImage", "Listbox"]:
+    setattr(tk, n, _W)
+ttk = types.ModuleType("tkinter.ttk")
+ttk.Combobox = ttk.Treeview = ttk.Style = ttk.Scrollbar = ttk.Notebook = ttk.Progressbar = _W
+mb = types.ModuleType("tkinter.messagebox")
+tk.ttk, tk.messagebox = ttk, mb
+sys.modules.update({"tkinter": tk, "tkinter.ttk": ttk, "tkinter.messagebox": mb})
+spec = importlib.util.spec_from_file_location("app", os.path.join(APP, "Options-angel_live-ok.py"))
+app = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(app)
+import futures_lab   # noqa: E402
+import pandas as pd   # noqa: E402
+import trade_report   # noqa: E402
+
+
+class FakeDT(datetime):
+    v = datetime(2026, 10, 9, 9, 30)
+
+    @classmethod
+    def now(cls, tz=None):
+        return cls.v
+
+
+app.datetime = FakeDT
+futures_lab.datetime = FakeDT
+trade_report.datetime = FakeDT
+app.Session.scrip_df = pd.DataFrame(ROWS)
+opt_levels = app.get_entry_levels()
+
+lab = futures_lab.FuturesLab(app, lab_dir=LAB)
+lab.sync_watchlist()
+row = lab.rows["NIFTY"]
+assert row.c["token"] == "11" and row.key == ("NSE_FNO", "11"), row.c
+from feed_hub import tick_keys   # noqa: E402
+assert row.key in tick_keys([{"exchangeType": row.c["exchange_type"], "tokens": [row.c["token"]]}])   # the shared socket's prices
+for seg, et, key in (("BFO", 7, "BSE_FNO"), ("MCX", 5, "MCX_COMM")):
+    assert fw.EXCHANGE_TYPE[seg] == et and lab.seg_of(et) == key
+assert app.entry_level("FUT") == "S1" and app.entry_level("SELL") == "R1" and app.sell_enabled()
+assert app.price_tick("NIFTY", "NFO") == 0.1
+PIV = app.calc_fib_pivots(26100.0, 25700.0, 25900.0)
+S1, S2, P, R1, R2 = PIV["S1"], PIV["S2"], PIV["P"], PIV["R1"], PIV["R2"]
+assert (S1, P, R1) == (25747.2, 25900.0, 26052.8), PIV
+row.set_levels(PIV, "RANGE")
+row.piv_src, row.piv_day = "Dhan", "2026-10-08"
+assert row.off == 25900.0 - 2 * 400 and row.tpiv["S3"] == 400.0 and row.tpiv["P"] == 800.0 and row.tpiv["R3"] == 1200.0, row.tpiv
+at = lambda h, m, s=0: datetime(2026, 10, 9, h, m, s)
+
+
+def tick(ts, px, tok="11"):
+    FakeDT.v = ts
+    lab.on_tick({"segment": "NSE_FNO", "token": tok, "last_traded_price": px * 100,
+                 "last_traded_timestamp": ts.timestamp(), "closed_price": 25900 * 100}, now=ts)
+
+
+# BUY: price touches S1 (25747.2), makes the LL 25730, trades back above S1 -> BUY near S1, SL = LL
+for ts, px in [(at(9, 30), 25800), (at(9, 32), 25760), (at(9, 33), 25745), (at(9, 34), 25730),
+               (at(9, 35), 25745), (at(9, 35, 30), 25749), (at(9, 35, 31), 25752)]:
+    tick(ts, px)
+act = row.tracker.get_active_trades()
+assert len(act) == 1, (row.st_buy.state, row.st_buy.signal)
+t = act[0]
+assert (t["Type"], t["Strike"], t["Action"], t["Symbol"], t["Expiry"], t["Timeframe"]) == \
+    ("FUT", 0, "BUY", "NIFTY", "27OCT2026", "FUT Daily"), t
+assert t["SL"] == 25730.0 and t["Target_1"] == P and t["Entry_Price"] == 25752.0, t
+assert not row.tracker._has_live_order(t) and row.tracker.paper_only
+print(f"C BUY NIFTY FUT @ {t['Entry_Price']} SL {t['SL']} T1 {t['Target_1']} (S1 {S1}): OK")
+
+# T1, then the SL (the LL): closed with the future's points; the strike may re-enter once
+tick(at(9, 50), 25905)
+assert row.tracker.get_active_trades()[0]["Target_Hit"] == 1
+tick(at(10, 20), 25728)
+assert not row.tracker.get_active_trades()
+closed = row.tracker.get_closed_today()[-1]
+assert closed["Exit_Reason"] == "SL Hit" and closed["PnL_Pts"] == round(25728 - 25752.0, 2), closed
+assert "Closed" in row.st_buy.trade_status and row.st_buy.sl_hit_count == 1
+print(f"D T1 then SL: {closed['Exit_Reason']} {closed['PnL_Pts']:+.2f} pts: OK")
+
+# ── E. SELL at R1: sweep above R1, red 5M candle closes back below, retest, break of its low ──
+sell_path = [(at(11, 0), 26000), (at(11, 2), 26040), (at(11, 3), 26060), (at(11, 4), 26075), (at(11, 4, 30), 26045),
+             (at(11, 5), 26040), (at(11, 6), 26030), (at(11, 8), 26035), (at(11, 9, 50), 26020),
+             (at(11, 10), 26025), (at(11, 11), 26040), (at(11, 12), 26030), (at(11, 13), 26016), (at(11, 14), 26012)]
+for ts, px in sell_path:
+    tick(ts, px)
+sells = [x for x in row.tracker.get_active_trades() if x["Action"] == "SELL"]
+assert len(sells) == 1, (row.st_sell.state, row.st_sell.signal, row.st_sell.hh)
+s = sells[0]
+assert s["SL"] == 26075.0 and s["Target_1"] < s["Entry_Price"] < R1, s
+print(f"E SELL NIFTY FUT @ {s['Entry_Price']} SL {s['SL']} (HH) T1 {s['Target_1']} (R1 {R1}): OK")
+
+# ── F. the dashboard state, and the square-off at 15:00 (NSE) ──
+st = lab.state()
+r0 = st["rows"][0]
+assert st["test"] and r0["symbol"] == "NIFTY" and r0["levels"]["S1"] == S1 and r0["open"]["side"] == "SELL", r0
+assert r0["today"]["trades"] == 2 and r0["zone"] == "P-R1" and r0["bands"] == "RANGE", r0
+tick(at(14, 59), 25990)
+FakeDT.v = at(15, 0, 1)
+lab.housekeeping(at(15, 0, 1))
+assert not row.tracker.get_active_trades()
+sq = row.tracker.get_closed_today()[-1]
+assert "Square-off" in sq["Exit_Reason"] and sq["Exit_Price"] == 25990.0 and sq["PnL_Pts"] == round(s["Entry_Price"] - 25990, 2), sq
+print(f"F state + 15:00 square-off @ {sq['Exit_Price']} ({sq['PnL_Pts']:+.2f} pts): OK")
+
+# ── G. the record: futures_lab/NIFTY/ in the points report, apart from NIFTY options ──
+rep = trade_report.build(TMP, days=1, now=at(15, 5))
+fut = [x for x in rep["trades"] if x["inst"] == "FUT"]
+assert len(fut) == 2 and {x["symbol"] for x in fut} == {"NIFTY FUT"} and all(x["source"] == "FUT" for x in fut), fut
+assert all(x["tf"] == "FUT" and x["strike"] == "" for x in fut)
+assert rep["by_symbol"][0]["symbol"] == "NIFTY FUT" and rep["by_symbol"][0]["exchange"] == "NSE"
+assert trade_report.build(TMP, days=1, now=at(15, 5), inst="OPT")["trades"] == []
+assert len(trade_report.build(TMP, days=1, now=at(15, 5), inst="FUT")["trades"]) == 2
+print("G report: NIFTY FUT trades from futures_lab, Options / Futures filter: OK")
+
+# ── H. restart: a new process picks the open trade up again; option entry levels untouched ──
+FakeDT.v = at(9, 40)
+lab2 = futures_lab.FuturesLab(app, lab_dir=LAB)
+lab2.sync_watchlist()
+r2 = lab2.rows["NIFTY"]
+assert "Closed" in r2.st_buy.trade_status and "Closed" in r2.st_sell.trade_status, (r2.st_buy.trade_status, r2.st_sell.trade_status)
+assert lab2.state()["rows"][0]["today"]["trades"] == 2
+assert app.get_entry_levels() == opt_levels           # the option engine's own file is never written
+r = fw.change({"action": "remove", "symbol": "NIFTY"}, LAB)
+lab2.sync_watchlist()
+assert not lab2.rows and os.path.isfile(os.path.join(LAB, "NIFTY", "forward_test_trades.csv"))
+print("H restart shows today's 2 trades and each setup's last close; remove keeps the history: OK")
+
+# ── I. near-touch bands: 1% of a future's price is most of its day (the option rule as it is);
+#       RANGE (default) makes it a share of yesterday's range ──
+def first_state(bands, px):
+    st = app.StrategyStrikeState("FUT", 0, expiry="27OCT2026", mode="BUY")
+    off = fw.level_offset(PIV, bands)
+    tp = {k: round(v - off, 4) for k, v in PIV.items()}
+    FakeDT.v = at(12, 0)
+    st.update_tick(px - off, tp, at(12, 0), opt_high=px - off, opt_low=px - off)
+    return st.state
+
+
+assert first_state("PRICE", 25990) == "SWEEP_S1"          # 243 points above S1 is "within 1%" of the price
+assert first_state("RANGE", 25990) == "WAITING"
+assert first_state("RANGE", 25752) == "SWEEP_S1"          # within 1.6% of yesterday's range (6.5 points)
+assert fw.level_offset(PIV, "PRICE") == 0.0 and fw.change({"action": "levels", "bands": "price"}, LAB)["watchlist"]["bands"] == "PRICE"
+print("I bands: PRICE sweeps 243 pts away, RANGE only within ~6.5 pts of S1: OK")
+
+shutil.rmtree(TMP, ignore_errors=True)
+print("FUTURES WATCHLIST TESTS PASSED")

@@ -74,6 +74,29 @@
   </table></div>
 </section>
 
+<section class="card mt14" id="fu-card">
+  <div class="card-h">
+    <h3>Futures watchlist <span class="tag test">TEST</span> <span class="count mono" id="fu-count">0</span></h3>
+    <span class="small" id="fu-summary"></span>
+  </div>
+  <div class="small">The same strategy on each future's own price: its daily pivots from the previous session, BUY after a sweep and reclaim of the BUY level (SL = LL), SELL after a sweep and rejection of the SELL level (SL = HH), targets up or down the pivot ladder, square-off 30 minutes before the close. Test trades only: nothing is sent to Dhan. Index, stock and MCX futures; the near month, the next month from its expiry day.</div>
+  <div class="row mt fu-bar">
+    <input id="fu-add" placeholder="Add a future: NIFTY, BANKNIFTY, SENSEX, CRUDEOIL, GOLD, RELIANCE …" style="max-width:380px" aria-label="Add a future">
+    <button class="btn go sm" id="fu-addb">Add</button>
+    <label class="small">BUY at <select id="fu-buy" class="auto sm"><option value="S1">S1</option><option value="S2">S2</option><option value="S1S2">S1 → S2</option><option value="OFF">Off</option></select></label>
+    <label class="small">SELL at <select id="fu-sell" class="auto sm"><option value="R1">R1</option><option value="R2">R2</option><option value="OFF">Off</option></select></label>
+    <span class="small" id="fu-feed"></span>
+  </div>
+  <div class="tablewrap flat mt"><table class="mono lt fu">
+    <thead><tr><th class="l">Future</th><th>LTP</th><th>Chg</th><th>S1</th><th>P</th><th>R1</th><th class="l">Zone</th><th class="l">BUY setup</th><th class="l">SELL setup</th><th class="l">Test trade</th><th>Today pts</th><th>Today ₹</th><th></th></tr></thead>
+    <tbody id="fu-body"><tr class="empty"><td colspan="13">Loading…</td></tr></tbody>
+  </table></div>
+  <details class="mt" id="fu-tr-d"><summary class="small">Today's futures test trades <span class="mono" id="fu-tr-n">0</span> · all days in 📊 Report → Futures</summary>
+    <div class="tablewrap flat mt"><table class="mono lt"><thead><tr><th class="l">Time</th><th class="l">Future</th><th class="l">Side</th><th>Entry</th><th>SL</th><th>Exit / LTP</th><th class="l">Exit</th><th>Best</th><th>Points</th><th>₹</th></tr></thead>
+      <tbody id="fu-tr"></tbody></table></div>
+  </details>
+</section>
+
 <details class="card mt14 el-card" id="sz-card">
   <summary class="el-sum"><h3 class="m0">Strike zones</h3><span class="mono el-now" id="sz-now"></span><span class="small el-hint"><span class="el-show">Change ▾</span><span class="el-hide">Hide ▴</span></span></summary>
   <div class="small mt">Tick the index zones whose strikes you want to BUY, per timeframe. Every zone's strike is shown; only ticked ones are subscribed and traded. The running scanner switches within seconds.</div>
@@ -184,6 +207,7 @@
     <span class="fg" id="rp-syms"></span>
     <span class="fg" id="rp-side"><span class="g">Side</span><button class="chip a" data-side="">All</button><button class="chip" data-side="BUY">BUY</button><button class="chip" data-side="SELL">SELL</button></span>
     <span class="fg" id="rp-tf"><span class="g">Setup</span><button class="chip a" data-tf="">All</button><button class="chip" data-tf="15M">15M</button><button class="chip" data-tf="1H">1H</button></span>
+    <span class="fg" id="rp-inst"><span class="g">Trades</span><button class="chip a" data-inst="">All</button><button class="chip" data-inst="OPT">Options</button><button class="chip" data-inst="FUT">Futures</button></span>
     <button class="btn sm" id="rp-csv">⬇ CSV</button>
   </div>
   <div class="rp-kpis" id="rp-kpis"></div>
@@ -203,7 +227,7 @@
   <section class="card mt14"><div class="card-h"><h3 id="rp-t-title">Trades</h3><span class="small" id="rp-t-note"></span></div>
     <div class="tablewrap"><table class="mono rp"><thead><tr><th class="l">Day</th><th class="l">Time</th><th class="l">Contract</th><th class="l">Setup</th><th>Entry</th><th>SL</th><th>Exit / LTP</th><th class="l">Exit</th><th>Best</th><th>Points</th></tr></thead><tbody id="rp-trades"></tbody></table></div>
   </section>
-  <p class="small">Forward test, option points per lot (BUY: exit minus entry). From 29 Dec a paper trade is 5 lots (one closes at each of T1 to T4); its points are the 5 lots' total divided by 5, so days compare on the same scale. Read from each symbol's trade file on this Mac, so it survives restarts.
+  <p class="small">Forward test, option points per lot (BUY: exit minus entry); futures in the future's own points (SELL: entry minus exit). From 29 Dec a paper trade is 5 lots (one closes at each of T1 to T4); its points are the 5 lots' total divided by 5, so days compare on the same scale. Read from each symbol's trade file on this Mac, so it survives restarts.
     A redone exit replaces its trade row and is counted once; ABANDONED and REMOVED trades are not counted.</p>
 </div></div>
 
@@ -375,6 +399,7 @@
 <script src="/glass.js"></script>
 <script src="/report.js"></script>
 <script src="/platform.js"></script>
+<script src="/futures.js"></script>
 <script src="/fold.js"></script>
 </body>
 </html>

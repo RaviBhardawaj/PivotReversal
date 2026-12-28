@@ -370,7 +370,27 @@ class GlassDashboard:
         d, active = self._own_trades()
         days = int(q.get("days") or 1) if str(q.get("days") or "1").lstrip("-").isdigit() else 1
         return trade_report.build(trade_report.BASE_DIR, days=days, symbol=q.get("symbol", ""), side=q.get("side", ""),
-                                  tf=q.get("tf", ""), own_dir=d, own_active=active)
+                                  tf=q.get("tf", ""), own_dir=d, own_active=active, inst=q.get("inst", ""))
+
+    # ── futures watchlist (AJ, 28 Dec): every future in one light TEST process, futures_lab.py ──
+    def futures_state(self):
+        """The futures process's live state (levels, setups, test trades), or the watchlist alone
+        while it is starting / not needed (no future on the list)."""
+        import futures_watch as fw
+        port = int(os.getenv("FUTURES_LAB_PORT", fw.DEFAULT_PORT) or fw.DEFAULT_PORT)
+        try:
+            from urllib.request import urlopen
+            with urlopen(f"http://127.0.0.1:{port}/state", timeout=2.5) as r:
+                return json.loads(r.read().decode("utf-8"))
+        except Exception:
+            w = fw.load()
+            on = fw.enabled_symbols(w)
+            return {"ok": True, "up": False, "test": True, "watchlist": w, "buy": w["buy"], "sell": w["sell"], "rows": [],
+                    "missing": {}, "note": ("Starting the futures engine…" if on else "Add a future to start watching it.")}
+
+    def futures_change(self, body):
+        import futures_watch as fw
+        return fw.change(body)
 
     # ── one platform: every symbol's engine, the ALL view and Generate for ALL (AJ, 28 Dec) ──
     def next_day_build(self, body=None):
@@ -1253,6 +1273,8 @@ def _make_handler(dash):
                     return self._send(200, markets_info())
                 if u.path == "/api/platform":
                     return self._send(200, dash.platform_state())
+                if u.path == "/api/futures":
+                    return self._send(200, dash.futures_state())
                 return self._static(u.path)
             except (BrokenPipeError, ConnectionResetError):
                 return          # the page was closed or reloaded mid-reply: nothing to report
@@ -1314,6 +1336,7 @@ def _make_handler(dash):
                 "/api/platform/change": lambda: dash.platform_change(body),
                 "/api/platform/generate-all": lambda: dash.generate_all(body),
                 "/api/next-day/build": lambda: dash.next_day_build(body),
+                "/api/futures/change": lambda: dash.futures_change(body),
             }
             fn = routes.get(u.path)
             if not fn:

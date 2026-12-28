@@ -2,6 +2,8 @@
 Read-only for the trade files; it only writes the sheet tabs Daily PnL, BUY Trades, SELL Trades
 (and the same tabs ending in CRUDE from instances/CRUDEOIL). Places no orders.
 Run from the app folder:  python3 sheet_rebuild.py        (add --check to only count, no sheet writes)"""
+if __name__ == "__main__":     # python3 in Terminal may lack the app's packages: use the app's Python
+    import app_python; app_python.use_app_python()
 import csv, os, sys, importlib.util, collections
 from datetime import datetime
 

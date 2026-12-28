@@ -11,6 +11,8 @@ Checks, in the order the app needs them:
 Writes everything to diagnose_report.txt as well.
 Run: double-click "Diagnose Strikes.bat" (Windows) or  python3 diagnose_strikes.py
 """
+if __name__ == "__main__":     # python3 in Terminal may lack the app's packages: use the app's Python
+    import app_python; app_python.use_app_python()
 import os
 import sys
 import time

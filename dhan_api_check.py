@@ -7,6 +7,8 @@ It only READS data: no order is placed. Your keys and token are never printed.
 Checks: login, instrument list, index and option daily candles, 1-minute / 15-minute /
 60-minute candles, LTP + quote REST, option chain, and the live WebSocket feed.
 """
+if __name__ == "__main__":     # python3 in Terminal may lack the app's packages: use the app's Python
+    import app_python; app_python.use_app_python()
 
 import json
 import os

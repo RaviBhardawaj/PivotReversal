@@ -1,6 +1,8 @@
 """Checks each of today's trades' SL against the rule: SL = LL of the sweep the entry came from
 (HH for a SELL). Uses Dhan 1-minute candles. Places no orders.
 Writes sl_check_<date>.csv next to this file. Run: python3 check_sl.py [YYYY-MM-DD]"""
+if __name__ == "__main__":     # python3 in Terminal may lack the app's packages: use the app's Python
+    import app_python; app_python.use_app_python()
 import csv, json, os, re, sys
 from datetime import datetime
 from dotenv import load_dotenv

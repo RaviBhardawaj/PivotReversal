@@ -27,5 +27,5 @@ echo ""
 echo "Checking the Dhan API with your keys (read-only, no orders)..."
 "$PY" dhan_api_check.py
 echo ""
-echo "Setup done. Start the app with run_glass_dashboard.command (or run_option_chain.command)."
+echo "Setup done. Start the app with run_glass_dashboard.command."
 read -r -p "Press Enter to close..."

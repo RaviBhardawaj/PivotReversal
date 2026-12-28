@@ -2,7 +2,7 @@
 # ═══════════════════════════════════════════════════════════════
 #  Glass Dashboard — the project's web dashboard, on its own.
 #  Double-click in Finder. Opens http://127.0.0.1:8780 in your browser.
-#  Use it INSTEAD of run_option_chain.command, not at the same time.
+#  The app's only launcher on the Mac (the old option-chain window is gone).
 # ═══════════════════════════════════════════════════════════════
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 cd "$SCRIPT_DIR"

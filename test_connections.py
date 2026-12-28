@@ -1,6 +1,8 @@
 """Check the saved broker logins (Angel One, Dhan, Jainam XTS) without placing any order.
 Reads the keys from .env next to this file. Prints only account IDs and available funds.
 Run: double-click test_connections.command, or  python3 test_connections.py"""
+if __name__ == "__main__":     # python3 in Terminal may lack the app's packages: use the app's Python
+    import app_python; app_python.use_app_python()
 
 import os
 import re

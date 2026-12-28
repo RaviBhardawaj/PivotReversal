@@ -589,11 +589,14 @@ S1_CONTINUATION_BUY = True
 #                "S2"   every BUY at S2 (S3 takes over when S2 does not hold), S1 only when S2 <= 0.05
 #                "S1S2" S1 first try, S2 second try (the S1_CONTINUATION_BUY rule above)
 #                "OFF"  no new BUYs on that side
-#   SELL:        "R2" (R3 takes over above R2), "R1", or "OFF"
+#   SELL:        "R2" (R3 takes over above R2), "R1",
+#                "R1R2" R1 first try, R2 second try (AJ, 28 Dec: the mirror of S1S2 — once price
+#                       reaches R2 the R1 setup is dropped and R2 is the level for the rest of the day;
+#                       R3 takes over above R2 as with the R2 setting), or "OFF"
 # A change applies to the next setup: a setup still forming restarts on the new level, an open
 # trade keeps its entry, SL and targets. After an SL the one re-entry uses the same level.
 ENTRY_LEVEL_CHOICES = {"CE": ("S1", "S2", "S1S2", "OFF"), "PE": ("S1", "S2", "S1S2", "OFF"),
-                       "SELL": ("R2", "R1", "OFF")}
+                       "SELL": ("R2", "R1", "R1R2", "OFF")}
 # SELL is Off (and every SELL strike hidden) until it is switched on in Entry levels (AJ, 20 Dec).
 ENTRY_LEVELS_DEFAULT = {"CE": "S1", "PE": "S1", "SELL": "OFF"}
 ENTRY_LEVELS_VERSION = 2      # files written before v2 had SELL on by default: they start with SELL Off
@@ -1374,6 +1377,35 @@ class StrategyStrikeState:
             # its way to R3 (same sweep / rejection / confirmation candle / retest / entry rules).
             # With the R1 setting, R1 is the only sell level.
             sell_r1 = (_slvl == "R1")
+            # R1 first (R1R2, the mirror of S1S2): the first sell try is at R1 with the same structure,
+            # until R2 is reached today (day high or LTP within R2 - 1%). From then on R2 is the level
+            # (second try); a half-formed R1 setup is dropped. Needs R1 above P and R2 above R1.
+            if _slvl == "R1R2" and r2 > r1 > p > 0:
+                r2_band = r2 * 0.99
+                r2_touched = (ltp >= r2_band) or (valid_high >= r2_band > 0)
+                r1_running = (self.trigger_level == "R1" and self.state not in ("WAITING", "CONFIRMED_SELL"))
+                if r1_running:
+                    if r2_touched:
+                        print(f"[R1 FIRST] {self.opt_type} {self.strike} {self.expiry} {now.strftime('%H:%M:%S')}: "
+                              f"R2 {r2:.2f} reached (LTP {ltp:.2f}, high {valid_high:.2f}) — R1 setup dropped, R2 is the second try")
+                        self.state = "WAITING"
+                        self.trigger_level = "R2"
+                        self.hh = 0.0
+                        self.retest_done = False
+                        self.retest_low = self.retest_high = 0.0
+                        self.conf_high = self.conf_low = 0.0
+                        self.sweep_bucket = -1
+                        self.frozen_r1 = 0.0
+                        self.frozen_pivots = {}
+                    else:
+                        sell_r1 = True           # an R1 setup is already running: stay on it
+                elif self.state == "WAITING":
+                    self.frozen_r1 = 0.0
+                    if not r2_touched:
+                        sell_r1 = True           # R1 is the first try
+                        self.trigger_level = "R1"  # dashboard shows the R1 plan while waiting
+                    else:
+                        self.trigger_level = "R2"
             use_r3 = False
             if not sell_r1 and r3 > r2 > 0:
                 if self.state == "WAITING":
@@ -2299,6 +2331,51 @@ def price_tick(symbol: str = "", exchange: str = "") -> float:
     return 0.05
 
 
+_TICK_BY_TOKEN = {"src": None, "map": {}}
+
+
+def contract_tick(token="", symbol: str = "", exchange: str = "") -> float:
+    """The contract's own price tick from the instrument list (Angel gives it in paise: 5.0 = 0.05,
+    Crude Oil options 10.0 = 0.10). Falls back to price_tick() when the token is not in the list."""
+    tok = str(token or "").strip()
+    if tok:
+        try:
+            df = Session.scrip_df
+            if df is not None and _TICK_BY_TOKEN["src"] is not df:
+                mp = {}
+                if "tick_size" in df.columns and "token" in df.columns:
+                    for t, v in zip(df["token"].astype(str), df["tick_size"]):
+                        try:
+                            tk = float(v or 0) / 100.0
+                        except (TypeError, ValueError):
+                            continue
+                        if tk > 0:
+                            mp[t] = round(tk, 4)
+                _TICK_BY_TOKEN.update(src=df, map=mp)
+            tk = _TICK_BY_TOKEN["map"].get(tok)
+            if tk:
+                return tk
+        except Exception:
+            pass
+    return price_tick(symbol, exchange)
+
+
+PIVOT_KEYS = ("P", "R1", "R2", "R3", "S1", "S2", "S3")
+
+
+def tick_levels(piv: dict, tick: float) -> dict:
+    """The pivot levels on the contract's tick (prices that can really trade). The exact levels
+    (as TradingView draws them) stay under 'raw'; calling it again rounds from 'raw'."""
+    if not piv:
+        return piv
+    raw = dict(piv.get("raw") or {k: piv[k] for k in PIVOT_KEYS if k in piv})
+    out = dict(piv)
+    for k, v in raw.items():
+        out[k] = tick_px(v, tick=tick) if _safe_float(v) > 0 else v
+    out["raw"], out["tick"] = raw, tick
+    return out
+
+
 def tick_px(px, symbol: str = "", exchange: str = "", tick: float = 0.0) -> float:
     """A price rounded to the nearest valid tick (0.05, Crude 0.10), so every entry, SL and target
     the strategy works out is a price the broker accepts. 0 / blank stays 0."""
@@ -2514,7 +2591,7 @@ class LiveOrderManager:
             try:
                 for t in list(feed.forward_tracker.active_trades.values()):
                     if t.get('Trade_ID') == trade_id:
-                        t['SL'] = tick_px(sl, t.get('Symbol', ''), t.get('Exchange', ''))
+                        t['SL'] = tick_px(sl, tick=contract_tick(t.get('Token', ''), t.get('Symbol', ''), t.get('Exchange', '')))
             except Exception as e:
                 print(f"[ORDERS] Could not update the forward-test SL for {trade_id}: {e}")
         return ok, msg
@@ -3161,7 +3238,7 @@ class ForwardTestTracker:
         if closed_key in self._closed_keys_today:
             return None   # same direction already had SL/target close today — no re-entry
         # Entry, SL and targets on the exchange tick (0.05; Crude 0.10): these are the order prices
-        _tk = price_tick(symbol, exchange)
+        _tk = contract_tick(token, symbol, exchange)
         entry_price, sl, t1, t2, t3, t4, t5 = (tick_px(v, tick=_tk) for v in (entry_price, sl, t1, t2, t3, t4, t5))
         # A BUY needs its SL below the entry, a SELL above it — otherwise the trade would
         # close on the very next tick (stale/trailed SL carried into a new entry).
@@ -3475,7 +3552,7 @@ class ForwardTestTracker:
     def set_initial_sl(self, trade, sl):
         """Give an open trade a new entry SL (the LL), keeping a trailed SL that is already higher."""
         old = _safe_float(trade.get('Initial_SL') or trade.get('SL', 0))
-        sl = tick_px(sl, trade.get('Symbol', ''), trade.get('Exchange', ''))
+        sl = tick_px(sl, tick=contract_tick(trade.get('Token', ''), trade.get('Symbol', ''), trade.get('Exchange', '')))
         trade['Initial_SL'] = sl
         if _safe_float(trade.get('SL', 0)) <= old + 0.001:      # not trailed past the old SL
             trade['SL'] = sl
@@ -5466,7 +5543,10 @@ class FeedEngine:
 
     def _store_strike_pivot(self, s_info: dict, nearest_expiry: str):
         """Index one strike's levels by token and (type, strike, expiry). The short (type, strike)
-        key is kept for the nearest expiry only, so one expiry's levels never show under another."""
+        key is kept for the nearest expiry only, so one expiry's levels never show under another.
+        The levels are kept on the contract's tick, so the screen, the entry / SL / target checks,
+        the trade record and the order all use the same tradable price (exact levels under 'raw')."""
+        s_info = tick_levels(s_info, contract_tick(s_info.get("token"), s_info.get("symbol", ""), self.exchange))
         self.strike_pivots[str(s_info["token"])] = s_info
         if s_info.get("expiry"):
             self.strike_pivots[(s_info["opt_type"], s_info["strike"], s_info["expiry"])] = s_info
@@ -5876,7 +5956,8 @@ class FeedEngine:
             # Merge with what is already saved for this session (all expiries are kept, by token)
             cd = read_json_file(cache_file)
             existing = cd.get("strikes", {}) if (cd.get("basis_key") == basis_key and cd.get("symbol") == symbol) else {}
-            existing.update(mapped)
+            mapped = {t: tick_levels(v, contract_tick(t, v.get("symbol", ""), self.exchange)) for t, v in mapped.items()}
+            existing.update(mapped)     # levels on each contract's tick; exact ones under 'raw'
             existing = drop_expired(existing, level_date)   # contracts expired before this session
             try:
                 write_json_file(cache_file, {
@@ -8173,6 +8254,7 @@ class FeedEngine:
                     # ── Assemble Paired Watch Items (BUY + SELL) ──
                     if opt_piv and ltp > 0:
                         tok_meta = self.token_to_meta.get(token, {})
+                        _ctk = contract_tick(token, symbol, self.exchange)   # this contract's tick
                         is_15m_focus = (strike in daily_focus.get("all_15m", []))
                         is_1h_focus  = (strike in daily_focus.get("all_1h", []))
                         strike_tag = ""
@@ -8249,22 +8331,22 @@ class FeedEngine:
                             "trade_status": st_buy.trade_status,
                             "ll":           eff_ll,
                             "hh":           hh_buy,
-                            "sl":           tick_px(calc_sl_b, symbol, self.exchange),
-                            "entry_sl":     tick_px(st_buy.entry_sl, symbol, self.exchange),
-                            "entry_price":  tick_px(calc_ep_b, symbol, self.exchange),
-                            "targets":      [tick_px(v, symbol, self.exchange) for v in tgts_b],
-                            "target":       tick_px(tgts_b[0], symbol, self.exchange) if tgts_b else 0.0,
-                            "t1":           tick_px(tgts_b[0], symbol, self.exchange) if len(tgts_b) > 0 else 0.0,
-                            "t2":           tick_px(tgts_b[1], symbol, self.exchange) if len(tgts_b) > 1 else 0.0,
-                            "t3":           tick_px(tgts_b[2], symbol, self.exchange) if len(tgts_b) > 2 else 0.0,
-                            "t4":           tick_px(tgts_b[3], symbol, self.exchange) if len(tgts_b) > 3 else 0.0,
+                            "sl":           tick_px(calc_sl_b, tick=_ctk),
+                            "entry_sl":     tick_px(st_buy.entry_sl, tick=_ctk),
+                            "entry_price":  tick_px(calc_ep_b, tick=_ctk),
+                            "targets":      [tick_px(v, tick=_ctk) for v in tgts_b],
+                            "target":       tick_px(tgts_b[0], tick=_ctk) if tgts_b else 0.0,
+                            "t1":           tick_px(tgts_b[0], tick=_ctk) if len(tgts_b) > 0 else 0.0,
+                            "t2":           tick_px(tgts_b[1], tick=_ctk) if len(tgts_b) > 1 else 0.0,
+                            "t3":           tick_px(tgts_b[2], tick=_ctk) if len(tgts_b) > 2 else 0.0,
+                            "t4":           tick_px(tgts_b[3], tick=_ctk) if len(tgts_b) > 3 else 0.0,
                             "plan_s2":      round(max(opt_piv.get("S2", 0), 0.05), 2),
                             "plan_s1":      round(max(opt_piv.get("S1", 0), 0.05), 2),
                             "plan_p":       round(opt_piv.get("P",  0), 2),
                             "plan_r1":      round(opt_piv.get("R1", 0), 2),
                             "plan_r2":      round(opt_piv.get("R2", 0), 2),
                             "plan_buy_zone":  plan_buy_zone,
-                            "plan_sell_zone": (f"SELL R1={opt_piv.get('R1',0):.1f} | T1:{opt_piv.get('P',0):.1f} S1:{opt_piv.get('S1',0):.1f}" if entry_level("SELL") == "R1" else f"SELL R2={opt_piv.get('R2',0):.1f} | T1:{opt_piv.get('R1',0):.1f} P:{opt_piv.get('P',0):.1f}"),
+                            "plan_sell_zone": (f"SELL R1={opt_piv.get('R1',0):.1f} | T1:{opt_piv.get('P',0):.1f} S1:{opt_piv.get('S1',0):.1f}" if (entry_level("SELL") == "R1" or (entry_level("SELL") == "R1R2" and st_sell.trigger_level != "R2")) else f"SELL R2={opt_piv.get('R2',0):.1f} | T1:{opt_piv.get('R1',0):.1f} P:{opt_piv.get('P',0):.1f}"),
                         }
 
                         # SELL Watch Item (R2 Seller Area)
@@ -8276,7 +8358,7 @@ class FeedEngine:
                         disp_r2_s = round(fp_sell.get('R2', opt_piv['R2']), 2)
                         disp_r3_s = round(fp_sell.get('R3', opt_piv['R3']), 2)
 
-                        calc_ep_s = round(st_sell.entry_price if st_sell.entry_price > 0 else st_sell.conf_low if st_sell.conf_low > 0 else (disp_r2_s if disp_r2_s > 1.0 else disp_r1_s), 2)
+                        calc_ep_s = round(st_sell.entry_price if st_sell.entry_price > 0 else st_sell.conf_low if st_sell.conf_low > 0 else (disp_r1_s if (st_sell.trigger_level == "R1" or disp_r2_s <= 1.0) else disp_r2_s), 2)
                         if st_sell.sl > 0:
                             calc_sl_s = round(st_sell.sl, 2)
                         elif st_sell.trade_status in OPEN_TRADE_STATUSES or "REJECT" in st_sell.state or "CONFIRMED_SELL" in st_sell.state:
@@ -8313,22 +8395,22 @@ class FeedEngine:
                             "trade_status": st_sell.trade_status,
                             "ll":           ll_sell,
                             "hh":           eff_hh,
-                            "sl":           tick_px(calc_sl_s, symbol, self.exchange),
-                            "entry_sl":     tick_px(st_sell.entry_sl, symbol, self.exchange),
-                            "entry_price":  tick_px(calc_ep_s, symbol, self.exchange),
-                            "targets":      [tick_px(v, symbol, self.exchange) for v in tgts_s],
-                            "target":       tick_px(tgts_s[0], symbol, self.exchange) if tgts_s else 0.0,
-                            "t1":           tick_px(tgts_s[0], symbol, self.exchange) if len(tgts_s) > 0 else 0.0,
-                            "t2":           tick_px(tgts_s[1], symbol, self.exchange) if len(tgts_s) > 1 else 0.0,
-                            "t3":           tick_px(tgts_s[2], symbol, self.exchange) if len(tgts_s) > 2 else 0.0,
-                            "t4":           tick_px(tgts_s[3], symbol, self.exchange) if len(tgts_s) > 3 else 0.0,
+                            "sl":           tick_px(calc_sl_s, tick=_ctk),
+                            "entry_sl":     tick_px(st_sell.entry_sl, tick=_ctk),
+                            "entry_price":  tick_px(calc_ep_s, tick=_ctk),
+                            "targets":      [tick_px(v, tick=_ctk) for v in tgts_s],
+                            "target":       tick_px(tgts_s[0], tick=_ctk) if tgts_s else 0.0,
+                            "t1":           tick_px(tgts_s[0], tick=_ctk) if len(tgts_s) > 0 else 0.0,
+                            "t2":           tick_px(tgts_s[1], tick=_ctk) if len(tgts_s) > 1 else 0.0,
+                            "t3":           tick_px(tgts_s[2], tick=_ctk) if len(tgts_s) > 2 else 0.0,
+                            "t4":           tick_px(tgts_s[3], tick=_ctk) if len(tgts_s) > 3 else 0.0,
                             "plan_s2":      round(opt_piv.get("S2", 0), 2),
                             "plan_s1":      round(opt_piv.get("S1", 0), 2),
                             "plan_p":       round(opt_piv.get("P",  0), 2),
                             "plan_r1":      round(opt_piv.get("R1", 0), 2),
                             "plan_r2":      round(opt_piv.get("R2", 0), 2),
                             "plan_buy_zone":  f"BUY S2={opt_piv.get('S2',0):.1f} | T1:{opt_piv.get('S1',0):.1f} P:{opt_piv.get('P',0):.1f}",
-                            "plan_sell_zone": (f"SELL R1={opt_piv.get('R1',0):.1f} | T1:{opt_piv.get('P',0):.1f} S1:{opt_piv.get('S1',0):.1f}" if entry_level("SELL") == "R1" else f"SELL R2={opt_piv.get('R2',0):.1f} | T1:{opt_piv.get('R1',0):.1f} P:{opt_piv.get('P',0):.1f}"),
+                            "plan_sell_zone": (f"SELL R1={opt_piv.get('R1',0):.1f} | T1:{opt_piv.get('P',0):.1f} S1:{opt_piv.get('S1',0):.1f}" if (entry_level("SELL") == "R1" or (entry_level("SELL") == "R1R2" and st_sell.trigger_level != "R2")) else f"SELL R2={opt_piv.get('R2',0):.1f} | T1:{opt_piv.get('R1',0):.1f} P:{opt_piv.get('P',0):.1f}"),
                         }
 
                         all_watch.append(watch_buy)

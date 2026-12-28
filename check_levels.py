@@ -54,7 +54,7 @@ def main():
                "token": tok, "candle_date": day, "app_H": s.get("prev_h"), "app_L": s.get("prev_l"),
                "app_C": s.get("prev_c")}
         for k in ("S3", "S2", "S1", "P", "R1", "R2", "R3"):
-            rec["app_" + k] = s.get(k)
+            rec["app_" + k] = (s.get("raw") or s).get(k)   # exact level (the app trades it on the tick)
         try:
             d = [x for x in dh.daily_candles(tok, _SEG.get("NFO"), "OPTIDX") if x[0] == day]
             if d:

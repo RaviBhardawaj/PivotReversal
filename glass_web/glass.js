@@ -608,7 +608,7 @@ function renderNotes(s) {
 const EL = {
   CE: {name: "CE BUY", tag: "buy", opts: [["S1", "S1"], ["S2", "S2"], ["S1S2", "S1 → S2"], ["OFF", "Off"]]},
   PE: {name: "PE BUY", tag: "buy", opts: [["S1", "S1"], ["S2", "S2"], ["S1S2", "S1 → S2"], ["OFF", "Off"]]},
-  SELL: {name: "SELL (CE & PE)", tag: "sell", opts: [["R2", "R2"], ["R1", "R1"], ["OFF", "Off"]]},
+  SELL: {name: "SELL (CE & PE)", tag: "sell", opts: [["R2", "R2"], ["R1", "R1"], ["R1R2", "R1 → R2"], ["OFF", "Off"]]},
 };
 const EL_RULE = {
   S1: "Sweep of S1 (or within 1%), reclaim, green 5M close above S1, retest, break of its high. SL = LL. Targets P, R1, R2, R3.",
@@ -616,6 +616,7 @@ const EL_RULE = {
   S1S2: "S1 first. Once price reaches S2, the S1 setup is dropped and S2 is the level for the rest of the day.",
   R2: "Sweep of R2, rejection, red 5M close below R2, retest, break of its low. SL = HH. Targets R1, P, S1, S2, S3. R3 takes over above R2.",
   R1: "Same structure at R1. SL = HH. Targets P, S1, S2, S3, S3 − 5%.",
+  R1R2: "R1 first. Once price reaches R2, the R1 setup is dropped and R2 is the level for the rest of the day.",
   OFF: "No new entries on this side.",
 };
 // ── unsaved choices: entry levels and strike zones wait in the save bar until Save (AJ, 28 Dec) ──
@@ -697,7 +698,7 @@ function renderEntryLevels(s) {
   }
   const el = $("el-body");
   if (el.dataset.k !== h) { el.dataset.k = h; el.innerHTML = h; }
-  const lbl = {S1S2: "S1 → S2", OFF: "Off"};
+  const lbl = {S1S2: "S1 → S2", R1R2: "R1 → R2", OFF: "Off"};
   const now = ["CE", "PE", "SELL"].map((k) => `${k === "SELL" ? "SELL" : k + " BUY"} <b>${esc(lbl[cur[k]] || cur[k] || "--")}</b>`).join(" · ");
   if ($("el-now").innerHTML !== now) $("el-now").innerHTML = now;
 }

@@ -19,6 +19,18 @@ _PRODUCT = {"INTRADAY": "INTRADAY", "CARRY": "MARGIN"}
 _SEG = {"NFO": "NSE_FNO", "BFO": "BSE_FNO", "MCX": "MCX_COMM"}
 
 
+def dhan_tick(v) -> float:
+    """Price tick from Dhan's instrument list (SEM_TICK_SIZE). The list gives it in paise
+    (5.0 = 0.05, 10.0 = 0.10); a value under 1 is read as rupees already. 0 when blank."""
+    try:
+        t = float(str(v).strip() or 0)
+    except (TypeError, ValueError):
+        return 0.0
+    if t <= 0:
+        return 0.0
+    return round(t / 100.0 if t >= 1 else t, 4)
+
+
 def _col(header, *names):
     """Index of the first matching column name (case-insensitive), or -1."""
     up = [h.strip().upper() for h in header]
@@ -48,7 +60,7 @@ class DhanAdapter(BrokerAdapter):
         self.token_file = os.path.join(self.token_dir, ".dhan_token")
         self.token_json_file = os.path.join(self.token_dir, "dhan_token.json")
         self.config_json_file = os.path.join(cache_dir, "config.json")
-        self._index = None          # {(UNDERLYING, 'YYYY-MM-DD', strike, 'CE'): (security_id, lot)}
+        self._index = None          # {(UNDERLYING, 'YYYY-MM-DD', strike, 'CE'): (security_id, lot, tick)}
         self._http = requests.Session()
         
         # High-performance connection pooling for low latency (<50ms execution)
@@ -594,6 +606,7 @@ class DhanAdapter(BrokerAdapter):
                 c_stk  = _col(h, "SEM_STRIKE_PRICE", "STRIKE_PRICE")
                 c_opt  = _col(h, "SEM_OPTION_TYPE", "OPTION_TYPE")
                 c_lot  = _col(h, "SEM_LOT_UNITS", "LOT_SIZE")
+                c_tick = _col(h, "SEM_TICK_SIZE", "TICK_SIZE")
                 if min(c_inst, c_id, c_exp, c_stk, c_opt, c_lot) < 0 or (c_sym < 0 and c_und < 0):
                     raise ValueError("unexpected columns")
                 for row in rd:
@@ -604,7 +617,8 @@ class DhanAdapter(BrokerAdapter):
                         if keep and und not in keep:
                             continue
                         key = (und, row[c_exp].strip()[:10], round(float(row[c_stk]), 2), row[c_opt].strip().upper())
-                        idx[key] = (row[c_id].strip(), int(float(row[c_lot])))
+                        idx[key] = (row[c_id].strip(), int(float(row[c_lot])),
+                                    dhan_tick(row[c_tick]) if c_tick >= 0 else 0.0)
                     except Exception:
                         continue
         except Exception as e:
@@ -621,7 +635,11 @@ class DhanAdapter(BrokerAdapter):
             exp = datetime.strptime(str(inst.get("expiry", "")).upper(), "%d%b%Y").strftime("%Y-%m-%d")
             hit = self._index.get((str(inst["symbol"]).upper(), exp, round(float(inst["strike"]), 2), inst["opt_type"]))
             if hit:
-                sid, lot = hit
+                sid, lot, tick = (tuple(hit) + (0.0,))[:3]
+                if tick > 0:
+                    if inst.get("tick") and abs(float(inst["tick"]) - tick) > 1e-9:
+                        self.log(f"[DHAN] Price tick for {inst.get('tsym')}: Dhan {tick}, app {inst['tick']} — orders use Dhan's")
+                    out["tick"] = tick       # the order price is rounded to the tick Dhan accepts
                 if (inst.get("exchange") != "MCX" and inst.get("lot_size") and lot
                         and lot != int(inst["lot_size"])):
                     raise BrokerError(f"Dhan lot size {lot} differs from Angel {inst['lot_size']} for {inst.get('tsym')}")

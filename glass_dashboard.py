@@ -793,14 +793,14 @@ class GlassDashboard:
         return {"ok": True, "strike_zones": new, "message": f"Strike zones saved: {msg}. The running scanner picks the new strikes within seconds."}
 
     def entry_levels(self, body):
-        """Entry level per side (CE / PE BUY: S1, S2, S1S2, OFF; SELL: R2, R1, OFF). Applies to the next setup."""
+        """Entry level per side (CE / PE BUY: S1, S2, S1S2, OFF; SELL: R2, R1, R1R2, OFF). Applies to the next setup."""
         m = self.m
         want = {k: v for k, v in (body or {}).items() if k in m.ENTRY_LEVEL_CHOICES}
         bad = {k: v for k, v in want.items() if str(v).upper() not in m.ENTRY_LEVEL_CHOICES[k]}
         if bad:
             return {"ok": False, "error": f"Unknown entry level: {bad}"}
         new = m.set_entry_levels(want)
-        names = {"S1S2": "S1 then S2", "OFF": "off"}
+        names = {"S1S2": "S1 then S2", "R1R2": "R1 then R2", "OFF": "off"}
         msg = " · ".join(f"{k} {'BUY' if k != 'SELL' else ''} {names.get(v, v)}".replace("  ", " ") for k, v in new.items())
         return {"ok": True, "entry_levels": new, "message": f"Entry levels saved: {msg}. Applies from the next setup."}
 

@@ -60,6 +60,7 @@ class FutureRow:
         self.tracker.paper_only = True                     # TEST only: never an order
         self.tracker.set_allowed_expiries([contract["expiry"]])
         self.piv, self.piv_src, self.piv_day, self.piv_at, self.piv_err = None, "", "", 0.0, ""
+        self.raw = None              # exact pivots (self.piv: the same on the future's tick)
         self.tpiv, self.off, self.bands = None, 0.0, ""
         self.live = {}
         self.prev_close = 0.0
@@ -69,16 +70,22 @@ class FutureRow:
         self.new_states(datetime.now())
 
     def set_levels(self, piv, bands):
-        """The future's levels, and the same levels in the setups' price space (futures_watch.level_offset)."""
-        self.piv, self.bands = piv, bands
-        self.off = fw.level_offset(piv, bands)
-        self.tpiv = {k: (round(v - self.off, 4) if k in self.m.StrategyStrikeState._LOCK_KEYS else v) for k, v in piv.items()}
+        """The future's levels on its own price tick (prices that can really trade; the exact levels
+        stay in self.raw), and the same levels in the setups' price space (futures_watch.level_offset).
+        The offset is a whole number of ticks, so a level moved into the setups' space and back stays
+        on the tick."""
+        tick = self.c.get("tick") or 0.05
+        self.raw, self.bands = dict(piv), bands
+        self.piv = {k: v for k, v in self.m.tick_levels(piv, tick).items() if k not in ("raw", "tick")}
+        self.off = round(round(fw.level_offset(piv, bands) / tick) * tick, 4)
+        self.tpiv = {k: (round(v - self.off, 4) if k in self.m.StrategyStrikeState._LOCK_KEYS else v)
+                     for k, v in self.piv.items()}
 
     def to_setup(self, px):
         return round(px - self.off, 4) if px else 0.0
 
     def to_price(self, v):
-        return round(v + self.off, 2) if v else 0.0
+        return self.m.tick_px(v + self.off, tick=self.c.get("tick") or 0.05) if v else 0.0
 
     def new_states(self, now):
         """Fresh BUY / SELL setups (start, a new day): each picks up today's trade from the tracker."""
@@ -156,7 +163,7 @@ class FuturesLab:
             for s in want:
                 r = self.rows.get(s)
                 if r and r.piv and r.bands != self.watch["bands"]:
-                    r.set_levels(r.piv, self.watch["bands"])    # a running setup restarts on the new bands
+                    r.set_levels(r.raw, self.watch["bands"])    # a running setup restarts on the new bands
                 if r and r.c["expiry_date"] > today.isoformat():
                     continue
                 c, why = self.contract_for(s)
@@ -299,7 +306,7 @@ class FuturesLab:
                     continue
                 piv = self.m.calc_fib_pivots(float(c[2]), float(c[3]), float(c[4]))   # as TradingView draws them
                 with self.lock:
-                    changed = r.piv != piv
+                    changed = r.raw != piv
                     r.set_levels(piv, self.watch["bands"])
                     r.piv_src, r.piv_day, r.piv_err = src, str(c[0]), ""
                 if changed:

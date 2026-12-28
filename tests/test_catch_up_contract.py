@@ -72,7 +72,7 @@ def bar(h, m, o, hi, lo, c):
 up = [bar(9, 0, 230, 232, 220, 222), bar(10, 0, 222, 223, 200, 201), bar(10, 5, 201, 202, S1 - 3, S1 - 1),
       bar(10, 6, S1 - 1, S1 + 1.5, S1 - 1.5, S1 + 1), bar(10, 7, S1 + 1, S1 + 4, S1, S1 + 3)] + \
      [bar(11, i, S1 + 10 + i, S1 + 12 + i, S1 + 9 + i, S1 + 11 + i) for i in range(30)]
-flat = [bar(10, i, 260, 262, 258, 261) for i in range(30)]
+flat = [bar(9 + i // 60, i % 60, 260, 262, 258, 261) for i in range(0, 90)]
 fb = lambda s, e, k, o, d, tok, ex: up if k == 7550 else flat
 # not on the watchlist, no levels in the app: levels given by hand (P + S1)
 r = f.catch_up_contract("CRUDEOIL", "CE", 7550, EXP, levels={"P": P, "S1": S1}, now=NOW, fetch_bars=fb)
@@ -85,5 +85,36 @@ r3 = f.catch_up_contract("CRUDEOIL", "CE", 7900, EXP, levels={"P": P, "S1": S1},
 check(r3["result"] == "none" and "no setup fired" in r3["why"], f"never at S1: no trade, reason given ({r3['why'][:80]})")
 r4 = f.catch_up_contract("CRUDEOIL", "CE", 7950, EXP, now=NOW, fetch_bars=fb)
 check(r4["result"] == "skip" and "no levels" in r4["why"], "no levels and none given: skipped with the reason")
+
+# a full Crude day replayed at 14:04 after a restart: S1 touched at 09:40, then up through P and R1
+from datetime import datetime as _dt
+NOW2 = _dt(2026, 12, 21, 14, 4)
+app.datetime = type("FD2", (_dt,), {"now": classmethod(lambda c, tz=None: NOW2)})
+day = [bar(9, i, 230, 231, 228, 229) for i in range(0, 40)]
+day += [bar(9, 40, 229, 229, S1 - 2, S1 - 1), bar(9, 41, S1 - 1, S1 + 1.5, S1 - 1.5, S1 + 1),
+        bar(9, 42, S1 + 1, S1 + 4, S1, S1 + 3)]
+day += [bar(10 + i // 60, i % 60, S1 + 5 + i * 0.5, S1 + 6 + i * 0.5, S1 + 4 + i * 0.5, S1 + 5.5 + i * 0.5)
+        for i in range(0, 240)]
+fd = lambda s, e, k, o, d, tok, ex: day
+r5 = f.catch_up_contract("CRUDEOIL", "CE", 7700, EXP, levels={"P": P, "S1": S1}, now=NOW2, fetch_bars=fd)
+t5 = r5.get("trade") or {}
+check(r5["result"] in ("added", "closed") and t5.get("Entry_Time", "").startswith("09:4"),
+      f"full day after a mid-day restart: entry at its real time 09:4x ({r5['result']} {t5.get('Entry_Time')})")
+live5 = [t for t in f.forward_tracker.get_active_trades() if int(float(t["Strike"])) == 7700]
+check(r5["result"] == "closed" or (live5 and int(live5[0].get("Target_Hit", 0) or 0) >= 1),
+      f"targets already reached are booked ({r5['result']}, hit {live5[0].get('Target_Hit') if live5 else '-'})")
+# candles that start late (one bar at 14:03): not replayed, the reason says why
+r6 = f.catch_up_contract("CRUDEOIL", "CE", 7650, EXP, levels={"P": P, "S1": S1}, now=NOW2,
+                         fetch_bars=lambda *a: [bar(14, 3, 300, 301, 299, 300)])
+check(r6["result"] == "skip" and "start at 14:03" in r6["why"], f"one late candle: not replayed ({r6['why'][:70]})")
+# option_minute_bars: Dhan gives one late candle, Angel the whole day -> the whole day
+app.dhan_minute_bars = lambda *a, **k: [bar(14, 3, 300, 301, 299, 300)]
+app._angel_candle_rows = lambda params: [[b[0].strftime("%Y-%m-%dT%H:%M:%S+05:30"), b[1], b[2], b[3], b[4]] for b in day]
+got = app.option_minute_bars("CRUDEOIL", EXP, 7700, "CE", "2026-12-21", token="5", exch="MCX", now=NOW2)
+check(len(got) == len(day) and got[0][0].strftime("%H:%M") == "09:00", f"late Dhan candles: Angel's whole day used ({len(got)})")
+def _no(params): raise RuntimeError("down")
+app._angel_candle_rows = _no
+got2 = app.option_minute_bars("CRUDEOIL", EXP, 7700, "CE", "2026-12-21", token="5", exch="MCX", now=NOW2)
+check(len(got2) == 1, "Angel down: Dhan's part is returned (and the catch-up refuses it)")
 print("PASS" if not fails else f"FAIL {fails}")
 sys.exit(1 if fails else 0)

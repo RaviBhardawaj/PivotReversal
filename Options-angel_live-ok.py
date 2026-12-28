@@ -4362,7 +4362,9 @@ def dhan_minute_bars(symbol, expiry, strike, opt_type, day):
     inst = ad.resolve({"symbol": symbol, "expiry": expiry, "strike": strike, "opt_type": opt_type,
                        "exchange": exch, "tsym": f"{symbol} {expiry} {strike} {opt_type}"})
     try:
-        return ad.intraday_bars(inst["inst_id"], day, inst["segment"])
+        # MCX (Crude Oil) options are "OPTFUT" at Dhan, index options "OPTIDX" (AJ, 28 Dec)
+        return ad.intraday_bars(inst["inst_id"], day, inst["segment"],
+                                "OPTFUT" if inst.get("segment") == "MCX_COMM" else "OPTIDX")
     except Exception as e:
         if any(k in str(e).upper() for k in ("DH-901", "DH-902", " 401", "INVALID", "EXPIRED")):
             _DHAN_DATA["ad"] = None
@@ -4639,15 +4641,23 @@ def option_minute_bars(symbol, expiry, strike, opt_type, day, token="", exch=Non
     """Today's 1-minute candles of one option, from the session open: Dhan first, Angel One
     (by exchange token) as the backup. [(datetime, o, h, l, c), ...] oldest first."""
     errs = []
+    exch = exch or get_symbol_exchange(symbol)
+    st = session_times(exch)
+    late = _t_add(st["open"], 60)
+    dhan = []
     try:
         bars = dhan_minute_bars(symbol, expiry, strike, opt_type, day)
-        if bars:
-            return [(t.replace(tzinfo=None) if getattr(t, "tzinfo", None) else t, o, h, l, c) for t, o, h, l, c in bars]
+        dhan = [(t.replace(tzinfo=None) if getattr(t, "tzinfo", None) else t, o, h, l, c) for t, o, h, l, c in (bars or [])]
+        # a whole session only (AJ, 28 Dec: Crude came back with one candle, so the catch-up never
+        # saw the morning): candles that start well after the open are not used when Angel One
+        # has the day; otherwise they are, and the caller sees where they start
+        if dhan and dhan[0][0].time() <= late:
+            return dhan
+        if dhan:
+            errs.append(f"Dhan: candles start at {dhan[0][0]:%H:%M}, not at the open {hhmm(st['open'])}")
     except Exception as e:
         errs.append(f"Dhan: {e}")
     if token:
-        exch = exch or get_symbol_exchange(symbol)
-        st = session_times(exch)
         to = (now or datetime.now()).strftime("%H:%M") if day == datetime.now().strftime("%Y-%m-%d") else hhmm(st["close"])
         params = {"exchange": exch, "symboltoken": str(token), "interval": "ONE_MINUTE",
                   "fromdate": f"{day} {hhmm(st['open'])}", "todate": f"{day} {to}"}
@@ -4658,10 +4668,13 @@ def option_minute_bars(symbol, expiry, strike, opt_type, day, token="", exch=Non
                     out.append((datetime.strptime(r[0][:19], "%Y-%m-%dT%H:%M:%S"),) + tuple(r[1:5]))
                 except ValueError:
                     continue
-            if out:
+            if out and (not dhan or len(out) > len(dhan)):
                 return sorted(out)
         except Exception as e:
             errs.append(f"Angel: {e}")
+    if dhan:
+        print(f"[1-MIN] {opt_type} {strike} {expiry}: only part of the day ({'; '.join(errs)[:160]})")
+        return dhan
     if errs:
         raise RuntimeError("; ".join(errs))
     return []
@@ -6552,6 +6565,10 @@ class FeedEngine:
                 if 0 < ll_sl < e0 and (not widen or ll_sl < cur0 - 0.001):
                     tracker.set_initial_sl(redo, ll_sl)
                 continue
+            if bars and bars[0][0].time() > _t_add(o_t, 60) and now.time() > _t_add(o_t, 75):
+                catch_up_log(f"[CATCH-UP] {opt} {stk} {exp}: ⚠️ the 1-min candles start at {bars[0][0]:%H:%M}, "
+                             f"not at the open {hhmm(o_t)}: not replayed (the morning is missing)")
+                continue
             if not bars:
                 # no candles: a strike whose live price is above its entry level still joins
                 ltp = _safe_float((self.live_data.get(str(tok)) or {}).get("ltp", 0))
@@ -6678,6 +6695,9 @@ class FeedEngine:
         bars = [b for b in (bars or []) if b[0].strftime("%Y-%m-%d") == day and o_t <= b[0].time() and b[0] <= now]
         if not bars:
             return {"result": "skip", "why": "no 1-min candles today"}
+        if bars[0][0].time() > _t_add(o_t, 60) and now.time() > _t_add(o_t, 75):
+            return {"result": "skip", "why": f"the 1-min candles start at {bars[0][0]:%H:%M}, not at the open "
+                                             f"{hhmm(o_t)} (the morning is missing): not replayed"}
         st = StrategyStrikeState(opt, stk, expiry=exp, mode="BUY")
         dh = dl = 0.0
         fire_i, fire_px, steps, last = None, 0.0, [], st.state
@@ -9625,7 +9645,14 @@ class ControlPanel:
 
         # ── Ensure only strategy-required focus strikes are present in watch ──
         needed_focus_set = {(ot, stk) for ot, stk, _, _, _ in needed_focus}
-        watch = [w for w in watch if (w.get("type"), w.get("strike")) in needed_focus_set]
+        # a strike with an open trade always stays on the watchlist, also when it is not one of
+        # today's zone strikes (AJ, 28 Dec: a CAUGHT UP Crude CE was saved but not shown)
+        try:
+            for _t in feed.forward_tracker.get_active_trades():
+                needed_focus_set.add((_t.get("Type"), int(_safe_float(_t.get("Strike", 0)))))
+        except Exception:
+            pass
+        watch = [w for w in watch if (w.get("type"), int(_safe_float(w.get("strike", 0)))) in needed_focus_set]
         existing_keys = {(w.get("type"), w.get("strike"), w.get("expiry", "-")) for w in watch}
 
         curr_exp = (self.expiry_var.get() or "").strip()

@@ -10319,7 +10319,7 @@ class ControlPanel:
             expiries_to_load.append(next_exp)
         self._apply_expiry_gate()
 
-        self._set_status("Connecting & setting up Google Sheet...")
+        self._set_status("Connecting to live prices...")
         for b in getattr(self, "_start_buttons", [self.start_btn]):
             b.config(state="disabled", bg="#21262d", fg="#8b949e")
         feed.running = True
@@ -10329,33 +10329,35 @@ class ControlPanel:
         def _run():
             try:
                 print(f"[START] Preparing tokens for {exch}/{symbol}/{expiries_to_load}...")
+                self.root.after(0, lambda: self._set_status("Loading strikes and their levels..."))
+                _t_prep = time.time()
                 filter_df, atm, step = feed.prepare(exch, symbol, expiries_to_load, n)
+                print(f"[START] Strikes and levels ready in {time.time() - _t_prep:.0f}s")
+                self.root.after(0, lambda: self._set_status("Connecting to live prices..."))
                 strikes = sorted(set(filter_df["strike"].astype(float).div(100).astype(int)))
                 print(f"[START] Got {len(strikes)} strikes, ATM~{atm}")
 
                 _el = get_entry_levels()
                 print(f"[START] Entry levels: CE BUY {_el['CE']} | PE BUY {_el['PE']} | SELL {_el['SELL']} "
                       f"(change them on the glass dashboard)")
-                print("[START] Setting up Google Sheet...")
-                try:
-                    feed.setup_sheet(symbol, strikes)
-                    print("[START] Sheet setup done, starting WebSocket...")
-                except Exception as _sheet_err:
-                    # Google unreachable must never stop the price feed: start the WebSocket
-                    # now and keep retrying the Sheet in the background.
-                    print(f"[START] Google Sheet unavailable ({str(_sheet_err)[:120]}); "
-                          "starting the live feed without it, retrying every 60s")
-                    def _retry_sheet(sym=symbol, stks=strikes):
-                        while feed.running and feed.ws is None:
-                            time.sleep(60)
+                # Live prices first (AJ, 28 Dec): the Google Sheet connects in the background,
+                # so a slow or unreachable Google never holds up the prices or the entries.
+                print("[START] Starting the live prices; the Google Sheet connects in the background...")
+                def _sheet_bg(sym=symbol, stks=strikes):
+                    t0 = time.time()
+                    while feed.running:
+                        try:
+                            feed.setup_sheet(sym, stks)
+                            print(f"[SHEET] Google Sheet ready ({time.time() - t0:.0f}s)")
+                            return
+                        except Exception as _sheet_err:
+                            print(f"[SHEET] Google Sheet unavailable ({str(_sheet_err)[:120]}); "
+                                  "the live feed runs without it, retrying in 60s")
+                        for _ in range(60):
                             if not feed.running:
                                 return
-                            try:
-                                feed.setup_sheet(sym, stks)
-                                print("[SHEET] Google Sheet connected again")
-                            except Exception as _re:
-                                print(f"[SHEET] Still can't reach Google ({str(_re)[:80]}); retrying in 60s")
-                    threading.Thread(target=_retry_sheet, daemon=True).start()
+                            time.sleep(1)
+                threading.Thread(target=_sheet_bg, name="sheet-setup", daemon=True).start()
 
                 feed.start_ws()
                 print("[START] WebSocket connecting...")

@@ -103,7 +103,7 @@ assert "Invalid TOTP" in " ".join(logs) and "next try" in err, (logs, err)
 print("E refused login: logged, reason in the error, one try per 2 min: OK")
 
 # F: after the pause it tries again by itself and recovers
-e._relogin_at -= 121
+e._relogin_at -= DhanAdapter.RELOGIN_PAUSE_S + 1
 e._http = H("GOOD")
 e._new_token = lambda: e._persist_token("GOOD")
 assert e.funds() == 5
@@ -120,4 +120,34 @@ g._new_token = lambda: g._persist_token("OTHER")
 assert g.funds() == 5
 assert any("another computer" in l for l in logs2), logs2
 print("G token cancelled by another login: log names the other computer: OK")
+# H: one PIN + TOTP login at a time for every adapter on the PC (NIFTY, Crude, orders)
+h1 = DhanAdapter(dict(creds), log=lambda *x: None, cache_dir=root)
+h2 = DhanAdapter(dict(creds), log=lambda *x: None, cache_dir=crude)
+assert h1._claim_login() == 0, "first login allowed"
+w = h2._claim_login()
+assert 0 < w <= DhanAdapter.RELOGIN_PAUSE_S, w
+# and the second one's real login path uses the saved token instead of asking Dhan again
+DhanAdapter._shared_token = ""
+open(os.path.join(root, ".dhan_token"), "w").write("SAVED")
+h2._http = H("SAVED")
+import requests as _rq
+_posts = []
+_orig_post = _rq.post
+_rq.post = lambda *a, **k: _posts.append(a) or (_ for _ in ()).throw(AssertionError("no login expected"))
+try:
+    h2._new_token()
+finally:
+    _rq.post = _orig_post
+assert _posts == [], _posts
+# and a refused token in another adapter waits for the same window
+h3 = DhanAdapter(dict(creds), log=lambda *x: None, cache_dir=crude)
+h3._http = H("NEVER")
+t3 = []
+h3._new_token = lambda: t3.append(1)
+try:
+    h3.funds()
+except Exception as ex:
+    assert "next try" in str(ex), ex
+assert t3 == [], t3
+print("H one login at a time for every engine on this PC: OK")
 print("DHAN TOKEN SHARE TESTS PASSED")

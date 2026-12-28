@@ -45,15 +45,41 @@ def rows_of(p):
     return ph.read(p)[1]
 
 
-def run(base, argv, answer, sheet_ok):
+class WS:
+    def __init__(self, title, vals): self.title, self.vals = title, vals
+    def get_all_values(self): return [list(r) for r in self.vals]
+    def delete_rows(self, a, b=None): del self.vals[a - 1:(b or a)]
+
+
+def sheet(extra_dec=False):
+    buy = [["🟢 BUY TRADES — ALL DAYS"], ["Date", "Entry_Time", "Timeframe", "Symbol", "Type", "Strike", "Entry"]]
+    buy += [["2026-10-05", "10:00:00", "15M", "NIFTY", "CE", "26000", "100"]] * 30
+    buy += [["2026-12-02", "10:00:00", "15M Intraday", "NIFTY", "CE", "26000", "100"]]          # in the file (N_DEC_1)
+    if extra_dec:
+        buy += [["2026-12-10", "11:11:00", "15M Intraday", "NIFTY", "PE", "25000", "90"]]       # only in the Sheet
+    buy += [["my own note", "", "keep me"]]
+    return [WS("BUY Trades", buy),
+            WS("Daily PnL", [["📅 title"], ["Date", "BUY Trades"], ["2026-12-02", "1"], ["2026-10-05", "9"], ["2026-10-06", "9"], ["ALL DAYS", "19"]]),
+            WS("Orders Log", [["Timestamp", "Mode"]] + [["2026-10-03 10:00:00", "PAPER"]] * 5 + [["2026-12-28 10:00:00", "TEST"]]),
+            WS("NIFTY Scanner", [["2026-10-01", "not a trade tab"]]),
+            WS("My notes", [["2026-10-01", "hand-made tab"]])]
+
+
+SHEET = {}
+
+
+def run(base, argv, answer, sheet_ok, extra_dec=False):
     ph.HERE = base
-    calls = []
+    app_py = os.path.join(base, "Options-angel_live-ok.py")
+    if os.path.exists(app_py):
+        os.remove(app_py)
     if sheet_ok:
-        with open(os.path.join(base, "Options-angel_live-ok.py"), "w") as f:
-            f.write("SPREADSHEET_ID='x'\nclass WS:\n    def __init__(s,t,v): s.title=t; s.v=v\n    def get_all_values(s): return s.v\n"
-                    "class SS:\n    def worksheets(s): return [WS('Forward Test',[['a','b'],['1','2']]),WS('BUY Trades',[['h'],['r'],['r']])]\n"
-                    "def get_gspread_client():\n    class C:\n        def open_by_key(s,k): return SS()\n    return C()\n")
-    ph.rewrite_sheet = lambda app, ss, b: calls.append("sheet")
+        SHEET["tabs"] = sheet(extra_dec)
+        with open(app_py, "w") as f:
+            f.write("import tests_sheet\nSPREADSHEET_ID='x'\n"
+                    "def get_gspread_client():\n    class C:\n        def open_by_key(s,k):\n"
+                    "            class SS:\n                def worksheets(s): return tests_sheet.TABS\n            return SS()\n    return C()\n")
+        mod = type(sys)("tests_sheet"); mod.TABS = SHEET["tabs"]; sys.modules["tests_sheet"] = mod
     old = builtins.input
     builtins.input = lambda *_: answer
     out = io.StringIO()
@@ -62,7 +88,7 @@ def run(base, argv, answer, sheet_ok):
             code = ph.main(argv)
     finally:
         builtins.input = old
-    return code, out.getvalue(), calls
+    return code, out.getvalue(), SHEET.get("tabs") if sheet_ok else None
 
 
 base = tempfile.mkdtemp()
@@ -79,7 +105,7 @@ print("A preview: delete / keep / no-date per file, open trades kept: OK")
 
 # B. sheet backup fails -> nothing deleted
 code, out, calls = run(base, [], "DELETE", sheet_ok=False)
-assert code == 2 and "Nothing deleted" in out and not calls, out
+assert code == 2 and "Nothing deleted" in out, out
 assert {p: rows_of(p) for p in before} == before
 print("B failed sheet backup: nothing deleted: OK")
 
@@ -92,27 +118,41 @@ assert code == 2 and "Backup failed" in out and {p: rows_of(p) for p in before} 
 print("C failed file backup: nothing deleted: OK")
 
 # D. anything but DELETE stops
-code, out, calls = run(base, [], "yes", sheet_ok=True)
-assert code == 0 and "Nothing deleted" in out and {p: rows_of(p) for p in before} == before and not calls
+code, out, tabs = run(base, [], "yes", sheet_ok=True)
+assert code == 0 and "Nothing deleted" in out and {p: rows_of(p) for p in before} == before
+assert len(tabs[0].vals) == 34
 print("D answer other than DELETE: nothing deleted: OK")
 
+# D2. the Sheet has a December trade the files lack -> stop, save it, delete nothing
+code, out, tabs = run(base, [], "DELETE", sheet_ok=True, extra_dec=True)
+assert code == 3 and "Nothing deleted" in out and {p: rows_of(p) for p in before} == before and len(tabs[0].vals) == 35, out
+bk = sorted(glob.glob(os.path.join(base, "_backup_prune_*")))[-1]
+only = ph.read(os.path.join(bk, "sheet_only_rows.csv"))
+assert [only[0]] + only[1] == [["BUY Trades", "2026-12-10", "11:11:00", "15M Intraday", "NIFTY", "PE", "25000", "90"]], only
+print("D2 December rows only in the Sheet: stopped, saved, nothing deleted: OK")
+
 # E. DELETE: backup complete and identical, old rows gone, December / open / undated kept, sheet rewritten
-code, out, calls = run(base, [], "DELETE", sheet_ok=True)
-assert code == 0 and calls == ["sheet"], out
+code, out, tabs = run(base, [], "DELETE", sheet_ok=True)
+assert code == 0, out
+t = {w.title: w.vals for w in tabs}
+assert len(t["BUY Trades"]) == 4 and t["BUY Trades"][-1] == ["my own note", "", "keep me"] and t["BUY Trades"][2][0] == "2026-12-02"
+assert [r[0] for r in t["Daily PnL"]] == ["📅 title", "Date", "2026-12-02", "ALL DAYS"]
+assert len(t["Orders Log"]) == 2 and t["NIFTY Scanner"] and t["My notes"] == [["2026-10-01", "hand-made tab"]]
 bk = sorted(glob.glob(os.path.join(base, "_backup_prune_*")))[-1]
 for p, rows in before.items():
     assert rows_of(os.path.join(bk, "files", os.path.relpath(p, base))) == rows, p
-assert rows_of(os.path.join(bk, "sheet", "BUY Trades.csv")) == [["r"], ["r"]]
+_h, _r = ph.read(os.path.join(bk, "sheet", "BUY Trades.csv"))
+assert [_h] + _r == [[c for c in r] for r in sheet()[0].vals]
 assert os.path.isfile(os.path.join(bk, "files", "instances", "CRUDEOIL", "forward_test_trades_open.json"))
 ids = [r[0] for r in rows_of(os.path.join(base, "forward_test_trades.csv"))]
 assert len(ids) == 62 and "N_OLD_OPEN" in ids and "N_NODATE" in ids and not any(i.startswith(("N_OCT", "N_NOV")) for i in ids)
 assert len(rows_of(os.path.join(base, "live_orders_log.csv"))) == 20 and len(rows_of(os.path.join(base, "alerts_history.csv"))) == 7
 assert [r[0] for r in rows_of(os.path.join(base, "instances", "CRUDEOIL", "forward_test_trades.csv"))] == ["C_DEC", "C_OPEN"]
 assert ph.read(os.path.join(base, "forward_test_trades.csv"))[0] == FT
-print("E DELETE: checked backup, only pre-December rows removed, sheet rewritten: OK")
+print("E DELETE: checked backup, only pre-December rows removed in files and in place in the Sheet: OK")
 
 # F. second run: nothing to do
-code, out, calls = run(base, [], "DELETE", sheet_ok=True)
+code, out, _ = run(base, [], "DELETE", sheet_ok=True)
 assert code == 0 and "Nothing older" in out
 # G. the app writing the file mid-run: that file is retried, never overwritten with stale rows
 base2 = tempfile.mkdtemp(); make(base2)

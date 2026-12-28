@@ -12,9 +12,11 @@ Run from the app folder:  python3 prune_history.py                 (keep from 20
 2. Preview: per file, how many rows it deletes and keeps, and any row whose date it can't read.
 3. Deletes only after you type DELETE. Trades the app is still watching (its open-trades file) are always kept, and so is any
    row whose date can't be read (they are listed). Rows are judged by the file's own date column.
-4. Sheet: Daily PnL, BUY Trades, SELL Trades and Orders Log (and the CRUDE ones) are rewritten
-   from the trimmed files. The running app rewrites Forward Test, Daily PnL and BUY / SELL from the
-   same files within a minute, so it can't put the old rows back. Other tabs are not touched.
+4. Sheet: in the trade tabs (Forward Test, Daily PnL, BUY / SELL Trades, Orders Log and their CRUDE
+   copies) only rows dated before the cut-off are deleted, in place; headers, totals, hand-added rows
+   and columns and every other tab stay. It first checks that the Sheet has no December trade the
+   files lack (it stops and saves them if so), because the running app rewrites these tabs from the
+   files: that is also why the app can't put the old rows back.
 Places no orders and needs no broker login.
 """
 import csv
@@ -149,22 +151,67 @@ def sheet_backup(ss, folder):
     return out
 
 
-def rewrite_sheet(app, ss, base):
-    import sheet_rebuild
-    for suffix, d in (("", base), ("CRUDE", os.path.join(base, "instances", "CRUDEOIL"))):
+SHEET_TABS = ("Forward Test", "Daily PnL", "BUY Trades", "SELL Trades", "Orders Log")
+TS = re.compile(r"^(\d{4}-\d{2}-\d{2})")
+
+
+def is_trade_tab(title):
+    t = str(title).strip()
+    return any(t == n or t == f"{n} CRUDE" for n in SHEET_TABS)
+
+
+def row_day(row):
+    """The day of a sheet row: the first of its first three cells that starts with YYYY-MM-DD."""
+    for c in row[:3]:
+        m = TS.match(str(c).strip())
+        if m:
+            return m.group(1)
+    return ""
+
+
+def sheet_plan(tabs, keep_from):
+    """{title: [1-based row numbers to delete]} for the trade tabs only; every other row stays
+    (headers, totals, notes and anything added by hand without an old date)."""
+    out = {}
+    for title, vals in tabs.items():
+        if is_trade_tab(title):
+            out[title] = [i + 1 for i, r in enumerate(vals) if row_day(r) and row_day(r) < keep_from]
+    return out
+
+
+def sheet_only_rows(tabs, base, keep_from):
+    """December (kept-period) BUY / SELL Trades rows in the Sheet that the trade files don't have."""
+    have = set()
+    for _, d in data_dirs(base):
         p = os.path.join(d, "forward_test_trades.csv")
         if os.path.isfile(p):
             with open(p, newline="") as f:
-                sheet_rebuild.write_tabs(app, ss, list(csv.DictReader(f)), suffix)
-        o = os.path.join(d, "live_orders_log.csv")
-        title = f"Orders Log {suffix}" if suffix else "Orders Log"
-        ws = next((x for x in ss.worksheets() if x.title == title), None)
-        if ws and os.path.isfile(o):
-            with open(o, newline="") as f:
-                rows = [r for r in csv.reader(f) if r]
-            ws.clear()
-            ws.update(values=rows, range_name="A1")
-            print(f"  wrote {title}: {len(rows) - 1} rows")
+                for r in csv.DictReader(f):
+                    have.add((r.get("Date", ""), r.get("Entry_Time", ""), str(r.get("Type", "")), str(r.get("Strike", ""))))
+    out = []
+    for title, vals in tabs.items():
+        if not re.match(r"^(BUY|SELL) Trades( CRUDE)?$", str(title).strip()):
+            continue
+        for r in vals:
+            day = row_day(r)
+            if day and day >= keep_from and len(r) > 5 and (r[0], r[1], str(r[4]), str(r[5])) not in have:
+                out.append([title] + list(r))
+    return out
+
+
+def delete_sheet_rows(ss, plan_rows):
+    """Delete the planned rows in place, bottom-up in runs, so nothing else in the tab moves or changes."""
+    for ws in ss.worksheets():
+        rows = sorted(plan_rows.get(ws.title) or [], reverse=True)
+        i = 0
+        while i < len(rows):
+            hi = lo = rows[i]
+            while i + 1 < len(rows) and rows[i + 1] == lo - 1:
+                i += 1; lo = rows[i]
+            ws.delete_rows(lo, hi)
+            i += 1
+        if rows:
+            print(f"  {ws.title}: deleted {len(rows)} old rows")
 
 
 def main(argv):
@@ -200,10 +247,24 @@ def main(argv):
         spec = importlib.util.spec_from_file_location("pivot_app", os.path.join(HERE, "Options-angel_live-ok.py"))
         app = importlib.util.module_from_spec(spec); spec.loader.exec_module(app)
         ss = app.get_gspread_client().open_by_key(app.SPREADSHEET_ID)
-        tabs = sheet_backup(ss, folder)
-        print(f"Backup of the Google Sheet ({len(tabs)} tabs): {os.path.relpath(folder, HERE)}/sheet (checked)")
-        for t, n in tabs.items():
-            print(f"    {t}: {n} rows")
+        counts = sheet_backup(ss, folder)
+        tabs = {ws.title: ws.get_all_values() for ws in ss.worksheets()}
+        print(f"Backup of the Google Sheet ({len(counts)} tabs): {os.path.relpath(folder, HERE)}/sheet (checked)")
+        splan = sheet_plan(tabs, keep_from)
+        print("Google Sheet (old rows deleted in place; other rows, columns and tabs untouched):")
+        for t, rows in splan.items():
+            print(f"    {t:<22} delete {len(rows):>6}  keep {len(tabs[t]) - len(rows):>6}")
+        only = sheet_only_rows(tabs, HERE, keep_from)
+        if only:
+            p = os.path.join(folder, "sheet_only_rows.csv")
+            with open(p, "w", newline="") as f:
+                csv.writer(f).writerows(only)
+            print(f"\n🛑 The Sheet has {len(only)} trade row(s) from {keep_from} on that the trade files don't have\n"
+                  f"   (saved in {os.path.relpath(p, HERE)}). The running app rewrites those tabs from the files,\n"
+                  f"   so they would be lost. Nothing deleted: send that file to Claude to put them in the trade files first.")
+            for r in only[:10]:
+                print("    " + ", ".join(map(str, r[:8])))
+            return 3
     except Exception as e:
         if "--files-only" not in argv:
             print(f"\n🛑 Google Sheet backup failed ({e}). Nothing deleted: the running app would rewrite the\n"
@@ -223,11 +284,11 @@ def main(argv):
     if left:
         print("⚠️  The app kept writing to: " + ", ".join(os.path.relpath(p, HERE) for p in left) + ". Run this again.")
     if ss is not None:
-        print("Rewriting the Google Sheet history tabs from the trimmed files…")
+        print("Deleting the old rows in the Google Sheet…")
         try:
-            rewrite_sheet(app, ss, HERE)
+            delete_sheet_rows(ss, splan)
         except Exception as e:
-            print(f"⚠️  Sheet rewrite: {e}. The running app rewrites the trade tabs from the files within a minute.")
+            print(f"⚠️  Sheet: {e}. The running app rewrites its trade tabs from the trimmed files within a minute.")
     print(f"\nDone. To undo, copy the files back from {os.path.relpath(folder, HERE)}/files.")
     return 0
 

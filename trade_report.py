@@ -27,6 +27,34 @@ TRADES_NAME = "forward_test_trades.csv"
 OPEN_NAME = "forward_test_trades_open.json"
 MCX = {"CRUDEOIL", "CRUDEOILM", "NATURALGAS", "NATGASMINI", "GOLD", "GOLDM", "SILVER", "SILVERM", "COPPER", "ZINC"}
 _CACHE = {}
+# From this day a paper trade is 5 lots: one lot closes at each of T1..T4, the last lot at T5 / its SL
+# (T1 after T4) / square-off. PnL_Pts stays points per lot (the 5 lots' total / 5), so day totals keep
+# the same scale as older one-lot rows. Same rule as lot_state in Options-angel_live-ok.py.
+LOT_EXIT_FROM = "2026-12-29"
+LOTS = 5
+
+
+def lot_info(r, live):
+    """(lots, lots_open, booked lot-points) of a trade row; (1, 0/1, 0) for a one-lot trade."""
+    day = str(r.get("Date") or "")
+    oid = str(r.get("Order_ID") or "").lower()
+    real = bool(oid) and not (oid.startswith(("no order", "backfilled", "removed", "caught up")) or "no broker order" in oid)
+    if day < LOT_EXIT_FROM or real:
+        return 1, (1 if live else 0), 0.0
+    if r.get("Lots") not in (None, "") and r.get("Lots_Open") not in (None, ""):
+        return int(_f(r.get("Lots"), LOTS)), int(_f(r.get("Lots_Open"))), round(_f(r.get("Booked_Pts")), 2)
+    e = _f(r.get("Entry_Price"))
+    buy = str(r.get("Action", "")).upper() != "SELL"
+    ext = _f(r.get("Trade_High") if buy else r.get("Trade_Low"), e)
+    booked, hits = 0.0, 0
+    for i in range(1, LOTS):
+        t = _f(r.get(f"Target_{i}"))
+        if t > 0 and ((ext >= t) if buy else (0 < ext <= t)):
+            hits += 1
+            booked += (t - e) if buy else (e - t)
+        else:
+            break
+    return LOTS, ((LOTS - hits) if live else 0), round(booked, 2)
 
 
 def _f(v, d=0.0):
@@ -111,7 +139,9 @@ def _norm(r, status, folder_symbol, caught, source="APP"):
     if live and px > 0 and entry > 0:
         pts = round((px - entry) if str(r.get("Action", "")).upper() == "BUY" else (entry - px), 2)
     tid = str(r.get("Trade_ID") or "")
+    lots, lots_open, booked = lot_info(r, live)
     return {
+        "lots": lots, "lots_open": lots_open, "booked_lot_pts": booked,
         "id": tid, "date": str(r.get("Date") or ""), "symbol": sym, "exchange": exchange_of(sym),
         "type": str(r.get("Type") or ""), "strike": str(r.get("Strike") or ""),
         "expiry": str(r.get("Expiry") or "") or trade_expiry(tid),

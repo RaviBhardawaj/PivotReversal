@@ -91,4 +91,15 @@ sx = [t for t in r["trades"] if t["symbol"] == "SENSEX"][0]
 assert sx["source"] == "LAB" and sx["exchange"] == "BSE"
 print("D Paper Lab symbols: OK")
 
+# E. 5-lot paper trades from 29 Dec: lots booked at T1..T4 read from the row; older rows stay one lot
+L = {"Date": "2026-12-29", "Action": "BUY", "Entry_Price": 100, "Target_1": 110, "Target_2": 120, "Target_3": 130,
+     "Target_4": 140, "Target_5": 150, "Trade_High": 125, "Trade_Low": 98}
+assert tr.lot_info(L, True) == (5, 3, 30.0)                                   # T1 +10, T2 +20 booked, 3 lots open
+assert tr.lot_info(dict(L, Trade_High=160), False) == (5, 0, 100.0)            # T1..T4 booked; the last lot's exit is in PnL_Pts
+assert tr.lot_info(dict(L, Date="2026-12-28"), True) == (1, 1, 0.0)            # before the switch: one lot
+assert tr.lot_info(dict(L, Order_ID="1234567"), True)[0] == 1                  # a real broker order: one lot
+assert tr.lot_info(dict(L, Action="SELL", Entry_Price=100, Target_1=90, Target_2=80, Trade_Low=85), True) == (5, 4, 10.0)
+assert tr.lot_info(dict(L, Lots=5, Lots_Open=1, Booked_Pts=100), True) == (5, 1, 100.0)   # the engine's own lot fields win
+print("E 5-lot trades: lots open and booked points; older and real-order trades one lot: OK")
+
 print("TRADE REPORT TESTS PASSED")

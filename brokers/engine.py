@@ -247,6 +247,7 @@ class OrderEngine:
         self.broker_name = ""
         self.connected = False
         self.status_msg = "Not connected"
+        self.broker_note = ""     # why orders run in TEST although LIVE was chosen (Dhan not connected)
         self.auto_trade = False
         self.positions = {}          # trade_id -> position dict
         self.realized_rs = 0.0
@@ -322,6 +323,7 @@ class OrderEngine:
         with self._lock:
             if on == self.test_mode:
                 return True, self.status_msg
+            self.broker_note = ""
             if any(p["state"] in OPEN_STATES for p in self.positions.values()):
                 return False, "Close the open positions first (mode is not switched with trades running)"
             self.auto_trade = False
@@ -426,8 +428,24 @@ class OrderEngine:
             with self._lock:
                 self.connected = False
                 self.status_msg = str(e)
-            return False, str(e)
+                live_open = sum(1 for p in self.positions.values() if p["state"] in OPEN_STATES)
+            if live_open:
+                # real positions are open: never switch them away; their SL orders stay at Dhan
+                self.broker_note = (f"Dhan not connected with {live_open} real position(s) open: their SL orders "
+                                    "stay at Dhan. Press BROKER ON to try again, or exit them in the Dhan app.")
+                self.log(f"[ORDERS] \u26a0\ufe0f {self.broker_note} ({e})")
+                return False, str(e)
+            # Broker not connected (AJ, 28 Dec): the app keeps trading on live prices in TEST,
+            # nothing can reach Dhan. BROKER ON tries Dhan again.
+            was_auto = self.auto_trade or self._resume_auto
+            ok, _ = self.set_test_mode(True)
+            if ok and was_auto:
+                self.set_auto(True, confirmed=True)     # simulated orders only: nothing goes to Dhan
+            self.broker_note = f"Dhan not connected ({str(e)[:120]}): running in TEST. Press BROKER ON to try again."
+            self.log(f"[ORDERS] {self.broker_note}")
+            return False, self.broker_note
         with self._lock:
+            self.broker_note = ""
             self.broker, self.broker_name, self.connected = adapter, target, True
             self.status_msg = f"Connected: {BROKER_LABELS[target]} {account}"
             if self.settings.get("broker") != target:
@@ -946,6 +964,7 @@ class OrderEngine:
                 "pnl_rs": round(self.realized_rs + self._open_pnl(), 2),
                 "status": self.status_msg,
                 "note": self._limit_note,
+                "broker_note": getattr(self, "broker_note", ""),
             }
 
     def _open_pnl(self):

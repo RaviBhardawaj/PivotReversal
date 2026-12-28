@@ -125,9 +125,14 @@ function renderOrders(o) {
   $("b-auto").textContent = "AUTO-TRADE: " + (o.auto ? "ON" : "OFF");
   $("b-auto").classList.toggle("autoon", !!o.auto);
   const test = !!o.test_mode;
-  $("b-mode").textContent = test ? "TEST" : "LIVE";
+  $("b-mode").textContent = test ? "BROKER OFF · TEST" : "BROKER ON · LIVE";
   $("b-mode").classList.toggle("test", test);
-  $("test-banner").hidden = !test;
+  $("b-mode").title = test ? "Broker OFF: orders are simulated on live prices, nothing goes to Dhan. Click to switch the broker ON (real orders)."
+    : "Broker ON: orders go to Dhan. Click to switch the broker OFF (TEST, simulated on live prices).";
+  $("test-banner").hidden = !test && !o.broker_note;
+  $("test-banner").textContent = o.broker_note ? o.broker_note
+    : "TEST MODE (broker OFF): orders run like live but are simulated on live prices. Nothing goes to Dhan.";
+  if (o.broker_note) $("o-note").textContent = o.broker_note.slice(0, 160);
 }
 
 function renderPivots(p) {
@@ -736,10 +741,10 @@ $("b-mode").addEventListener("click", async () => {
   const test = !(S && S.orders && S.orders.test_mode);
   let r = await api("/api/orders/mode", {test});
   if (r.confirm) {
-    if (!(await confirmBox(test ? "Switch to TEST mode?" : "Switch to LIVE mode (real orders)?", r.confirm, test ? "Use TEST" : "Go LIVE"))) return;
+    if (!(await confirmBox(test ? "Switch the broker OFF (TEST)?" : "Switch the broker ON (real orders)?", r.confirm, test ? "Broker OFF" : "Broker ON"))) return;
     r = await api("/api/orders/mode", {test, confirmed: true});
   }
-  if (r.ok === false) message("Mode not changed", r.error || r.message || "Not changed"); else toast(r.message || "Done");
+  if (r.ok === false) message(test ? "Broker not switched off" : "Broker not connected", r.error || r.message || "Not changed"); else toast(r.message || "Done");
   poll();
 });
 $("b-kill").addEventListener("click", async () => {

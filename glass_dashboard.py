@@ -683,12 +683,13 @@ class GlassDashboard:
         test = bool((body or {}).get("test"))
         if test != eng.test_mode and not (body or {}).get("confirmed"):
             return {"ok": False, "confirm": (
-                "TEST MODE: every order (auto and manual) runs exactly like live, mid price, steps, "
-                "SL order, exits, T5 runner, but is filled on live prices here. Nothing goes to Dhan.\n\n"
-                "Test trades are kept apart from live ones. Auto-trade turns OFF when you switch."
+                "BROKER OFF (TEST): every order (auto and manual) runs exactly like live, mid price, steps, "
+                "SL order, exits, but is filled on live prices here. Nothing goes to Dhan. Live prices keep "
+                "running.\n\nTest trades are kept apart from live ones. Auto-trade turns OFF when you switch. "
+                "Refused while a real position is open: close it first."
                 if test else
-                "LIVE MODE: orders go to Dhan with real money. Auto-trade turns OFF when you switch; "
-                "turn it on again when you are ready.")}
+                "BROKER ON (LIVE): orders go to Dhan with real money. Auto-trade turns OFF when you switch; "
+                "turn it on again when you are ready. If Dhan does not connect, orders stay in TEST.")}
         ok, msg = eng.set_test_mode(test)
         return {"ok": ok, "message": msg, "error": "" if ok else msg}
 

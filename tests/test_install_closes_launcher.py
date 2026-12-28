@@ -33,7 +33,7 @@ stub("open", f'echo "open $*" >> {LOG}')
 stub("curl", f'echo "curl $*" >> {LOG}; exit 0')
 stub("python3", f'if [ "$1" = "-m" ] && [ "$2" = "pip" ]; then exit 0; fi; exec {sys.executable} "$@"')
 r = subprocess.run(["bash", os.path.join(new, "mac_install", "install.sh")], capture_output=True, text=True,
-                   env=dict(os.environ, PATH=BIN + os.pathsep + os.environ["PATH"], APP=APP, SRC=new))
+                   env=dict(os.environ, PATH=BIN + os.pathsep + os.environ["PATH"], APP=APP, SRC=new, START_TODAY_WAIT="0.05"))
 print("\n".join("   | " + l for l in r.stdout.strip().splitlines()[-5:]))
 check(r.returncode == 0, f"install command finished {r.stderr[-300:]}")
 time.sleep(3)                                     # longer than the loop's restart pause

@@ -60,7 +60,7 @@ def same(a, b): return filecmp.cmp(a, b, shallow=False)
 def calls(): return open(LOG).read() if os.path.exists(LOG) else ""
 
 # ── install this release with the person's command (SRC: the download, already unpacked) ──
-r = subprocess.run(["bash", os.path.join(new, "mac_install", "install.sh")], env=dict(env, SRC=new), capture_output=True, text=True)
+r = subprocess.run(["bash", os.path.join(new, "mac_install", "install.sh")], env=dict(env, SRC=new, START_TODAY_WAIT="0.05"), capture_output=True, text=True)
 print("\n".join("   | " + l for l in r.stdout.strip().splitlines()[-6:]))
 check(r.returncode == 0, f"install command finished ({r.returncode}) {r.stderr[-300:]}")
 for f in ("platform_symbols.py", "glass_web/platform.js", "glass_web/fold.js", "rollback_release.py", "prune_history.py",
@@ -73,7 +73,9 @@ check("NIFTY_x" in open(os.path.join(APP, "forward_test_trades.csv")).read(), "N
 check(json.load(open(os.path.join(APP, "order_settings.json")))["test_mode"] is False, "NIFTY's settings kept (LIVE stays LIVE)")
 check(open(os.path.join(APP, ".env")).read() == "DHAN_CLIENT_ID=x\n", ".env kept")
 check(not os.path.exists(os.path.join(APP, "platform_symbols.json")), "no symbol list yet: only Crude starts next to NIFTY")
-check("pkill -f glass_server.py" in calls(), "the running dashboard is restarted (run_glass_dashboard brings it back in 5 s)")
+check("pkill -f run_glass_dashboard[.]command" in calls() and "pkill -INT -f glass_server[.]py" in calls()
+      and "run_glass_dashboard.command" in calls().split("pkill -INT -f glass_server[.]py")[-1],
+      "the running dashboard is restarted from the new run_glass_dashboard.command (START by itself)")
 bk = [d for d in os.listdir(APP) if d.startswith("_backup_")]
 check(bk and os.path.isfile(os.path.join(APP, bk[0], "Options-angel_live-ok.py")), f"today's files backed up first ({bk})")
 # production clean-up: the old window's launchers and finished one-off scripts go to the backup,

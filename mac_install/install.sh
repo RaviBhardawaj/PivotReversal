@@ -131,19 +131,33 @@ for f in run.sh run_option_chain.command redo_today_s1.py backfill_missed_entrie
   [ -e "$f" ] && mv "$f" "$BK/" && echo "Moved $f to $BK/ (no longer used)"
 done
 
-# Restart the dashboard.
-if pgrep -f "glass_server.py" >/dev/null || pgrep -f "run_glass_dashboard.command" >/dev/null; then
-  # The run_glass_dashboard window restarts the server on its own after 5 s with the new files.
-  pkill -f "glass_server.py" || true
-  echo "Restarting the running dashboard (it comes back in about 5 seconds)..."
+# Restart the dashboard with the new files, and START every scanner again (28 Dec).
+AUTO=0
+launchctl list com.pivotreversal.auto >/dev/null 2>&1 && AUTO=1
+if [ "$AUTO" = "1" ]; then
+  # Auto mode runs the app: it starts it again within a minute (and it presses START by itself)
+  pkill -INT -f "glass_server[.]py" || true
+  echo "Auto mode: the app restarts by itself with the new files in about a minute."
+elif pgrep -f "glass_server[.]py" >/dev/null || pgrep -f "run_glass_dashboard[.]command" >/dev/null; then
+  # The running window's loop is the old run_glass_dashboard.command: stop it too, so the app
+  # comes back from the new one (which presses START by itself) in a new Terminal window
+  pkill -f "run_glass_dashboard[.]command" || true
+  pkill -INT -f "glass_server[.]py" || true
+  for _ in $(seq 1 30); do
+    pgrep -f "glass_server[.]py" >/dev/null || break
+    sleep 2
+  done
+  pkill -9 -f "glass_server[.]py" 2>/dev/null || true
+  sleep 1
+  echo "Restarting the app with the new files..."
+  open "$APP/run_glass_dashboard.command"
 else
   open "$APP/run_glass_dashboard.command"
   echo "Started ./run_glass_dashboard.command in a new Terminal window."
 fi
-sleep 12
-if curl -s -o /dev/null -m 5 "http://127.0.0.1:${GLASS_DASHBOARD_PORT:-8780}/"; then
-  echo "Dashboard is up: http://127.0.0.1:${GLASS_DASHBOARD_PORT:-8780}/"
-else
-  echo "Dashboard still loading; check the Glass Dashboard Terminal window."
-fi
-
+# Wait for it, then check every symbol's scanner (START where the market is open, levels mapped
+# before 09:00) and show the planned trades. Never restarts it again, never changes TEST / LIVE.
+sleep 8
+"$PY" "$APP/start_today.py" --after-update || echo "Check the Glass Dashboard Terminal window."
+echo ""
+echo "Every day from now on, run:   bash ~/Downloads/\"Pivot Reversal Strategy\"/start_today.command"

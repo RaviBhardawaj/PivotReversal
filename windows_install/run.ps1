@@ -81,6 +81,9 @@ switch ($What) {
     default   { $Script = 'glass_server.py';          $Title = 'Trap Reversal - Glass Dashboard' }
 }
 $Host.UI.RawUI.WindowTitle = $Title
+# START by itself (28 Dec): every enabled symbol's scanner at 09:00 IST, or at once later in a session.
+# Only START: TEST / LIVE and AUTO-TRADE are not changed. GLASS_AUTOSTART=0 turns it off.
+if (($What -eq 'glass' -or $What -eq 'crude') -and -not $env:GLASS_AUTOSTART) { $env:GLASS_AUTOSTART = '1' }
 Write-Host "  Python : $Py ($(& $Py --version 2>&1))"
 Write-Host "  Folder : $App"
 if ($What -eq 'dhan' -or $What -eq 'test' -or $What -eq 'diag') {

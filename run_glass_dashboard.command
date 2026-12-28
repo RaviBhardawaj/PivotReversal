@@ -30,15 +30,21 @@ if pgrep -f "Options-angel_live-ok.py" >/dev/null 2>&1; then
     echo "    The dashboard opens, but START and AUTO-TRADE stay blocked until you close the launcher."
     echo ""
 fi
-# Auto mode already runs the app (NIFTY + Crude) on this Mac: don't start a second copy (it would log
+# Auto mode already runs the app (every symbol) on this Mac: don't start a second copy (it would log
 # in to Dhan again and double the feed, sheet and orders). Open the running dashboard instead.
 if curl -s -m 3 "http://127.0.0.1:${GLASS_DASHBOARD_PORT:-8780}/api/health" 2>/dev/null | grep -q '"ok"'; then
     echo "  ✅ The app is already running (auto mode). Opening its dashboard: http://127.0.0.1:${GLASS_DASHBOARD_PORT:-8780}/"
     open "http://127.0.0.1:${GLASS_DASHBOARD_PORT:-8780}/" 2>/dev/null
     read -r -t 15 -p "  (this window closes by itself)"; exit 0
 fi
+# START by itself (AJ, 28 Dec): every enabled symbol's scanner starts at 09:00 IST on a trading day,
+# or at once when the app starts later in a session (also after an update or crash restart), so
+# the strikes, levels and planned trades are mapped without pressing START on each page.
+# Only START: orders keep their own TEST / LIVE and AUTO-TRADE setting. GLASS_AUTOSTART=0 turns it off.
+GLASS_AUTOSTART="${GLASS_AUTOSTART:-1}"; export GLASS_AUTOSTART
 echo "  Python : $PYTHON ($("$PYTHON" --version 2>&1))"
 echo "  URL    : http://127.0.0.1:${GLASS_DASHBOARD_PORT:-8780}/"
+[ "$GLASS_AUTOSTART" = "1" ] && echo "  START  : by itself at ${GLASS_AUTOSTART_AT:-09:00} IST on a trading day (at once later in a session)"
 echo ""
 # caffeinate keeps the Mac awake while the dashboard runs (same as the launcher).
 # A crash or freeze (exit code != 0) restarts it after 5 s; Ctrl+C ends it.

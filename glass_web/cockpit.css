@@ -245,3 +245,5 @@ body.ck .card h3{color:#c8ccd4}
 body.ck-all .ck-sel{display:none}
 body.ck-all .ck-r .pk{display:none}body.ck-all .ck-r{padding-left:18px}
 @media (max-width:900px){#ck-trades-l .lim{display:none}}
+.ck-warn{display:flex;flex-wrap:wrap;align-items:center;gap:8px 12px;padding:10px 14px;border-radius:12px;border:1px solid rgba(248,113,113,.5);background:rgba(248,113,113,.1);color:var(--tx);font-size:13px}
+.ck-warn b{color:#fca5a5}

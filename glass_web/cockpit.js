@@ -389,8 +389,12 @@
   // Today's trades from the saved trade record that have no row on screen (the engine restarted, the
   // strike left the watchlist, or the market is closed) get a row of their own, so no trade goes missing.
   const rowKey = (r) => `${parseFloat(strikeNum((r.v || {}).Strike))}|${(r.v || {}).Type}|${/BUY/.test((r.v || {}).Side || "") ? "BUY" : "SELL"}`;
+  // A strike's screen row can still show its earlier closed trade while the engine follows a newer open
+  // one (restored after a restart): the open trade from the record then takes that row's place.
+  const openNow = (r) => { const i = rowInfo(r); return i.trade && !i.closed; };
   function recordRows(rows, trades) {
-    const have = new Set((rows || []).map(rowKey)), groups = new Map();
+    const openKeys = new Set((trades || []).filter((t) => t.status === "OPEN").map(keyOf));
+    const have = new Set((rows || []).filter((r) => !openKeys.has(rowKey(r)) || openNow(r)).map(rowKey)), groups = new Map();
     for (const t of trades || []) {
       if (t.inst === "FUT" || !t.strike) continue;                 // futures have their own watchlist (F)
       const k = keyOf(t); if (have.has(k)) continue;
@@ -407,7 +411,10 @@
     }
     return out;
   }
-  const withRecords = (rows, trades) => (rows || []).concat(recordRows(rows, trades));
+  function withRecords(rows, trades) {
+    const rec = recordRows(rows, trades), replaced = new Set(rec.filter((r) => r.tag).map((r) => r.k.slice(4)));
+    return (rows || []).filter((r) => !replaced.has(rowKey(r))).concat(rec);
+  }
   const recInfo = (i) => { if (i.r.rec) { i.trade = true; i.closed = !/Active/.test(i.status); } i.stage = stageOf(i); return i; };
   function allInfos() {
     const out = [];
@@ -420,10 +427,28 @@
     }
     return out;
   }
+  // Open trades on an engine whose live scanner is stopped: listed from the record, but nobody watches
+  // their SL, targets or square-off until the scanner runs again. Say so plainly, above the list.
+  function paintWatchWarn(s) {
+    let box = q("#ck-warn");
+    if (!box) { box = document.createElement("div"); box.id = "ck-warn"; q("#ck-notes").prepend(box); }
+    const off = [];
+    for (const i of infos) {
+      if (i.stage !== "trade") continue;
+      const running = i.mkt ? i.mkt.feed_running : s.feed_running;
+      if (running) continue;
+      const name = i.sym || (s.controls || {}).symbol || "This symbol", g = off.find((x) => x.name === name);
+      g ? g.n++ : off.push({name, n: 1, self: i.mkt ? !!i.mkt.self : true, url: (i.mkt || {}).url});
+    }
+    const h = off.map((g) => `<div class="ck-warn"><b>Live scanner is off on ${esc(g.name)}.</b> Its ${g.n} open trade${g.n > 1 ? "s are" : " is"} not being watched: no SL, target or square-off until the scanner runs.
+      ${g.self ? `<button class="btn go" data-ck="start">▶ Start live scanner</button>` : g.url ? `<a class="btn" href="${esc(g.url)}">Open ${esc(g.name)} →</a>` : ""}</div>`).join("");
+    if (box.innerHTML !== h) box.innerHTML = h;
+  }
   window.cockpitRender = function (s) {
     infos = allOn() ? allInfos()
       : withRecords(s.rows, s.today_trades).map((r) => recInfo(Object.assign(rowInfo(r), {r, self: true})));
     document.body.classList.toggle("ck-all", !!allOn());
+    paintWatchWarn(s);
     if (!sel && infos.length && innerWidth >= 900) sel = (infos.find((i) => i.stage === "trade") || infos[0]).r.k;
     paintFilt(); paintList(s); paintDetail(s); paintTop(s); paintTiles(s);
   };

@@ -321,6 +321,19 @@ def main():
                 print(f"[AUTO] Orders set to TEST (no real orders): {msg}")
         except Exception as e:
             print(f"[AUTO] ⚠️ Could not set TEST mode: {e}")
+    hub = None
+    if not os.getenv("PIVOT_SYMBOL") and os.getenv("GLASS_SHARED_FEED", "1") != "0":
+        # one Dhan live-price socket for NIFTY and Crude (AJ, 28 Dec): both engines connect to
+        # this hub; the Crude engine gets its address through the environment
+        try:
+            import feed_hub
+
+            def make_feed():
+                ad = m._dhan_data_login()
+                return m.DhanFeed(ad.creds.get("DHAN_CLIENT_ID", ""), ad._headers().get("access-token", ""))
+            hub = feed_hub.start_hub(make_feed)
+        except Exception as e:
+            print(f"   ⚠️  Shared Dhan socket not started ({e}): each engine opens its own")
     auto_start_feed(srv.dash, symbol)
     stop_crude = None
     if not os.getenv("PIVOT_SYMBOL") and os.getenv("GLASS_WITH_CRUDE", "1") != "0":
@@ -343,6 +356,8 @@ def main():
             pass
         if stop_crude:
             stop_crude()
+        if hub:
+            hub.stop()
         srv.shutdown()
 
 

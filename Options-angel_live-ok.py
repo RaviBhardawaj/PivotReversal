@@ -5946,6 +5946,10 @@ class FeedEngine:
 
     def _make_socket(self, src):
         """A Dhan or Angel One WebSocket (same callbacks either way)."""
+        if src == "DHAN" and os.getenv("PIVOT_FEED_HUB"):
+            # NIFTY and Crude share the dashboard's one Dhan socket (feed_hub.py, AJ 28 Dec)
+            from feed_hub import HubFeed
+            return HubFeed(os.getenv("PIVOT_FEED_HUB"), name=(os.getenv("PIVOT_SYMBOL") or "NIFTY") + " engine")
         if src == "DHAN":
             ad = _dhan_data_login()
             h = ad._headers()

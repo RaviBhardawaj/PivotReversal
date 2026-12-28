@@ -6514,6 +6514,9 @@ class FeedEngine:
                 if not redo:
                     continue
             if not piv:
+                if not getattr(self, "_cu_nolevel_logged", set()) >= {(opt, stk, exp)}:
+                    self._cu_nolevel_logged = getattr(self, "_cu_nolevel_logged", set()) | {(opt, stk, exp)}
+                    print(f"[CATCH-UP] {opt} {stk} {exp}: no levels yet, caught up once they are in")
                 continue
             try:
                 bars = fetch_bars(symbol, exp, stk, opt, day, tok, getattr(self, "exchange", None))
@@ -6642,6 +6645,24 @@ class FeedEngine:
                 done = self.catch_up_missed_entries(symbol)
                 print(f"[CATCH-UP] {symbol}: {len(done)} setup(s) that fired before START added from their entry price"
                       if done else f"[CATCH-UP] {symbol}: no setup fired before START")
+                # Strikes whose levels arrive later (AJ, 28 Dec: Crude 7550 / 7900 CE had no levels
+                # yet when the catch-up ran, so it skipped them) are caught up as soon as their levels
+                # are in: checked every 30 s for 30 min. A strike already traded today is skipped, so
+                # running it again never adds a trade twice.
+                def _have():
+                    return {t for t, m in self.token_to_meta.items()
+                            if m.get("symbol", symbol) == symbol and str(t) in self.strike_pivots}
+                seen = _have()
+                t1 = time.time()
+                while self.running and time.time() - t1 < 1800:
+                    time.sleep(30)
+                    now_have = _have()
+                    if now_have - seen:
+                        more = self.catch_up_missed_entries(symbol)
+                        print(f"[CATCH-UP] {symbol}: levels came in for {len(now_have - seen)} more strike(s): "
+                              f"{len(more)} setup(s) added" if more else
+                              f"[CATCH-UP] {symbol}: levels came in for {len(now_have - seen)} more strike(s): no setup had fired")
+                        seen = now_have
             except Exception as e:
                 print(f"[CATCH-UP] note: {e}")
             finally:

@@ -103,6 +103,36 @@ class DhanAdapter(BrokerAdapter):
             DhanAdapter._shared_token = tok
             self.creds["DHAN_ACCESS_TOKEN"] = tok
 
+    # Optional {get(), put(token)} for a token kept outside this machine (the cloud server's
+    # database), so a restart or deploy reuses the session instead of logging in again.
+    token_store = None
+
+    def _use_known_token(self) -> bool:
+        """Try every token already known (saved file, cloud store, the access token in .env) and
+        keep the first that works, before any PIN + TOTP login."""
+        seen, cands = set(), [self.creds.get("DHAN_ACCESS_TOKEN")]
+        if DhanAdapter.token_store:
+            try:
+                cands.append(DhanAdapter.token_store.get())
+            except Exception as e:
+                self.log(f"[DHAN] Cloud token store not readable: {str(e)[:120]}")
+        cands.append(os.getenv("DHAN_ACCESS_TOKEN"))
+        for tok in cands:
+            tok = str(tok or "").strip()
+            if not tok or tok in seen:
+                continue
+            seen.add(tok)
+            self.creds["DHAN_ACCESS_TOKEN"] = tok
+            try:
+                self._req("GET", "/fundlimit")
+            except Exception:
+                continue
+            if DhanAdapter.token_store or tok != DhanAdapter._shared_token:
+                self._persist_token(tok)
+            DhanAdapter._shared_token = tok
+            return True
+        return False
+
     def _persist_token(self, token: str):
         """Saves active token to .dhan_token, dhan_token.json, and updates .env so all processes share it."""
         token = (token or "").strip()
@@ -110,6 +140,12 @@ class DhanAdapter(BrokerAdapter):
             return
         DhanAdapter._shared_token = token
         self.creds["DHAN_ACCESS_TOKEN"] = token
+        store = DhanAdapter.token_store
+        if store:
+            try:
+                store.put(token)          # the cloud server: kept through restarts and deploys
+            except Exception as e:
+                self.log(f"[DHAN] Token not saved to the cloud store: {str(e)[:120]}")
         try:
             with open(self.token_file, "w") as f:
                 f.write(token)
@@ -289,7 +325,8 @@ class DhanAdapter(BrokerAdapter):
                 if attempt < 3:
                     time.sleep(15)
                     continue
-            if attempt == 3:
+            if attempt == 3 or "too many" in str(msg).lower() or "try again after" in str(msg).lower():
+                # Dhan's login limit: asking again only keeps the block on (28 Dec)
                 raise BrokerError(f"Dhan login (PIN + TOTP) failed: {msg}")
 
     def login(self):
@@ -297,6 +334,10 @@ class DhanAdapter(BrokerAdapter):
             raise BrokerError("Dhan client ID missing")
         self._load_cached_token()
         can_generate = bool(self.creds.get("DHAN_PIN") and self.creds.get("DHAN_TOTP_SECRET"))
+        if self._use_known_token():
+            self.connected = True
+            self.account = str(self.creds.get("DHAN_CLIENT_ID"))
+            return self.account
         if not self.creds.get("DHAN_ACCESS_TOKEN") and not can_generate:
             raise BrokerError("Dhan needs either PIN + TOTP secret, or an access token")
         try:

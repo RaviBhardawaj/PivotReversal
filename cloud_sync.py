@@ -322,3 +322,31 @@ def start(dash, port):
     except Exception as e:
         print(f"[CLOUD] ⚠️ Web dashboard sync not started: {e}")
         return None
+
+
+class CloudTokenStore:
+    """The Dhan access token kept in the database (engine token checked), so a restart or
+    deploy of the cloud server reuses it instead of logging in again."""
+    KEY = "dhan_access_token"
+
+    def __init__(self, token=None):
+        self.token = token or os.getenv("PIVOT_ENGINE_TOKEN", "").strip()
+
+    def get(self):
+        return _rpc_anon("engine_secret_get", p_token=self.token, p_key=self.KEY) if self.token else None
+
+    def put(self, value):
+        if self.token and value:
+            _rpc_anon("engine_secret_put", p_token=self.token, p_key=self.KEY, p_value=str(value))
+
+
+def install_token_store():
+    """On the cloud server, Dhan logins use the database token store."""
+    if os.getenv("PIVOT_SERVER") != "1" or not os.getenv("PIVOT_ENGINE_TOKEN", "").strip():
+        return False
+    try:
+        from brokers.dhan import DhanAdapter
+    except Exception:
+        return False
+    DhanAdapter.token_store = CloudTokenStore()
+    return True

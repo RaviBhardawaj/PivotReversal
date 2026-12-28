@@ -400,8 +400,16 @@ function renderLive(s, infos) {
   $("k-live").textContent = running.length;
   $("live-card").classList.toggle("has", running.length > 0);
   const pts = running.reduce((t, i) => t + (i.move || 0), 0);
-  $("lt-summary").innerHTML = trades.length ? `${running.length} running · ${trades.length - running.length} closed today` +
-    (running.length ? ` · open move <b class="mono ${pts >= 0 ? "up" : "dn"}">${signed(pts)} pts</b>` : "") : "";
+  // Day total from the trade file (closed today, also before a restart) plus the running points
+  const dp = s.day_points || {}, ptsB = (x) => `<b class="mono ${x > 0 ? "up" : x < 0 ? "dn" : ""}">${signed(Number(x) || 0)} pts</b>`;
+  const hasDay = dp.total_pts !== undefined && (dp.closed || dp.open);
+  const sumHTML = hasDay
+    ? `<span class="day-tot">Day total ${ptsB(dp.total_pts)}</span> · closed ${ptsB(dp.closed_pts)} <span class="muted">(${dp.closed}: ${dp.wins}W ${dp.losses}L)</span>` +
+      ` · running ${ptsB(dp.running_pts)} <span class="muted">(${dp.open} open)</span>` +
+      ` <button class="btn sm" data-report="1" title="Points report for every symbol">📊 Report</button>`
+    : trades.length ? `${running.length} running · ${trades.length - running.length} closed today` +
+      (running.length ? ` · open move <b class="mono ${pts >= 0 ? "up" : "dn"}">${signed(pts)} pts</b>` : "") : "";
+  if ($("lt-summary").dataset.k !== sumHTML) { $("lt-summary").dataset.k = sumHTML; $("lt-summary").innerHTML = sumHTML; }
   const items = trades.map((i) => {
     const nx = i.closed ? 0 : Math.min(i.hits + 1, 5);
     const nxv = nx ? i.tg[nx - 1] : 0;

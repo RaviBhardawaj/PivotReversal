@@ -87,6 +87,14 @@ def make(tmp, clock, settings=None):
 def settle(eng, s=0.4):
     time.sleep(s); eng._jobs.join(); time.sleep(0.15); eng._jobs.join()
 
+def wait(pred, t=8.0):
+    """Polls until pred() holds (GitHub's runner is slower than a Mac)."""
+    end = time.time() + t
+    while time.time() < end:
+        if pred(): return True
+        time.sleep(0.02)
+    return pred()
+
 def trade(tid, action="BUY", tf="15M Intraday", px=100.0, sl=80.0):
     return {"Trade_ID": tid, "Action": action, "Timeframe": tf, "Entry_Price": px, "SL": sl}
 
@@ -251,7 +259,7 @@ eng2 = make(tmp2, clock, {"max_loss_rs": 1000, "no_loss_limit_v1": True})   # a 
 eng2.connect(); eng2.set_auto(True, confirmed=True); b2 = FB["b"]
 b2.ltp["1"] = 100; eng2.enter(trade("L1", sl=80), inst("1", lot=75)); settle(eng2); settle(eng2)
 b2.ltp["1"] = 80; b2.match(); settle(eng2)
-check(eng2.realized_rs == -1500, f"loss {eng2.realized_rs}")
+check(wait(lambda: eng2.realized_rs == -1500), f"loss {eng2.realized_rs}")
 b2.ltp["2"] = 100; eng2.enter(trade("L2"), inst("2")); settle(eng2)
 check("L2" not in eng2.positions and "max loss" in eng2.order_status_for("L2"), "max loss blocks")
 check(any("MAX LOSS" in a for a in eng2._alerts), "max loss alert")

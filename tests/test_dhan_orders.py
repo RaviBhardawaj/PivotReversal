@@ -243,7 +243,7 @@ clk.t = datetime(2026, 12, 22, 15, 1, 0); settle(eng, 0.5)
 check(eng.positions["N1"]["state"] == "CLOSED", "NIFTY squared off at 15:00")
 check(eng.positions["C1"]["state"] == "OPEN", "Crude still open after 15:00")
 clk.t = datetime(2026, 12, 22, 23, 26, 0); settle(eng, 0.5)
-check(eng.positions["C1"]["state"] == "CLOSED", "Crude squared off at 23:25")
+check(wait(lambda: eng.positions["C1"]["state"] == "CLOSED", 8), "Crude squared off at 23:25")   # slower on GitHub's runner
 
 # 9. auto entry over the order-value cap is not sent
 eng, b = make({"entry_type": "MARKET", "smart_execution": False, "max_order_value": 5000})

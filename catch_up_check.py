@@ -68,7 +68,30 @@ def main():
             continue
         rows.append((opt, stk, (s.get("expiry") or "").upper(), tok, s))
     if not rows:
-        print(f"No {SYMBOL} strikes in {app.STRIKE_PIVOT_CACHE} matching {args[1:]}")
+        _c = app.read_json_file(app.STRIKE_PIVOT_CACHE)
+        _ex = next(iter((_c.get("strikes") or {}).items()), None)
+        print(f"(levels file: symbol {_c.get('symbol')} basis {_c.get('basis_key')} with "
+              f"{len(_c.get('strikes') or {})} strikes; e.g. {str(_ex)[:160]})")
+        # the levels exactly as the running app's page shows them (read-only GET)
+        import json, urllib.request
+        port = 8781 if SYMBOL == "CRUDEOIL" else 8780
+        try:
+            with urllib.request.urlopen(f"http://127.0.0.1:{port}/api/state", timeout=10) as r:
+                state = json.loads(r.read() or b"{}")
+        except Exception as e:
+            state = {}
+            print(f"(the app's page on port {port} did not answer: {e})")
+        for r in state.get("rows", []):
+            v = r.get("v", {})
+            opt, stk = v.get("Type"), int(app._safe_float(v.get("Strike", 0)))
+            if opt not in ("CE", "PE") or (ONLY_TYPE and opt != ONLY_TYPE) or (ONLY_STRIKES and stk not in ONLY_STRIKES):
+                continue
+            if "BUY" not in str(v.get("Side", "BUY")):
+                continue
+            piv = {k: app._safe_float(v.get(k, 0)) for k in ("S3", "S2", "S1", "P", "R1", "R2", "R3")}
+            rows.append((opt, stk, str(v.get("Expiry") or "").upper(), "", piv))
+    if not rows:
+        print(f"No {SYMBOL} strikes matching {args[1:]} in {app.STRIKE_PIVOT_CACHE} or on the app's page")
         return
     for opt, stk, exp, tok, piv in sorted(rows):
         g = lambda k: round(app._safe_float(piv.get(k, 0)), 2)

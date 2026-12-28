@@ -1,9 +1,9 @@
 """
-Runs setup_insights and the AI analyst next to the glass dashboard.
+Runs setup_insights next to the glass dashboard.
 
 A background thread samples the feed once a second during market hours (read-only: it never
 touches the strategy or orders), keeps the strike highlights for the dashboard, watches the index
-for liquidity sweeps, triggers the AI analyst, and writes the daily report after 15:35.
+for liquidity sweeps and writes the daily report after 15:35.
 """
 
 import csv
@@ -13,11 +13,9 @@ import time
 import traceback
 from datetime import datetime
 
-import ai_analyst
 import setup_insights as si
 
 STRIKES_AROUND_ATM = 4
-OPTION_TRIGGER_STATES = {"RECLAIM_S2": "BUY", "RECLAIM_R2": "SELL"}
 REPORT_AFTER = (15, 35)
 
 
@@ -43,11 +41,9 @@ class InsightsRunner:
         self.ix = si.IndexSweeps()
         self.highlights = {}
         self.lock = threading.Lock()
-        self.analyst = ai_analyst.Analyst(notify=lambda t: dash.note(t, "info"))
         self.day = datetime.now().strftime("%Y-%m-%d")
         self.state_path = os.path.join(si.REPORT_DIR, "insights_state.json")
         self.report_done_day = None
-        self.opt_states = {}
         self.prev_day = {}
         self.symbol, self.expiry = "", ""
         self._saved_at = 0.0
@@ -80,10 +76,10 @@ class InsightsRunner:
         now = now or datetime.now()
         day = now.strftime("%Y-%m-%d")
         if day != self.day:
-            self.day, self.hl, self.highlights, self.opt_states = day, si.HighlightEngine(), {}, {}
+            self.day, self.hl, self.highlights = day, si.HighlightEngine(), {}
             self.ix, self.prev_day = si.IndexSweeps(), {}
         if (now.hour, now.minute) >= REPORT_AFTER and self.report_done_day != day and self.hl.events + self.ix.events:
-            self.build_report(with_ai=True)
+            self.build_report()
         if not m.is_live_market_open(now) or not getattr(feed, "running", False):
             return
         sym, exp, exch = self._controls()
@@ -113,7 +109,6 @@ class InsightsRunner:
                     ltp = _f((feed.live_data.get(str(tok)) or {}).get("ltp"))
                     if ltp > 0:
                         rows.append({"strike": stk, "type": ot, "ltp": ltp, "p": _f(sp.get("P"))})
-            states = [(k, st) for k, st in feed.strategy_states.items() if isinstance(k, tuple) and k[-1] in ("BUY", "SELL")]
         if spot <= 0:
             return
         if not self.prev_day:
@@ -124,20 +119,7 @@ class InsightsRunner:
         hl = self.hl.update(ts, spot, step, rows)
         with self.lock:
             self.highlights = hl
-        for ev in self.ix.update(ts, spot):
-            self.analyst.ask(self.snapshot, f"Index {ev['kind']} of {ev['level']} {ev['level_price']} "
-                                            f"(extreme {ev['extreme']}) at {ev['time']}", auto=True)
-        for k, st in states:
-            s = getattr(st, "state", "")
-            prev = self.opt_states.get(k)
-            self.opt_states[k] = s
-            if s in OPTION_TRIGGER_STATES and prev != s and prev is not None:
-                mon = si.moneyness(st.strike, st.opt_type, spot, step)
-                if mon in ("ATM", "NITM"):
-                    lvl = getattr(st, "trigger_level", "S2")
-                    ex = getattr(st, "ll", 0) if s == "RECLAIM_S2" else getattr(st, "hh", 0)
-                    self.analyst.ask(self.snapshot, f"{st.strike} {st.opt_type} ({mon}) swept {lvl} "
-                                                    f"({'LL' if s == 'RECLAIM_S2' else 'HH'} {ex:.2f}) and reclaimed it", auto=True)
+        self.ix.update(ts, spot)
         if ts - self._saved_at > 60:
             self._saved_at = ts
             self.save()
@@ -149,66 +131,12 @@ class InsightsRunner:
         except OSError:
             pass
 
-    # ── for the page and the AI ──────────────────────────
+    # ── for the page ──────────────────────────
     def get_highlights(self):
         with self.lock:
             return dict(self.highlights)
 
-    def snapshot(self):
-        """What the AI reads: index, levels, sweeps, highlighted strikes with their pivots and setup state."""
-        m, feed = self.m, self.m.feed
-        sym, exp, exch = self._controls()
-        try:
-            step = m.get_symbol_step(sym, exch) or 50
-        except Exception:
-            step = 50
-        with feed.lock:
-            spot = _f(feed.spot_price.get(sym))
-            mtf = {k: dict(v) for k, v in (feed.mtf_pivots or {}).items() if isinstance(v, dict)}
-            mdir = dict(feed.market_direction.get(sym, {}) or {})
-            strikes = []
-            atm = round(spot / step) * step if spot else 0
-            for tok, meta in feed.token_to_meta.items():
-                if exp and str(meta.get("expiry", "")).strip().upper() not in ("", exp):
-                    continue
-                stk, ot = int(_f(meta.get("strike"))), meta.get("opt_type", "")
-                if not atm or abs(stk - atm) > 3 * step:
-                    continue
-                sp = (feed.strike_pivots.get(str(tok)) or feed.strike_pivots.get((ot, stk, meta.get("expiry")))
-                      or feed.strike_pivots.get((ot, stk)) or {})
-                d = feed.live_data.get(str(tok)) or {}
-                row = {"strike": stk, "type": ot, "moneyness": si.moneyness(stk, ot, spot, step), "ltp": _f(d.get("ltp")),
-                       "day_high": _f(d.get("s_high")), "day_low": _f(d.get("s_low")),
-                       "levels": {k: _f(sp.get(k)) for k in ("S3", "S2", "S1", "P", "R1", "R2", "R3")}}
-                for side in ("BUY", "SELL"):
-                    st = feed.strategy_states.get((ot, stk, meta.get("expiry"), side)) or feed.strategy_states.get((ot, stk, side))
-                    if st is not None and getattr(st, "state", "WAITING") != "WAITING":
-                        row[f"{side.lower()}_setup"] = {"state": st.state, "level": getattr(st, "trigger_level", ""),
-                                                        "LL": _f(getattr(st, "ll", 0)), "HH": _f(getattr(st, "hh", 0)),
-                                                        "trade": getattr(st, "trade_status", ""),
-                                                        "entry": _f(getattr(st, "entry_price", 0)), "sl": _f(getattr(st, "sl", 0))}
-                strikes.append(row)
-        hl = self.get_highlights()
-        for r in strikes:
-            h = hl.get(f"{r['strike']}|{r['type']}")
-            if h:
-                r["highlight"] = h
-        strikes.sort(key=lambda r: (r["type"], r["strike"]))
-        return {"time": datetime.now().strftime("%Y-%m-%d %H:%M:%S"), "symbol": sym, "expiry": exp, "spot": spot,
-                "market_direction": mdir.get("direction", ""),
-                "index": {"prev_day": self.prev_day, "today": self.ix.ohlc(), "pivots": mtf,
-                          "liquidity_events_today": self.ix.events[-10:], "open_liquidity_levels": self.ix.open_levels()},
-                "strikes": strikes,
-                "recent_p_and_rising_events": self.hl.events[-25:],
-                "today_trades": self._trades_today()[-10:]}
-
-    def _trades_today(self):
-        rows = read_csv(getattr(self.m, "FORWARD_TEST_FILE", "forward_test_trades.csv"))
-        keep = ("Entry_Time", "Timeframe", "Type", "Strike", "Action", "Entry_Price", "SL", "Exit_Price", "Exit_Time",
-                "Exit_Reason", "PnL_Pts", "Status")
-        return [{k: r.get(k) for k in keep} for r in rows if r.get("Date") == self.day]
-
-    def build_report(self, with_ai=False):
+    def build_report(self):
         m, feed = self.m, self.m.feed
         sym, exp, _ = self._controls()
         with feed.lock:
@@ -220,9 +148,6 @@ class InsightsRunner:
         path = si.write_report(rep)
         self.report_done_day = self.day
         self.save()
-        if with_ai and self.analyst.enabled():
-            history = si.recent_reports(5, before=self.day)
-            self.analyst.eod_review(rep, history, on_done=lambda rv: si.write_report(rep, rv))
         return path, rep
 
     def latest_report(self):
@@ -233,7 +158,7 @@ class InsightsRunner:
         return si.load_report(names[-1][6:16]) if names else None
 
     def status(self):
-        a = self.analyst.status()
+        a = {}
         a["sweeps_today"] = self.ix.events[-10:]
         a["open_levels"] = self.ix.open_levels()
         a["prev_day"] = self.prev_day

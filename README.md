@@ -214,11 +214,14 @@ and does not open or need the Tk launcher window.
 - Only reachable from this Mac (bound to 127.0.0.1). Standard library only, no new packages.
   Anything on port 8765 is not affected.
 - `GLASS_DASHBOARD_PORT=8790` picks another port; `GLASS_NO_BROWSER=1` stops it opening the browser.
+- Top boxes (Today's P&L, Trades today, Open orders): with the broker OFF (TEST) and no simulated order yet
+  they show today's forward-test trades (P&L = points × lot size × lots); once TEST orders run, or with the
+  broker ON (LIVE), they show the order engine's own orders. In ALL they add up every running symbol.
 - Try it without the market: `python3 tests/run_glass_demo.py` (made-up NIFTY data, no login, no orders).
 
-### Setup insights: highlights, daily report, AI reversal analyst
+### Setup insights: highlights and daily report
 
-`setup_insights.py`, `insights_runner.py` and `ai_analyst.py` run inside the glass dashboard. They only
+`setup_insights.py` and `insights_runner.py` run inside the glass dashboard. They only
 read the feed; they never place, block or change orders.
 
 - **Strike highlights** (ATM and 1–2 strikes in the money only), shown as badges on the Strike cell and a
@@ -230,12 +233,6 @@ read the feed; they never place, block or change orders.
 - **Index liquidity sweeps**: prior-day high/low and 5-minute swing highs/lows. Price trading through a
   level and closing back inside within two 5-minute candles is a sweep (LL_SWEEP / HH_SWEEP); two closes
   beyond is a break.
-- **Daily report** at 15:35 (or **📝 Build now**): `reports/daily_YYYY-MM-DD.json` (for the AI) and `.md`
+- **Daily report** at 15:35: `reports/daily_YYYY-MM-DD.json` and `.md`
   (to read): trades with their context, index sweeps, P reactions, win rate with vs without an index sweep,
   and untaken prior-day highs/lows.
-- Everything AI sits behind the **✨ AI** icon in the header (red badge = new suggestions): suggestions, highlights now, index sweeps and the daily report.
-- **AI reversal analyst** (Claude Opus 5.5): runs on each index sweep/break and on an ATM/NITM option
-  sweep + reclaim at S2/R2 (at most every 3 minutes), on **✨ Ask AI now**, and once at 15:35 for the
-  review written into the daily report. Needs the `anthropic` package and your Anthropic API key
-  (🔑 on the panel, saved to `.env`). `AI_ANALYST=0` turns the automatic runs off. Roughly 20–30 calls a day.
-- Demo without the market: `python3 tests/run_insights_demo.py` (simulated session, sample AI cards, no API calls).

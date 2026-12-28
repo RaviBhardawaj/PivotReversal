@@ -10,6 +10,7 @@ const FOLD = [
     const day = ($("lt-summary").textContent || "").match(/Day total[^·]*/);
     return {t: `${n} live${day ? " · " + day[0].trim() : ""}`, urgent: false};
   }},
+  {id: "up-card", open: true, sum: () => ({t: ($("up-summary").textContent || "").trim(), urgent: false})},
   {id: "ord-card", open: false, sum: () => {
     const p = (((typeof S !== "undefined" && S) || {}).orders || {}).positions || [];
     const open = p.filter((x) => x.can_exit).length, notes = p.filter((x) => x.note).length;

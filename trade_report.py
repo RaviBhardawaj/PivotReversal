@@ -34,11 +34,16 @@ LOT_EXIT_FROM = "2026-12-29"
 LOTS = 5
 
 
+def real_order(r):
+    """True when the trade had a real broker order (LIVE); paper / caught-up / no-order rows are TEST."""
+    oid = str(r.get("Order_ID") or "").lower()
+    return bool(oid) and not (oid.startswith(("no order", "backfilled", "removed", "caught up")) or "no broker order" in oid)
+
+
 def lot_info(r, live):
     """(lots, lots_open, booked lot-points) of a trade row; (1, 0/1, 0) for a one-lot trade."""
     day = str(r.get("Date") or "")
-    oid = str(r.get("Order_ID") or "").lower()
-    real = bool(oid) and not (oid.startswith(("no order", "backfilled", "removed", "caught up")) or "no broker order" in oid)
+    real = real_order(r)
     if day < LOT_EXIT_FROM or real:
         return 1, (1 if live else 0), 0.0
     if r.get("Lots") not in (None, "") and r.get("Lots_Open") not in (None, ""):
@@ -66,13 +71,22 @@ def _f(v, d=0.0):
 
 def exchange_of(symbol):
     s = str(symbol or "").upper()
+    if s.endswith(" FUT"):
+        s = s[:-4]
     return "MCX" if s in MCX else "BSE" if s in ("SENSEX", "BANKEX") else "NSE"
 
 
+def futures_dir(base_dir=BASE_DIR):
+    """The futures watchlist's folder (futures_watch.LAB_DIR): futures_lab/ in the app folder."""
+    return os.getenv("PIVOT_FUTURES_DIR") or os.path.join(base_dir, "futures_lab")
+
+
 def data_dirs(base_dir=BASE_DIR):
-    """The app folder (the main engine, NIFTY), every instances/<SYMBOL>/ and paper_lab/<SYMBOL>/ folder with trades."""
+    """The app folder (the main engine, NIFTY), every instances/<SYMBOL>/, paper_lab/<SYMBOL>/ and
+    futures_lab/<SYMBOL>/ (the futures watchlist, AJ 28 Dec) folder with trades."""
     out = [base_dir]
-    for d in sorted(glob.glob(os.path.join(base_dir, "instances", "*")) + glob.glob(os.path.join(base_dir, "paper_lab", "*"))):
+    for d in sorted(glob.glob(os.path.join(base_dir, "instances", "*")) + glob.glob(os.path.join(base_dir, "paper_lab", "*"))
+                    + glob.glob(os.path.join(futures_dir(base_dir), "*"))):
         if not os.path.isdir(d):
             continue
         if os.path.isfile(os.path.join(d, TRADES_NAME)) or os.path.isfile(os.path.join(d, OPEN_NAME)):
@@ -132,6 +146,9 @@ def exit_kind(reason, status):
 
 def _norm(r, status, folder_symbol, caught, source="APP"):
     sym = str(r.get("Symbol") or folder_symbol or "").strip().upper()
+    fut = str(r.get("Type") or "").upper() == "FUT"
+    if fut and not sym.endswith(" FUT"):
+        sym += " FUT"                           # a future's trades stay apart from its options'
     entry = _f(r.get("Entry_Price"))
     live = status == "ACTIVE"
     px = _f(r.get("Current_Price")) if live else _f(r.get("Exit_Price"))
@@ -143,9 +160,10 @@ def _norm(r, status, folder_symbol, caught, source="APP"):
     return {
         "lots": lots, "lots_open": lots_open, "booked_lot_pts": booked,
         "id": tid, "date": str(r.get("Date") or ""), "symbol": sym, "exchange": exchange_of(sym),
-        "type": str(r.get("Type") or ""), "strike": str(r.get("Strike") or ""),
+        "type": str(r.get("Type") or ""), "strike": "" if fut else str(r.get("Strike") or ""),
+        "inst": "FUT" if fut else "OPT",
         "expiry": str(r.get("Expiry") or "") or trade_expiry(tid),
-        "side": str(r.get("Action") or "").upper(), "tf": "1H" if "1H" in str(r.get("Timeframe") or "") else "15M",
+        "side": str(r.get("Action") or "").upper(), "tf": "FUT" if fut else "1H" if "1H" in str(r.get("Timeframe") or "") else "15M",
         "entry_time": str(r.get("Entry_Time") or ""), "entry": round(entry, 2),
         "sl": round(_f(r.get("Initial_SL") or r.get("SL")), 2),
         "exit": round(px, 2), "exit_time": "" if live else str(r.get("Exit_Time") or ""),
@@ -153,6 +171,8 @@ def _norm(r, status, folder_symbol, caught, source="APP"):
         "kind": exit_kind(r.get("Exit_Reason"), "CLOSED" if not live else "ACTIVE"),
         "max_pts": round(_f(r.get("Max_Pts")), 2), "pts": round(pts, 2),
         "status": "OPEN" if live else "CLOSED", "caught_up": bool(caught), "source": source,
+        # LIVE: a real broker order; TEST: paper, caught up, no order, or a TEST-mode order id (TEST1 …)
+        "mode": "LIVE" if real_order(r) and not str(r.get("Order_ID") or "").upper().startswith("TEST") else "TEST",
     }
 
 
@@ -163,7 +183,9 @@ def load_trades(base_dir=BASE_DIR, own_dir=None, own_active=None, today=None):
     out = []
     for d in data_dirs(base_dir):
         folder_symbol = "" if d == base_dir else os.path.basename(d).upper()
-        source = "LAB" if os.path.basename(os.path.dirname(d)) == "paper_lab" else "APP"
+        parent = os.path.basename(os.path.dirname(d))
+        fut_dir = os.path.abspath(os.path.dirname(d)) == os.path.abspath(futures_dir(base_dir))
+        source = "LAB" if parent == "paper_lab" else "FUT" if fut_dir else "APP"
         rows = {}
         for r in _read_csv(os.path.join(d, TRADES_NAME)):
             tid = r.get("Trade_ID")
@@ -253,18 +275,36 @@ def _group(trades, key):
     return g
 
 
-def build(base_dir=BASE_DIR, days=1, symbol="", side="", tf="", own_dir=None, own_active=None, now=None, limit=600):
+def _many(v):
+    """A filter value as a set: "NIFTY,SENSEX", ["NIFTY"] or "" (= no filter)."""
+    if isinstance(v, (list, tuple, set)):
+        items = v
+    else:
+        items = str(v or "").split(",")
+    return {str(x).strip().upper() for x in items if str(x).strip()}
+
+
+# filters that take several values; each is matched against the trade field of the same name
+MULTI = ("symbol", "side", "tf", "type", "kind", "status", "mode", "inst")
+
+
+def build(base_dir=BASE_DIR, days=1, symbol="", side="", tf="", own_dir=None, own_active=None, now=None, limit=600,
+          date_from="", date_to="", **more):
     """The report: KPIs, per symbol, per day, by exit, by side and timeframe, equity curve, trades.
-    days: 1 = today, N = the last N calendar days, 0 = everything."""
+    days: 1 = today, N = the last N calendar days, 0 = everything; date_from / date_to (YYYY-MM-DD)
+    replace days when given. Every filter in MULTI takes one value or several (comma list)."""
     now = now or datetime.now()
     today = now.strftime("%Y-%m-%d")
     every = load_trades(base_dir, own_dir, own_active, today)
     symbols = sorted({t["symbol"] for t in every if t["symbol"]})
     since = (now - timedelta(days=max(int(days), 1) - 1)).strftime("%Y-%m-%d") if int(days or 0) > 0 else ""
-    ts = [t for t in every if (not since or t["date"] >= since)
-          and (not symbol or t["symbol"] == symbol.upper())
-          and (not side or t["side"] == side.upper())
-          and (not tf or t["tf"] == tf.upper())]
+    until = ""
+    if date_from or date_to:
+        since, until = str(date_from or "")[:10], str(date_to or "")[:10]
+    want = {k: _many(v) for k, v in dict(more, symbol=symbol, side=side, tf=tf).items() if k in MULTI}
+    want = {k: v for k, v in want.items() if v}
+    ts = [t for t in every if (not since or t["date"] >= since) and (not until or t["date"] <= until)
+          and all(str(t.get(k, "")).upper() in v for k, v in want.items())]
 
     by_symbol = []
     for sym, g in sorted(_group(ts, lambda t: t["symbol"]).items()):
@@ -301,13 +341,15 @@ def build(base_dir=BASE_DIR, days=1, symbol="", side="", tf="", own_dir=None, ow
         c = round(c + t["pts"], 2)
         peak = max(peak, c)
         dd = min(dd, round(c - peak, 2))
-        eq.append({"at": f"{t['date']} {t['exit_time']}", "pts": c, "label": f"{t['symbol']} {t['strike']} {t['type']} {t['pts']:+.2f}"})
+        eq.append({"at": f"{t['date']} {t['exit_time']}", "pts": c, "label": (f"{t['symbol']} {t['expiry']}" if t.get("inst") == "FUT" else f"{t['symbol']} {t['strike']} {t['type']}")
+                   + f" {t['pts']:+.2f}"})
     k = summarize(ts)
     k["max_drawdown"] = dd
     k["days"] = len(by_day)
     k["green_days"] = sum(1 for d in by_day if d["total_pts"] > 0)
     return {"ok": True, "generated": now.strftime("%Y-%m-%d %H:%M:%S"), "today": today, "days": int(days or 0),
-            "filters": {"symbol": symbol.upper(), "side": side.upper(), "tf": tf.upper()},
+            "filters": {k: sorted(v) for k, v in want.items()}, "date_from": since, "date_to": until,
+            "options": {k: sorted({str(t.get(k, "")) for t in every if t.get(k, "") != ""}) for k in MULTI},
             "symbols": symbols, "kpis": k, "by_symbol": by_symbol, "by_day": by_day, "by_exit": by_exit,
             "by_setup": by_setup, "equity": eq, "open_pts": k["running_pts"],
             "trades": ts[:limit], "more": max(0, len(ts) - limit)}

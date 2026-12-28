@@ -51,6 +51,8 @@ strike_zones.json
 
 # Second app instance (Crude Oil): its own trades, orders and caches
 instances/
+# Futures watchlist (TEST): its watchlist and every future's test trades
+futures_lab/
 *.pkl.*.tmp
 diagnose_report.txt
 

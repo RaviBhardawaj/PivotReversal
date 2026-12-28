@@ -69,7 +69,11 @@ def fake_post(url, *a, **k):
         return R()
     return orig(url, *a, **k)
 dhan.requests.post = fake_post
-ad = DhanAdapter({"DHAN_CLIENT_ID": "1", "DHAN_PIN": "1234", "DHAN_TOTP_SECRET": "JBSWY3DPEHPK3PXP"}, log=lambda *a: None, cache_dir=tempfile.mkdtemp())
+os.environ["PIVOT_TOKEN_DIR"] = tempfile.mkdtemp()      # no fresh token file: straight to the login
+ad = DhanAdapter({"DHAN_CLIENT_ID": "1", "DHAN_PIN": "1234", "DHAN_TOTP_SECRET": "JBSWY3DPEHPK3PXP"}, log=lambda *a: None, cache_dir=os.environ["PIVOT_TOKEN_DIR"])
+def no_net(*a, **k):
+    raise BrokerError("no network in this test")
+ad._req = no_net
 try:
     ad._new_token()
     raise SystemExit("expected a login error")

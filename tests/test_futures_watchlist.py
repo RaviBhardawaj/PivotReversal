@@ -267,5 +267,42 @@ st = lab3.state()
 assert st["generated_at"] and st["rows"][0]["orders"] and st["rows"][0]["session"], st["rows"][0].get("orders")
 print(f"K Generate orders: {len(st['rows'][0]['orders'])} planned order(s) per future on its tick, no trade touched: OK")
 
+# ── L. the exchange first, then the expiry (29 Dec, NSE's expiry day: RELIANCE / TCS had gone to the
+#      BSE contract); a future whose levels are all one price is not traded ──
+def frow(name, seg, exp, tok, it="FUTSTK"):
+    return {"token": tok, "symbol": f"{name}{exp}FUT", "name": name, "expiry": exp, "exch_seg": seg,
+            "instrumenttype": it, "lotsize": "500", "tick_size": "10.000000"}
+rel = [frow("RELIANCE", "NFO", "29DEC2026", "1"), frow("RELIANCE", "BFO", "31DEC2026", "2"),
+       frow("RELIANCE", "NFO", "26JAN2027", "3"), frow("RELIANCE", "BFO", "28JAN2027", "4")]
+c = fw.pick_contract(rel, datetime(2026, 12, 29).date())
+assert (c["token"], c["exchange"], c["expiry"]) == ("3", "NFO", "26JAN2027"), c
+c = fw.pick_contract(rel, datetime(2026, 12, 21).date())
+assert (c["token"], c["exchange"]) == ("1", "NFO"), c
+sx = [frow("SENSEX", "BFO", "31DEC2026", "7", "FUTIDX"), frow("SENSEX", "BFO", "28JAN2027", "8", "FUTIDX")]
+assert fw.pick_contract(sx, datetime(2026, 12, 29).date())["exchange"] == "BFO"
+assert fw.home_exchange("TCS") == "NFO" and fw.home_exchange("SENSEX") == "BFO" and fw.home_exchange("CRUDE") == "MCX"
+flat = {k: 1230.25 for k in ("S3", "S2", "S1", "P", "R1", "R2", "R3")}
+r3.set_levels(flat, "RANGE")
+assert r3.flat and r3.plan("S1", "R1") == [] and "same price" in r3.flat_note()
+n_before = len(r3.tracker.get_active_trades()) + len(r3.tracker.get_closed_today())
+for ts, px in [(d29(10, 0), 1230.0), (d29(10, 1), 1229.0), (d29(10, 2), 1231.0), (d29(10, 3), 1232.0)]:
+    tick3(ts, px)
+assert len(r3.tracker.get_active_trades()) + len(r3.tracker.get_closed_today()) == n_before
+r3.set_levels(PIV, "RANGE")
+assert not r3.flat and r3.flat_note() == ""
+# a RELIANCE row already on the BSE contract moves back to NSE January (no trade open on it)
+app.Session.scrip_df = pd.DataFrame(rel)
+L4 = os.path.join(TMP, "lab_rel")
+fw.change({"action": "add", "symbol": "RELIANCE"}, L4)
+lab4 = futures_lab.FuturesLab(app, lab_dir=L4)
+lab4.watch = fw.load(L4)
+bse_c = fw.pick_contract([x for x in rel if x["exch_seg"] == "BFO"], datetime(2026, 12, 29).date())
+lab4.rows["RELIANCE"] = futures_lab.FutureRow(lab4, "RELIANCE", bse_c)
+assert lab4.rows["RELIANCE"].c["exchange"] == "BFO"
+lab4.sync_watchlist()
+c4 = lab4.rows["RELIANCE"].c
+assert (c4["exchange"], c4["expiry"]) == ("NFO", "26JAN2027"), c4
+print("L stock futures on NSE (Jan on NSE's expiry day, never the BSE contract), SENSEX on BSE; flat levels not traded: OK")
+
 shutil.rmtree(TMP, ignore_errors=True)
 print("FUTURES WATCHLIST TESTS PASSED")

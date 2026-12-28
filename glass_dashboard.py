@@ -435,13 +435,24 @@ class GlassDashboard:
             after = m.tcal.is_after_close(now, sym)
         except Exception:
             after = False
-        if not after:
+        pre_open = (not after) and now.time() < m.tcal.market_open_time(sym)
+        if not after and not pre_open:
+            # market hours: today's plan is the one in use; the next one is built after the close
             close = m.tcal.market_close_time(sym).strftime("%H:%M")
-            return {"ok": False, "symbol": sym, "error": f"{sym}: the next-day plan is built after the {close} close"}
-        with feed.lock:
-            feed._next_levels_date = None          # build again even if the 15:45 timer already ran
-        feed.build_next_day_levels(sym)
-        plan = (feed.next_day_plan or {}).get(sym) or {}
+            plan = m.load_next_day_plan(sym, now) or {}
+            if str(plan.get("target_trading_date", ""))[:10] == now.date().isoformat() and plan.get("setups"):
+                n = len(plan["setups"])
+                return {"ok": True, "symbol": sym, "orders": n, "session": plan["target_trading_date"],
+                        "missing": plan.get("missing_levels") or [],
+                        "message": f"{sym}: today's plan is in use ({n} order(s)); the next one is built after the {close} close"}
+            return {"ok": False, "symbol": sym, "error": f"{sym}: market open; the next-day plan is built after the {close} close"}
+        if pre_open:            # after midnight, before the open: the plan for today's session
+            plan = feed.build_pre_open_plan(sym, now) or {}
+        else:
+            with feed.lock:
+                feed._next_levels_date = None          # build again even if the 15:45 timer already ran
+            feed.build_next_day_levels(sym)
+            plan = (feed.next_day_plan or {}).get(sym) or {}
         n = len(plan.get("setups") or [])
         miss = plan.get("missing_levels") or []
         return {"ok": bool(plan), "symbol": sym, "orders": n, "session": plan.get("target_trading_date", ""),
@@ -639,10 +650,25 @@ class GlassDashboard:
             except Exception:
                 ok = False
             (done if ok else failed).append(sym)
+        # every other symbol on the list (switched off, still starting, not reached): its own file, which
+        # its engine reads at start and re-reads when it changes (AJ, 28 Dec: RELIANCE and NATURALGAS
+        # kept SELL Off)
+        try:
+            import platform_symbols as ps
+            for row in ps.load():
+                sym = row["symbol"]
+                if sym in done or sym == me:
+                    continue
+                if write_entry_levels_file(m, sym, want):
+                    done.append(sym)
+                    if sym in failed:
+                        failed.remove(sym)
+        except Exception as e:
+            print(f"[PLATFORM] entry levels for the other symbols: {e}")
         self._plat_cache = self._up_cache = None
         names = {"S1S2": "S1 → S2", "R1R2": "R1 → R2", "OFF": "Off"}
         lv = " · ".join(f"{'SELL' if k == 'SELL' else k + ' BUY'} {names.get(v, v)}" for k, v in want.items())
-        msg = f"Entry levels {lv} saved for {', '.join(done)}." + (f" Not reached: {', '.join(failed)} (not running)." if failed else "")
+        msg = f"Entry levels {lv} saved for {', '.join(done)}." + (f" Not saved: {', '.join(failed)}." if failed else "")
         return {"ok": bool(done), "message": msg, "done": done, "failed": failed}
 
     def _market_rows(self, st: dict) -> dict:
@@ -770,6 +796,13 @@ class GlassDashboard:
         act, sym = str((body or {}).get("action") or ""), (body or {}).get("symbol")
         if act == "add":
             ok, msg, _ = ps.add(sym)
+            if ok:      # a new symbol starts with this page's entry levels (shown in its message)
+                el = dict(self.m.get_entry_levels())
+                s = ps.clean_symbol(sym)
+                if write_entry_levels_file(self.m, s, el, only_new=True):
+                    names = {"S1S2": "S1 → S2", "R1R2": "R1 → R2", "OFF": "Off"}
+                    msg += (f" · entry levels as here: CE BUY {names.get(el.get('CE'), el.get('CE'))}, "
+                            f"PE BUY {names.get(el.get('PE'), el.get('PE'))}, SELL {names.get(el.get('SELL'), el.get('SELL'))}")
         elif act in ("on", "off"):
             ok, msg, _ = ps.set_enabled(sym, act == "on")
         elif act == "remove":
@@ -1695,6 +1728,36 @@ def _make_handler(dash):
 
 
 MARKET_LABELS = {"CRUDEOIL": "CRUDE OIL"}
+
+
+def write_entry_levels_file(m, symbol: str, levels: dict, only_new: bool = False) -> bool:
+    """Save entry levels in another symbol's own folder (instances/<SYMBOL>/entry_levels.json), in the
+    format its engine writes; other keys in the file are kept. only_new: leave an existing file alone."""
+    import platform_symbols as ps
+    try:
+        d = ps.engine_env({"symbol": symbol})["PIVOT_DATA_DIR"]
+        folder = d if os.path.isabs(d) else os.path.join(getattr(m, "BASE_DIR", os.getcwd()), d)
+        path = os.path.join(folder, "entry_levels.json")
+        if only_new and os.path.exists(path):
+            return False
+        cur = {}
+        try:
+            with open(path) as fh:
+                cur = json.load(fh) or {}
+        except Exception:
+            cur = {}
+        new = {**(cur if isinstance(cur, dict) else {}),
+               **{k: str(v).upper() for k, v in levels.items() if k in m.ENTRY_LEVEL_CHOICES},
+               "v": getattr(m, "ENTRY_LEVELS_VERSION", 2), "split": True}
+        os.makedirs(folder, exist_ok=True)
+        tmp = f"{path}.{os.getpid()}.tmp"
+        with open(tmp, "w") as fh:
+            json.dump(new, fh, indent=1)
+        os.replace(tmp, path)
+        return True
+    except Exception as e:
+        print(f"[PLATFORM] could not save {symbol}'s entry levels: {e}")
+        return False
 
 
 def platform_peers() -> list:

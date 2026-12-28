@@ -110,7 +110,7 @@ renderOrders = function (o) {
 };
 
 // ── Symbols card ──
-const levelTxt = (v) => (!v || v === "OFF") ? "Off" : String(v).replace("S1S2", "S1 → S2");
+const levelTxt = (v) => (!v || v === "OFF") ? "Off" : String(v).replace("S1S2", "S1 → S2").replace("R1R2", "R1 → R2");
 function renderSymbolsCard() {
   const d = PLAT.data; if (!d) return;
   const ms = d.markets || [];

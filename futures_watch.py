@@ -26,7 +26,7 @@ LAB_DIR = os.getenv("PIVOT_FUTURES_DIR") or os.path.join(BASE_DIR, "futures_lab"
 DEFAULT_PORT = 8790
 MAX_FUTURES = 40                     # one price each on the shared socket: light, but keep the page readable
 BUY_CHOICES = ("S1", "S2", "S1S2", "OFF")
-SELL_CHOICES = ("R1", "R2", "OFF")
+SELL_CHOICES = ("R1", "R2", "R1R2", "OFF")
 BAND_CHOICES = ("RANGE", "PRICE")
 DEFAULTS = {"buy": "S1", "sell": "R1", "bands": "RANGE"}
 FUT_TYPES = ("FUTIDX", "FUTSTK", "FUTCOM")
@@ -147,7 +147,7 @@ def change(body, lab_dir: str = None) -> dict:
 
 def level_txt(v) -> str:
     v = str(v or "").upper()
-    return "Off" if v == "OFF" else v.replace("S1S2", "S1 → S2")
+    return "Off" if v == "OFF" else v.replace("S1S2", "S1 → S2").replace("R1R2", "R1 → R2")
 
 
 def _expiry(v):

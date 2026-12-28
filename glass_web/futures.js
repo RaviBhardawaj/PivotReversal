@@ -9,12 +9,15 @@
   const cl = (x) => (Number(x) > 0 ? "up" : Number(x) < 0 ? "dn" : "");
   const rs = (x) => { x = Number(x) || 0; return (x < 0 ? "-₹" : x > 0 ? "+₹" : "₹") + Math.abs(x).toLocaleString("en-IN", {maximumFractionDigits: 0}); };
   const NAMES = {CRUDEOIL: "CRUDE OIL", NATURALGAS: "NATURAL GAS", BANKNIFTY: "BANK NIFTY"};
-  const lvTxt = (v) => (!v || v === "OFF") ? "Off" : String(v).replace("S1S2", "S1 → S2");
+  const lvTxt = (v) => (!v || v === "OFF") ? "Off" : String(v).replace("S1S2", "S1 → S2").replace("R1R2", "R1 → R2");
 
   // A setup in a few words; the engine's full signal text is the tooltip
   function setupTxt(x, side, r, set) {
     const st = String(x.state || ""), status = String(x.status || "");
-    const lv = st === "WAITING" || !x.level ? (side === "BUY" ? (set === "S2" ? "S2" : "S1") : (set === "R2" ? "R2" : "R1")) : x.level;
+    const cfg = side === "BUY" ? (set === "S2" ? "S2" : "S1") : (set === "R2" ? "R2" : "R1");
+    // "S1 → S2" / "R1 → R2": while waiting, the level the setup is on now (R2 once price reached it)
+    const combo = (side === "BUY" ? set === "S1S2" : set === "R1R2") && /^[SR][12]$/.test(String(x.level || ""));
+    const lv = st === "WAITING" || !x.level ? (combo ? x.level : cfg) : x.level;
     const lvl = r.levels ? r.levels[lv] : 0;
     if (/Closed/.test(status)) return `<span class="${/SL/.test(status) ? "dn" : "up"}">${esc(status.replace(" Closed", ""))}</span> · waits for a new sweep`;
     if (st.startsWith("CONFIRMED")) return `<b class="${side === "BUY" ? "up" : "dn"}">In trade</b>`;

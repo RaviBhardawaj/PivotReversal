@@ -80,7 +80,9 @@ def tv(h,l,c):   # TradingView Pivot Points Standard, Fibonacci
 def check(sp,t,day):
     c=candle(t,day); want=tv(c[2],c[3],c[4])
     for k,v in want.items():
-        assert abs(sp[k]-max(round(v,2),0.05 if k[0]=="S" else 0))<0.006,(t,k,sp[k],v)
+        ex=sp.get("raw",sp)[k]   # exact level (as TradingView draws it); the level used is on the 0.05 tick
+        assert abs(ex-max(round(v,2),0.05 if k[0]=="S" else 0))<0.006,(t,k,ex,v)
+        assert abs(sp[k]-round(round(ex/0.05)*0.05,2))<1e-9 and sp.get("tick")==0.05,(t,k,sp[k],ex)
     assert sp["candle_date"]==day
 
 f=app.FeedEngine()

@@ -14,6 +14,7 @@ orders with the same strategy rules the live scanner uses:
         OFF  -> no BUY on that side
   * SELL (only when switched on): R2 -> entry R2, SL R3, targets R1, P, S1, S2, S3
                                   R1 -> entry R1, SL R2, targets P, S1, S2, S3, S3 - 5%
+                                  R1R2 -> R1 first try and R2 second try (both listed)
 The planned SL is the level below the entry (above for SELL); live, the SL is the sweep's
 LL / HH as always. Targets at or beyond the entry are dropped.
 
@@ -48,11 +49,12 @@ def _buy_plans(lv: dict, choice: str) -> list:
 
 def _sell_plans(lv: dict, choice: str) -> list:
     s3, s2, s1, p, r1, r2, r3 = (_f(lv.get(k)) for k in LEVEL_KEYS)
-    if choice == "R2" and r2 > 0:
-        return [("R2", r2, r3 if r3 > 0 else round(r2 * 1.10, 2), [r1, p, s1, s2, s3])]
-    if choice == "R1" and r1 > 0:
-        return [("R1", r1, r2 if r2 > 0 else round(r1 * 1.10, 2), [p, s1, s2, s3, round(s3 * 0.95, 2)])]
-    return []
+    out = []
+    if choice in ("R1", "R1R2") and r1 > 0 and (choice == "R1" or r2 > r1 > p > 0):
+        out.append(("R1", r1, r2 if r2 > 0 else round(r1 * 1.10, 2), [p, s1, s2, s3, round(s3 * 0.95, 2)]))
+    if choice in ("R2", "R1R2") and r2 > 0:
+        out.append(("R2", r2, r3 if r3 > 0 else round(r2 * 1.10, 2), [r1, p, s1, s2, s3]))
+    return out
 
 
 def _rr(entry, sl, t1, buy):
@@ -103,7 +105,7 @@ def build_setups(symbol: str, target_date: str, expiry: str, focus: dict, strike
         plans += [("SELL", x) for x in _sell_plans(lv, sell_choice)]
         for side, (lvl, entry, sl, tgts) in plans:
             buy = side == "BUY"
-            tk = _tick(symbol)
+            tk = _f(lv.get("tick")) or _tick(symbol)    # the contract's own tick when the levels carry it
             entry, sl = _tp(entry, tk), _tp(sl, tk)
             tgts = [_tp(t, tk) for t in tgts if t > 0 and ((t > entry) if buy else (t < entry))]
             tgts += [0.0] * (5 - len(tgts))

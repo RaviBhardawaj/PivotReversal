@@ -113,6 +113,10 @@ def _done_today(setup: dict, sv: dict, entry_levels: dict) -> bool:
     if (setup.get("side") == "BUY" and setup.get("level") == "S1"
             and str(entry_levels.get(setup.get("type"), "")).upper() == "S1S2"):
         return True
+    # "R1 then R2" (SELL): likewise the one re-entry after an R1 trade comes from R2
+    if (setup.get("side") == "SELL" and setup.get("level") == "R1"
+            and str(entry_levels.get("SELL", "")).upper() == "R1R2"):
+        return True
     return False
 
 

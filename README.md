@@ -130,13 +130,19 @@ strategy on its own price, as paper trades only (nothing is sent to Dhan):
 - Levels: the future's daily Fibonacci pivots from its previous session's official daily candle (Dhan first, Angel
   backup, rebuilt from 1-minute candles until the daily candle is out), as an option strike's levels.
 - BUY at S1 (or S2, S1 → S2, Off): sweep, LL, reclaim, fast reclaim, retest, no chase; SL = LL; targets P, R1, R2, R3, R3+.
-  SELL at R1 (or R2, Off): sweep, HH, rejection, red 5M close, retest, break of its low; SL = HH; targets P, S1, S2, S3, S3-.
+  SELL at R1 (or R2, R1 → R2, Off): sweep, HH, rejection, red 5M close, retest, break of its low; SL = HH; targets P, S1, S2, S3, S3-.
 - The option rule's near-touch percentages (sweep within 1%, retest 1.5%, entry 1%) are taken as a share of
   yesterday's range instead of the price, because 1% of a future's price is most of its day (`bands` in
   `futures_lab/watchlist.json`: `RANGE` default, `PRICE` = the percentages as they are).
 - Exits as the options' paper trades (SL, T1-T5, one re-entry after an SL). From 29 Dec the 5-lot exit: one lot at each of
   T1-T4, the last lot's SL moves to T1 after T4, anything open closes 5 minutes before the future's own close (NSE 15:25,
   MCX 5 minutes before its close). BUY (S1) and SELL (R1) are both on for a new future. Near month; from its expiry day the next month.
+- Levels on the tick: every level (options and futures) is the exact pivot rounded to the contract's own price tick
+  from the instrument list (Angel `tick_size`; Dhan `SEM_TICK_SIZE` for Dhan orders), so the screen, the entry / SL /
+  target checks, the trade record and the order use the same tradable price. A level moves by at most half a tick;
+  the exact pivots are kept under `raw` in the level files.
+- SELL "R1 → R2" (options and futures), the mirror of BUY "S1 → S2": R1 first; once price reaches R2 the R1 setup
+  is dropped and R2 is the level for the rest of the day (the one re-entry after an R1 SL comes from R2).
 - All futures run in one light process (`futures_lab.py`, started by the dashboard while the list has a future) on the
   shared Dhan socket and login. Trades: `futures_lab/<SYMBOL>/forward_test_trades.csv`, in 📊 Report (Trades: Futures).
 - Try it without the market: `PIVOT_FUTURES_DIR=/tmp/fut_demo python3 tests/run_futures_demo.py` next to

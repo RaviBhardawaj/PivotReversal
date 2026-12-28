@@ -152,7 +152,8 @@ nj=json.load(open(app.STRIKE_PIVOT_NEXT_CACHE))
 assert all(v["source"]=="Dhan" for v in nj["strikes"].values()), {v["source"] for v in nj["strikes"].values()}
 for t,v in nj["strikes"].items():
     c=candle(t,"2026-10-12"); want=tv(c[2],c[3],round(c[4]+OFF,2))
-    assert abs(v["P"]-round(want["P"],2))<0.006 and abs(v["S1"]-max(round(want["S1"],2),0.05))<0.006, (t,v,want)
+    assert abs(v["raw"]["P"]-round(want["P"],2))<0.006 and abs(v["raw"]["S1"]-max(round(want["S1"],2),0.05))<0.006, (t,v,want)
+    assert all(abs(v[k]-round(round(v["raw"][k]/0.05)*0.05,2))<1e-9 for k in ("P","S1","S2","R1","R2")), v   # on the tick
 plan=json.load(open(os.path.join(W,"next_day_plans.json")))["NIFTY_2026-10-13"]
 for s in plan["setups"]:
     sp=ndo.find_levels(nj["strikes"],s["type"],s["strike"],s["expiry"])

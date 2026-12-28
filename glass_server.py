@@ -401,7 +401,7 @@ def auto_start_feed(dash, symbol):
                         snap = dict(dash.snap)
                     running = bool(snap.get("stop_enabled"))
                     if not running and snap.get("ready") and (snap.get("controls") or {}).get("expiry") \
-                            and dash.start().get("ok"):
+                            and dash.start({"only": True}).get("ok"):
                         print(f"[AUTO] ▶️  {symbol}: started from the web (market closed): mapping strikes, last prices")
                         running = True
                     if running:
@@ -429,7 +429,7 @@ def auto_start_feed(dash, symbol):
                             done_day = now.date()          # already running
                             auto_trade_test(dash, symbol)
                         elif snap.get("ready") and (snap.get("controls") or {}).get("expiry"):
-                            r = dash.start()
+                            r = dash.start({"only": True})
                             if r.get("ok"):
                                 print(f"[AUTO] ▶️  {symbol}: scanner started by itself at {now:%H:%M}")
                                 done_day = now.date()

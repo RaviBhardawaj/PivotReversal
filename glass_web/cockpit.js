@@ -155,7 +155,7 @@
     ["Gap check (09:16)", () => document.getElementById("b-gap").click()],
     ["Google Sheet", () => document.getElementById("b-sheet").click()],
     ["Start live scanner", () => document.getElementById("b-start").click()],
-    ["Stop live scanner", () => document.getElementById("b-stop").click()],
+    ["Stop live scanner (all symbols)", () => document.getElementById("b-stop").click()],
     ["Place a manual order", () => { openDrawer("orders"); setTimeout(() => document.getElementById("mo-contract").focus(), 50); }],
     ["Add a symbol", () => shell.querySelector("[data-ck=addsym]").click()],
     ["Add a future (futures watchlist)", () => { openDrawer("futures"); setTimeout(() => { const e = document.getElementById("fu-add"); if (e) e.focus(); }, 50); }],
@@ -268,7 +268,7 @@
       h += `<div class="ck-gh ${g}"><b>${n}</b><span>${sub}</span><em>${rows.length}</em></div>` + rows.map(rowHTML).join("");
     }
     if (!h && allOn()) h = `<div class="ck-empty">No open or closed trades today on any running symbol.</div>`;
-    if (!h) h = `<div class="ck-empty">${!s.feed_running ? `The live scanner is stopped. <button class="btn go" data-ck="start">▶ Start live scanner</button>` : infos.length ? "No rows match these filters." : "No strikes yet."}</div>`;
+    if (!h) h = `<div class="ck-empty">${!s.feed_running ? `The live scanner is stopped. <button class="btn go" data-ck="startall">▶ Start live scanner (all symbols)</button>` : infos.length ? "No rows match these filters." : "No strikes yet."}</div>`;
     const el = q("#ck-rows");
     if (el._h !== h) { el._h = h; el.innerHTML = h; }
     for (const k of [...picked]) if (!infos.some((i) => i.r.k === k)) picked.delete(k);
@@ -441,7 +441,7 @@
       g ? g.n++ : off.push({name, n: 1, self: i.mkt ? !!i.mkt.self : true, url: (i.mkt || {}).url});
     }
     const h = off.map((g) => `<div class="ck-warn"><b>Live scanner is off on ${esc(g.name)}.</b> Its ${g.n} open trade${g.n > 1 ? "s are" : " is"} not being watched: no SL, target or square-off until the scanner runs.
-      ${g.self ? `<button class="btn go" data-ck="start">▶ Start live scanner</button>` : g.url ? `<a class="btn" href="${esc(g.url)}">Open ${esc(g.name)} →</a>` : ""}</div>`).join("");
+      <button class="btn go" data-ck="startall">▶ Start live scanner (all symbols)</button></div>`).join("");
     if (box.innerHTML !== h) box.innerHTML = h;
   }
   window.cockpitRender = function (s) {
@@ -493,6 +493,7 @@
       if (k === "auto") document.getElementById("b-auto").click();
       if (k === "stop") document.getElementById("b-kill").click();
       if (k === "start") document.getElementById("b-start").click();
+      if (k === "startall") act("/api/start", {}, "Starting the live scanner on every symbol…");   // works while this one already runs
       if (k === "drwclose") closeDrawer();
       if (k === "addsym") {
         openDrawer("symbols");

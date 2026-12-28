@@ -787,7 +787,7 @@ $("c-usenext").addEventListener("change", (e) => sendCtl("usenext", {use_next: e
 $("c-strikes").addEventListener("input", (e) => { holdFor("strikes"); $("c-strikes-val").textContent = e.target.value; });
 $("c-strikes").addEventListener("change", (e) => sendCtl("strikes", {strikes: Number(e.target.value)}));
 $("b-start").addEventListener("click", () => { $("b-start").disabled = true; act("/api/start", {}, "Starting the live scanner…"); });
-$("b-stop").addEventListener("click", () => act("/api/stop", {}, "Scanner stopped"));
+$("b-stop").addEventListener("click", () => act("/api/stop", {}, "Live scanner stopped on every symbol"));
 
 $("b-auto").addEventListener("click", async () => {
   const on = !(S && S.orders && S.orders.auto);

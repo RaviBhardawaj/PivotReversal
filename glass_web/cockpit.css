@@ -247,3 +247,13 @@ body.ck-all .ck-r .pk{display:none}body.ck-all .ck-r{padding-left:18px}
 @media (max-width:900px){#ck-trades-l .lim{display:none}}
 .ck-warn{display:flex;flex-wrap:wrap;align-items:center;gap:8px 12px;padding:10px 14px;border-radius:12px;border:1px solid rgba(248,113,113,.5);background:rgba(248,113,113,.1);color:var(--tx);font-size:13px}
 .ck-warn b{color:#fca5a5}
+/* Scanners strip (scanners.js): every symbol's live scanner and the futures watchlist */
+.scn{display:flex;flex-wrap:wrap;align-items:center;gap:6px;min-width:0}
+.scn.card{margin-top:10px}
+.scn-h{font-size:12px;opacity:.75;margin-right:2px}
+.scn-c{display:inline-flex;align-items:center;gap:4px;padding:2px 8px;border-radius:999px;font-size:12px;border:1px solid rgba(255,255,255,.14);cursor:help}
+.scn-c i{font-style:normal}.scn-c small{opacity:.7}
+.scn-c.running{border-color:rgba(52,211,153,.5)}.scn-c.running i{color:#34d399}
+.scn-c.stopped,.scn-c.off,.scn-c.blocked,.scn-c.error{border-color:rgba(248,113,113,.5)}.scn-c.stopped i,.scn-c.off i,.scn-c.blocked i,.scn-c.error i{color:#f87171}
+.scn-c.waiting i,.scn-c.loading i,.scn-c.starting i{color:#fbbf24}
+.scn-why{flex-basis:100%;opacity:.7}

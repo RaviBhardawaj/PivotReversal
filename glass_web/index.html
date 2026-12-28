@@ -182,7 +182,7 @@
       <div class="span2"><label for="c-strikes">Strikes (ATM ±) <b class="mono accent" id="c-strikes-val">10</b></label>
         <input type="range" id="c-strikes" min="3" max="50" value="10"></div>
     </div>
-    <div class="row mt"><button class="btn go grow" id="b-start">▶ Start live scanner</button><button class="btn stop" id="b-stop">⏹ Stop</button></div>
+    <div class="row mt"><button class="btn go grow" id="b-start" title="Starts the live scanner on every symbol switched on">▶ Start live scanner (all symbols)</button><button class="btn stop" id="b-stop" title="Stops the live scanner on every symbol">⏹ Stop all</button></div>
   </section>
 
   <section class="card" id="ms-card">
@@ -435,5 +435,6 @@
 <script src="/futures.js"></script>
 <script src="/fold.js"></script>
 <script src="/cockpit.js"></script>
+<script src="/scanners.js"></script>
 </body>
 </html>

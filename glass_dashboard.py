@@ -706,6 +706,62 @@ class GlassDashboard:
         self._plat_cache = (now, res)
         return res
 
+    def platform_scanners(self):
+        """One list of every live scanner on the platform and why any is not running (AJ, 28 Dec):
+        each symbol switched on (this engine and the others, asked on 127.0.0.1 in parallel) and the
+        futures watchlist. Read only: it starts and stops nothing."""
+        import urllib.request
+        import platform_symbols as ps
+        import trading_calendar as tc
+        now = datetime.now()
+        me = (os.getenv("PIVOT_SYMBOL") or ps.MAIN_SYMBOL).strip().upper()
+        engines = [{"symbol": me, "label": ps.label(me), "url": "", "self": True}]
+        engines += [{"symbol": p.get("symbol") or p.get("label", ""), "label": p.get("label", ""), "url": p["url"],
+                     "self": False} for p in platform_peers()]
+        states = [None] * len(engines)
+
+        def ask(i, e):
+            if e["self"]:
+                with self.snap_lock:
+                    states[i] = dict(self.snap)
+                return
+            try:
+                with urllib.request.urlopen(e["url"].rstrip("/") + "/api/state", timeout=3) as r:
+                    states[i] = json.loads(r.read() or b"{}")
+            except Exception as ex:
+                states[i] = {"_error": "starting" if "refused" in str(ex).lower() else "not answering"}
+        th = [threading.Thread(target=ask, args=(i, e), daemon=True) for i, e in enumerate(engines)]
+        for t in th:
+            t.start()
+        for t in th:
+            t.join(4)
+        out = []
+        for e, st in zip(engines, states):
+            sym = e["symbol"]
+            c = None
+            try:
+                import start_today
+                phase = start_today.market_phase(sym, now, tc)
+                c = tc.session_times(sym, now.date())[1]
+            except Exception:
+                phase = "session"
+            out.append(dict(e, phase=phase, **scanner_status(st, phase, c)))
+        fut = {"symbol": "FUTURES", "label": "FUTURES", "url": "", "self": False}
+        try:
+            f = self.futures_state()
+            n = len((f.get("watchlist") or {}).get("symbols") or [])
+            if f.get("up"):
+                fut.update(running=True, status="running", reason=f"{len(f.get('rows') or [])} future(s), TEST only, starts by itself")
+            elif n:
+                fut.update(running=False, status="starting", reason="its engine starts by itself with the app")
+            else:
+                fut.update(running=False, status="none", reason="no future on the watchlist")
+        except Exception as ex:
+            fut.update(running=False, status="error", reason=str(ex)[:80])
+        out.append(fut)
+        n_on = sum(1 for x in out if x.get("running"))
+        return {"ok": True, "scanners": out, "running": n_on, "total": len(out), "at": now.strftime("%H:%M:%S")}
+
     def platform_change(self, body):
         """Add, switch on / off or remove a symbol (NIFTY dashboard only)."""
         import platform_symbols as ps
@@ -789,7 +845,22 @@ class GlassDashboard:
         self.on_tk(run, timeout=30)
         return {"ok": True}
 
-    def start(self):
+    def start(self, body=None):
+        """START. Pressed on any symbol's page (or in the cockpit / ALL), it starts the live scanner of
+        every symbol switched on, not only this one (AJ, 28 Dec: "one live scanner run on all symbols"):
+        each other engine gets its own START ({"only": true}, so it does not pass it on again). A market
+        that is closed or loading does not hold up the others. STOP still stops this page's symbol only."""
+        res = self._start_here()
+        if not (body or {}).get("only"):
+            if (res or {}).get("ok") or "already" in str((res or {}).get("error", "")):
+                self.user_stopped = False
+            start_peers()              # every other symbol too (each retries on its own while it loads)
+            keep_peers_running(self)
+            if not (res or {}).get("ok") and "already" in str((res or {}).get("error", "")):
+                res = {"ok": True, "message": "Already running here; starting every other symbol too"}
+        return res
+
+    def _start_here(self):
         a = self.app
 
         def run():
@@ -804,9 +875,6 @@ class GlassDashboard:
         res = self.on_tk(run)
         if (res or {}).get("ok"):
             self.user_stopped = False
-            if not os.getenv("PIVOT_SYMBOL"):
-                start_peers()          # one START for NIFTY and Crude (AJ, 28 Dec)
-                keep_peers_running(self)
         return res
 
     def _strike_zones_state(self, sym, mtf):
@@ -874,12 +942,22 @@ class GlassDashboard:
         except Exception as e:
             return {"ok": False, "error": str(e)}
 
-    def stop(self):
+    def stop(self, body=None):
+        """Stop live scanner. Pressed on any page it stops every symbol's live scanner (AJ, 28 Dec, chosen
+        on the card: "STOP stops every symbol"), as START starts every symbol; each other engine gets
+        {"only": true}. Each one is marked stopped by the user, so nothing starts it again by itself
+        until START. Only the scanner: orders, LIVE / TEST and AUTO-TRADE are not touched (the cockpit's
+        red STOP, which exits positions, is a separate button and stays per symbol)."""
         def run():
             self.app.stop_feed()
             return {"ok": True}
-        self.user_stopped = True       # STOP pressed: the NIFTY page does not start it again
-        return self.on_tk(run)
+        self.user_stopped = True       # STOP pressed: nothing starts it again by itself
+        res = self.on_tk(run)
+        if not (body or {}).get("only"):
+            stop_peers()
+            if (res or {}).get("ok"):
+                res = dict(res, message="Live scanner stopped on every symbol")
+        return res
 
     def set_filters(self, body):
         a = self.app
@@ -1518,6 +1596,8 @@ def _make_handler(dash):
                     return self._send(200, dash.platform_state())
                 if u.path == "/api/upcoming":
                     return self._send(200, dash.upcoming())
+                if u.path == "/api/platform/scanners":
+                    return self._send(200, dash.platform_scanners())
                 if u.path == "/api/platform/upcoming":
                     return self._send(200, dash.platform_upcoming())
                 if u.path == "/api/futures":
@@ -1543,10 +1623,10 @@ def _make_handler(dash):
                 return self._send(400, {"ok": False, "error": "Bad JSON"})
             routes = {
                 "/api/controls": lambda: dash.set_controls(body),
-                "/api/start": dash.start,
+                "/api/start": lambda: dash.start(body),
                 "/api/catch-up": lambda: dash.catch_up(body),
                 "/api/redo-exits": lambda: dash.redo_exits(body),
-                "/api/stop": dash.stop,
+                "/api/stop": lambda: dash.stop(body),
                 "/api/filters": lambda: dash.set_filters(body),
                 "/api/entry-levels": lambda: dash.entry_levels(body),
                 "/api/strike-zones": lambda: dash.strike_zones(body),
@@ -1633,9 +1713,58 @@ def platform_peers() -> list:
         return []
 
 
+def scanner_status(st, phase="session", close=None) -> dict:
+    """One engine's scanner: running or not, and the reason in plain words (pure, tested)."""
+    if not st or st.get("_error"):
+        return {"running": False, "status": "starting",
+                "reason": "its engine is still starting (login, instrument list)" if (st or {}).get("_error") != "not answering"
+                else "its engine is not answering"}
+    if st.get("feed_running") or st.get("stop_enabled"):
+        why = "running" if phase in ("session", "before") else "running (market closed: last prices, no new trades)"
+        return {"running": True, "status": "running", "reason": why}
+    if st.get("launcher_running"):
+        return {"running": False, "status": "blocked", "reason": "the old Python launcher is running: close it"}
+    if st.get("user_stopped"):
+        return {"running": False, "status": "stopped", "reason": "stopped with STOP on its page; START starts it again"}
+    if not st.get("ready") or not (st.get("controls") or {}).get("expiry"):
+        return {"running": False, "status": "loading", "reason": "loading (login, expiry); it starts once loaded"}
+    if phase == "holiday":
+        return {"running": False, "status": "closed", "reason": "no session today (weekend or holiday)"}
+    if phase == "closed":
+        return {"running": False, "status": "closed",
+                "reason": f"market closed for today{f' at {close:%H:%M}' if close else ''}; START still maps it (last prices)"}
+    if phase == "before":
+        at = os.getenv("GLASS_AUTOSTART_AT", "09:00") or "09:00"
+        return {"running": False, "status": "waiting",
+                "reason": f"before the session: starts by itself at {at}, or press START" if os.getenv("GLASS_AUTOSTART") == "1"
+                else "before the session: press START (or run start_today.command)"}
+    return {"running": False, "status": "off", "reason": "not started: press START"}
+
+
+def stop_peers():
+    """STOP on any page also stops every other symbol's live scanner ({"only": true}, not passed on
+    again). Sent to all at once; an engine that is down or still starting has nothing to stop."""
+    def run(p):
+        import urllib.request
+        url = p["url"].rstrip("/") + "/api/stop"
+        try:
+            req = urllib.request.Request(url, data=b'{"only": true}', method="POST",
+                                         headers={"Content-Type": "application/json"})
+            with urllib.request.urlopen(req, timeout=40) as r:
+                res = json.loads(r.read() or b"{}")
+            print(f"[STOP] {p.get('label', url)}: {'stopped too' if res.get('ok') else res.get('error', '')}")
+        except Exception as e:
+            print(f"[STOP] {p.get('label', url)}: not reached ({str(e)[:80]})")
+    th = [threading.Thread(target=run, args=(p,), daemon=True) for p in platform_peers()]
+    for t in th:
+        t.start()
+    for t in th:
+        t.join(45)
+
+
 def start_peers(tries: int = 90, wait_s: float = 10.0):
-    """START on the NIFTY dashboard also starts the Crude Oil engine (GLASS_PEERS): no separate
-    START for Crude. Retried while that engine is still loading (no expiry yet); a peer that is
+    """START on any symbol's dashboard also starts every other symbol's engine (GLASS_PEERS): no
+    separate START per symbol. Each peer gets {"only": true}, so it does not pass START on again. Retried while that engine is still loading (no expiry yet); a peer that is
     already running is left as it is. GLASS_START_PEERS=0 turns it off."""
     if os.getenv("GLASS_START_PEERS", "1") == "0":
         return
@@ -1646,7 +1775,7 @@ def start_peers(tries: int = 90, wait_s: float = 10.0):
         url = p["url"].rstrip("/") + "/api/start"
         for i in range(tries):
             try:
-                req = urllib.request.Request(url, data=b"{}", method="POST",
+                req = urllib.request.Request(url, data=b'{"only": true}', method="POST",
                                              headers={"Content-Type": "application/json"})
                 with urllib.request.urlopen(req, timeout=40) as r:
                     res = json.loads(r.read() or b"{}")
@@ -1700,7 +1829,7 @@ def keep_peers_running(dash, every_s: float = 30.0):
                         or not st.get("start_enabled") or not (st.get("controls") or {}).get("expiry"):
                     continue
                 try:
-                    req = urllib.request.Request(base + "/api/start", data=b"{}", method="POST",
+                    req = urllib.request.Request(base + "/api/start", data=b'{"only": true}', method="POST",
                                                  headers={"Content-Type": "application/json"})
                     with urllib.request.urlopen(req, timeout=40) as r:
                         res = json.loads(r.read() or b"{}")

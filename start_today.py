@@ -141,9 +141,9 @@ def get(port, path, timeout=5):
         return None
 
 
-def post(port, path, timeout=40):
+def post(port, path, timeout=40, body=None):
     try:
-        req = urllib.request.Request(f"http://127.0.0.1:{port}{path}", data=b"{}", method="POST",
+        req = urllib.request.Request(f"http://127.0.0.1:{port}{path}", data=json.dumps(body or {}).encode(), method="POST",
                                      headers={"Content-Type": "application/json"})
         with urllib.request.urlopen(req, timeout=timeout) as r:
             return json.loads(r.read() or b"{}")
@@ -314,11 +314,9 @@ def main(argv=None):
             r = post(port, "/api/map-levels")
             act_e = "mapped" if (r or {}).get("ok") else "before"
         if act_e == "start":
-            r = post(port, "/api/start")
+            r = post(port, "/api/start", body={"only": True})     # this symbol only: a closed market stays as it is
             err = str((r or {}).get("error", ""))
             act_e = "started" if (r or {}).get("ok") else ("running" if "already" in err else "failed: " + err[:80])
-            if sym == "NIFTY" and (r or {}).get("ok"):
-                time.sleep(3)              # NIFTY's START also starts the other symbols
         rows.append((sym, label, port, phase, act_e))
 
     print("  Symbol        Scanner")

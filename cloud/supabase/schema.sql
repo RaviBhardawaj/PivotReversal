@@ -301,3 +301,34 @@ begin
 end $$;
 revoke all on function public.owner_wake() from public, anon;
 grant execute on function public.owner_wake() to authenticated;
+
+-- The engine's broker session (the Dhan access token it generated), kept here so a restart or
+-- deploy of the cloud server reuses it instead of logging in again (Dhan blocks repeated
+-- PIN + TOTP logins: "Too many attempts", 28 Dec). No policies: nobody reads it from the
+-- web, only the engine through these functions (engine token checked).
+create table if not exists public.engine_secrets (
+  key text primary key,
+  value text not null,
+  updated_at timestamptz not null default now()
+);
+alter table public.engine_secrets enable row level security;
+revoke all on public.engine_secrets from anon, authenticated;
+
+create or replace function public.engine_secret_get(p_token text, p_key text) returns text
+language plpgsql security definer set search_path = public as $$
+begin
+  perform public._engine_ok(p_token);
+  return (select value from public.engine_secrets where key = p_key);
+end $$;
+revoke all on function public.engine_secret_get(text, text) from public, authenticated;
+grant execute on function public.engine_secret_get(text, text) to anon;
+
+create or replace function public.engine_secret_put(p_token text, p_key text, p_value text) returns void
+language plpgsql security definer set search_path = public as $$
+begin
+  perform public._engine_ok(p_token);
+  insert into public.engine_secrets (key, value, updated_at) values (p_key, p_value, now())
+    on conflict (key) do update set value = excluded.value, updated_at = now();
+end $$;
+revoke all on function public.engine_secret_put(text, text, text) from public, authenticated;
+grant execute on function public.engine_secret_put(text, text, text) to anon;

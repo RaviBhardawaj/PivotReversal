@@ -41,6 +41,12 @@ tk = headless_tk.install()          # before the engine imports tkinter
 
 
 def load_engine():
+    try:                            # cloud server: the Dhan session survives restarts and deploys
+        import cloud_sync
+        if cloud_sync.install_token_store():
+            print("[GLASS] Dhan session kept in the cloud database (no new login after a restart)")
+    except Exception as e:
+        print(f"[GLASS] Dhan token store note: {e}")
     spec = importlib.util.spec_from_file_location("pivot_engine", os.path.join(BASE_DIR, "Options-angel_live-ok.py"))
     m = importlib.util.module_from_spec(spec)
     sys.modules["pivot_engine"] = m

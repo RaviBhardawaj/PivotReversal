@@ -4978,6 +4978,43 @@ def load_next_day_plan(symbol: str, now: datetime = None) -> dict:
         return {}
     plan = cands[0][1]
     prune_plan_expired(plan)   # never show orders of an expiry that has passed
+    return replan_for_entry_levels(plan, sym)
+
+
+def replan_for_entry_levels(plan: dict, symbol: str) -> dict:
+    """A stored plan keeps the entry levels it was built with. When they have changed since (AJ,
+    28 Dec: SELL switched on after the close, and the next session's plan still had no SELL
+    orders), its orders are built again from the same levels and strikes with the current entry
+    levels, and the stored plan is updated. Without the strike levels it is shown as stored."""
+    try:
+        el = get_entry_levels()
+        if not plan or {k: str(v).upper() for k, v in (plan.get("entry_levels") or {}).items()
+                        if k in ENTRY_LEVEL_CHOICES} == el:
+            return plan
+        target = str(plan.get("target_trading_date") or "")[:10]
+        strikes = {}
+        for f, basis in ((STRIKE_PIVOT_NEXT_CACHE, f"{target}:next"), (STRIKE_PIVOT_CACHE, f"{target}:session")):
+            d = read_json_file(f)
+            if d.get("symbol") == symbol and d.get("basis_key") == basis and d.get("strikes"):
+                strikes = d["strikes"]
+                break
+        mtf = {"15-Min": plan.get("levels_15m") or {}, "1-Hour": plan.get("levels_1h") or {}}
+        if not strikes or not _safe_float(mtf["15-Min"].get("P")) or not _safe_float(mtf["1-Hour"].get("P")):
+            return plan
+        focus = select_daily_4_focus_strikes(mtf, get_symbol_step(symbol, get_symbol_exchange(symbol)))
+        setups, missing = next_day_orders.build_setups(symbol, target, plan.get("expiry") or "", focus,
+                                                       drop_expired(strikes, datetime.now().date()), el)
+        plan = dict(plan, setups=setups, missing_levels=missing, entry_levels=dict(el))
+        print(f"[NEXT-DAY ORDERS] {symbol} {target}: entry levels changed (SELL {el.get('SELL')}) — "
+              f"{len(setups)} order(s) rebuilt")
+        nd_file = os.path.join(DATA_DIR, "next_day_plans.json")
+        plans = read_json_file(nd_file)
+        key = f"{symbol}_{target}"
+        if isinstance(plans.get(key), dict):
+            plans[key] = plan
+            write_json_file(nd_file, plans)
+    except Exception as e:
+        print(f"[NEXT-DAY ORDERS] {symbol}: could not rebuild for the new entry levels: {e}")
     return plan
 
 
@@ -10190,7 +10227,8 @@ class ControlPanel:
                         sig_b = f"★ Plan BUY @ {entry_lvl_b}:{entry_val_b:.1f} | LL SL (Waiting)"
                         zone_str_b = f"{strike_tag} Buy Zone".strip()
 
-                        entry_lvl_s = "R2" if r2_val > 1.0 else "R1"
+                        entry_lvl_s = ("R1" if (entry_level("SELL") in ("R1", "R1R2") and r1_val > 1.0)
+                                       else "R2" if r2_val > 1.0 else "R1")      # the SELL entry level setting
                         entry_val_s = r2_val if r2_val > 1.0 else r1_val
                         tgts_s = [r1_val, p_val, s1_val, s2_val, s3_val] if entry_lvl_s == "R2" else [p_val, s1_val, s2_val, s3_val, s3_val * 0.95]
                         sig_s = f"▼ Plan SELL @ {entry_lvl_s}:{entry_val_s:.1f} | HH SL (Waiting)"
@@ -10228,7 +10266,7 @@ class ControlPanel:
                             "t5": tgts_s[4] if len(tgts_s) > 4 else 0.0,
                             "plan_s2": s2_val, "plan_s1": s1_val, "plan_p": p_val, "plan_r1": r1_val, "plan_r2": r2_val,
                             "plan_buy_zone": f"BUY {entry_lvl_b}={entry_val_b:.1f} | T1:{tgts_b[0]:.1f} P:{p_val:.1f}",
-                            "plan_sell_zone": f"SELL R2={r2_val:.1f} | T1:{r1_val:.1f} P:{p_val:.1f}",
+                            "plan_sell_zone": f"SELL {entry_lvl_s}={entry_val_s:.1f} | T1:{tgts_s[0]:.1f}",
                         })
                         existing_keys.add((ot, stk, tgt_exp))
         # ── Multi-select filters (side / type / timeframe / level / state) + expiry ──

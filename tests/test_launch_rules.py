@@ -1,6 +1,6 @@
 """The trading rules the app launches with (22 Dec 2026), checked in one place:
 - BUY SL = the LL of today's traded prices, never S3; 10% under the entry when there is no LL.
-- NIFTY and Crude paper trades do not trail (28 Dec); a Crude trade with a broker order still trails.
+- No trade trails (28 Dec), paper or with a broker order: the SL stays the LL / HH.
 - NIFTY squares off at 15:00; Crude 30 minutes before its close.
 Detailed cases are in test_nifty_sl_rules.py, test_trailing_sl.py and test_catch_up.py.
 Run: python3 tests/test_launch_rules.py"""
@@ -29,6 +29,7 @@ _src = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "Options-a
 _spec = importlib.util.spec_from_file_location("app", _src)
 app = importlib.util.module_from_spec(_spec)
 _spec.loader.exec_module(app)
+app.LOT_EXIT_LOTS = 1   # these cases cover the single-lot exit (old trades, broker orders); the 5-lot exit: test_lot_exit.py
 
 fails = []
 
@@ -52,8 +53,7 @@ never_below = [(None, 300, 302, 299, 301)] * 5
 check(app.above_entry_sl(never_below, 4, entry=200.0, s3=S3) == 180.0,
       "no LL under the entry: SL 10% under it (200 -> 180)")
 
-# no trailing for paper trades since 28 Dec (Crude too: "open till target 5 hit"); a Crude trade
-# with a real broker order keeps trailing, so broker SL orders are not changed
+# no trailing since 28 Dec, paper trades and real broker orders alike
 check(app.TRAIL_SL_EXCHANGES == set(), f"no exchange trails paper trades ({app.TRAIL_SL_EXCHANGES})")
 
 
@@ -79,11 +79,11 @@ seen = []
 for px in (121, 141, 161):
     app.fwd_exit_check(cl, px)
     seen.append(cl["SL"])
-check(seen == [100.0, 120, 140], f"Crude with a broker order: SL still trails as before (got {seen})")
+check(seen == [80.0, 80.0, 80.0], f"Crude with a broker order: same rule, SL stays the LL 80 (got {seen})")
 closed, why, _ = app.fwd_exit_check(c, 139.5)
 check(not closed, f"Crude paper trade: a dip to 139.5 after T3 does not close it ({why})")
 closed, why, _ = app.fwd_exit_check(cl, 139.5)
-check(closed and why == "Trailing SL Hit", f"Crude with a broker order exits at the trailed SL ({why})")
+check(not closed, f"Crude with a broker order: a dip to 139.5 after T3 does not close it ({why})")
 
 # square-off times
 check(app.trade_square_off_time({"Exchange": "NFO", "Symbol": "NIFTY"}).strftime("%H:%M") == "15:00",

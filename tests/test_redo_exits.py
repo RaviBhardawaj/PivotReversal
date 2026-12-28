@@ -19,6 +19,7 @@ sys.modules.update({"tkinter": tk, "tkinter.ttk": ttk, "tkinter.messagebox": mb}
 _src = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "Options-angel_live-ok.py")
 _spec = importlib.util.spec_from_file_location("app", _src); app = importlib.util.module_from_spec(_spec)
 _spec.loader.exec_module(app)
+app.LOT_EXIT_LOTS = 1   # these cases cover the single-lot exit (old trades, broker orders); the 5-lot exit: test_lot_exit.py
 
 W = tempfile.mkdtemp()
 app.DATA_DIR = W
@@ -115,5 +116,24 @@ check(not c1 and c2 and why2 == "SL Hit", f"live: 270 keeps it open, 237 closes 
 f.forward_tracker = tr2
 again = f.redo_exits_ll("CRUDEOIL", now=NOW, fetch_bars=fb)
 check(all(r["result"] in ("same", "open", "skip") for r in again), f"a second run changes nothing closed ({[r['result'] for r in again]})")
+
+# a real broker position open at install: its trailed SL is kept (never loosened to the LL), no more trailing
+import json
+W2 = tempfile.mkdtemp()
+ft2 = os.path.join(W2, "ft.csv")
+tr3 = app.ForwardTestTracker(ft2)
+tl = tr3.log_entry("CRUDEOIL", "CE", 7700, "BUY", 100.0, 80.0, 120, 140, 160, 180, 200, timeframe="15M Intraday",
+                   token="", exchange="MCX", expiry=EXP, place_order=False)
+tp = tr3.log_entry("CRUDEOIL", "CE", 7750, "BUY", 100.0, 80.0, 120, 140, 160, 180, 200, timeframe="15M Intraday",
+                   token="", exchange="MCX", expiry=EXP, place_order=False)
+tl.update({"Order_ID": "DHAN998877", "SL": 120.0, "Target_Hit": 2})
+tp.update({"Order_ID": "NO ORDER (auto-trading off)", "SL": 120.0, "Target_Hit": 2})
+tr3._save_snapshot()
+tr4 = app.ForwardTestTracker(ft2)
+a4 = {int(float(t["Strike"])): t for t in tr4.get_active_trades()}
+check(float(a4[7700]["SL"]) == 120.0, f"real position after the install: trailed SL 120 kept, not back to the LL ({a4[7700]['SL']})")
+check(float(a4[7750]["SL"]) == 80.0, f"paper trade after the install: SL back to the LL 80 ({a4[7750]['SL']})")
+app.fwd_exit_check(a4[7700], 165.0)
+check(float(a4[7700]["SL"]) == 120.0, f"real position: T3 hit does not trail it further ({a4[7700]['SL']})")
 print("PASS" if not fails else f"FAIL {fails}")
 sys.exit(1 if fails else 0)

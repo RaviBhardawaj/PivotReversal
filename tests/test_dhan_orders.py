@@ -284,6 +284,22 @@ check(ok and b2.book[q["sl_oid"]]["trigger"] == 85.0, "strategy trade's Dhan SL 
 t = trade("S1", sl=85.0); eng2.on_tick(t, 101.0); settle(eng2)
 check(b2.book[q["sl_oid"]]["trigger"] == 85.0, "strategy tick with the same SL keeps it")
 
+# NIFTY (NFO, AJ 28 Dec "both need to work same way"): T5 closes the whole position too, Dhan SL cancelled
+eng, b = make({"entry_type": "MARKET", "smart_execution": False, "lots": 4})
+eng.set_auto(True, confirmed=True)
+b.tick("N5", 100.0)
+eng.enter(trade("N5"), inst("N5")); settle(eng)
+p = eng.positions["N5"]; check(wait(lambda: p["sl_oid"]), "NIFTY 4 lots open with SL")
+sl_id = p["sl_oid"]
+b.tick("N5", 160.0)
+check(eng.exit(dict(trade("N5"), Target_4=150.0, Target_5=160.0), "Target 5 Hit", 160.0) == "EXIT QUEUED",
+      "NIFTY T5: full exit, no runner")
+settle(eng, 0.6)
+check(wait(lambda: p["state"] == "CLOSED") and b.pos.get("N5", 0) == 0, f"NIFTY flat at Dhan after T5 {b.pos}")
+check(b.book[sl_id]["status"] == CANCELLED, "NIFTY Dhan SL cancelled, it cannot open a new position")
+check("N5-T5" not in eng.positions, "no half booked / runner for NIFTY")
+E.T5_FULL_CLOSE_EXCHANGES = set()     # the runner cases below: the half runner, if it is turned back on
+
 # 11. T5 runner: 4 lots → 2 booked at T5, 2 run with the Dhan SL cut to 2 lots and moved to T4;
 #     SL quantity is cut BEFORE the half is sold; runner closes at T4 by the Dhan SL
 eng, b = make({"entry_type": "MARKET", "smart_execution": False, "lots": 4})
@@ -310,6 +326,22 @@ b.tick("R1", 149.0); settle(eng, 0.5)
 check(wait(lambda: p["state"] == "CLOSED") and b.pos.get("R1", 0) == 0, "runner closed by the Dhan SL at T4")
 check(eng.pop_forced_close("R1") is None, "forward test already closed at T5: no second close")
 check(round(eng.realized_rs) == round((160 - 100) * 150 + (149 - 100) * 150), f"P&L both halves {eng.realized_rs}")
+# Crude (MCX, AJ 28 Dec "close full for now"): T5 closes the whole position, the Dhan SL is cancelled first
+E.T5_FULL_CLOSE_EXCHANGES = {"MCX", "NFO", "BFO", "NSE", "BSE"}
+eng, b = make({"entry_type": "MARKET", "smart_execution": False, "lots": 4})
+eng.set_auto(True, confirmed=True)
+b.tick("M1", 100.0)
+eng.enter(trade("M1"), inst("M1", exchange="MCX")); settle(eng)
+p = eng.positions["M1"]; check(wait(lambda: p["sl_oid"]), "Crude 4 lots open with SL")
+sl_id = p["sl_oid"]
+b.tick("M1", 160.0)
+check(eng.exit(dict(trade("M1"), Target_4=150.0, Target_5=160.0), "Target 5 Hit", 160.0) == "EXIT QUEUED",
+      "Crude T5: full exit, no runner")
+settle(eng, 0.6)
+check(wait(lambda: p["state"] == "CLOSED") and b.pos.get("M1", 0) == 0, f"Crude flat at Dhan after T5 {b.pos}")
+check(b.book[sl_id]["status"] == CANCELLED, "Crude Dhan SL cancelled, it cannot open a new position")
+check("M1-T5" not in eng.positions, "no half booked / runner for Crude")
+E.T5_FULL_CLOSE_EXCHANGES = set()
 # one lot: nothing sold at T5, all runs with SL at T4
 eng, b = make({"entry_type": "MARKET", "smart_execution": False, "lots": 1})
 eng.set_auto(True, confirmed=True)
@@ -326,6 +358,7 @@ eng.enter(trade("R3"), inst("R3")); settle(eng)
 p = eng.positions["R3"]; check(wait(lambda: p["sl_oid"]), "open")
 b.tick("R3", 160.0); eng.exit(dict(trade("R3"), T4=150.0), "Target 5 Hit", 160.0); settle(eng)
 check(wait(lambda: p["state"] == "CLOSED") and p["filled"] == 150, "runner off: all exits at T5")
+E.T5_FULL_CLOSE_EXCHANGES = {"MCX", "NFO", "BFO", "NSE", "BSE"}   # the shipped rule from here on
 
 # ── 22 Dec: mid-price entry, 1-second steps toward the ask, price cap, speed log ──
 from brokers.smart_execution import smart_execution as SX

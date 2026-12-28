@@ -13,6 +13,7 @@ mb=types.ModuleType("tkinter.messagebox"); tk.ttk=ttk; tk.messagebox=mb
 sys.modules.update({"tkinter":tk,"tkinter.ttk":ttk,"tkinter.messagebox":mb})
 _src=os.path.join(os.path.dirname(os.path.abspath(__file__)),"..","Options-angel_live-ok.py")
 _spec=importlib.util.spec_from_file_location("app",_src); app=importlib.util.module_from_spec(_spec); _spec.loader.exec_module(app)
+app.LOT_EXIT_LOTS = 1   # these cases cover the single-lot exit (old trades, broker orders); the 5-lot exit: test_lot_exit.py
 class FakeDT(datetime):
     v=datetime(2026,10,9,11,25,0)
     @classmethod

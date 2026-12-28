@@ -87,7 +87,18 @@
   <div class="el-grid mt" id="el-body"></div>
 </details>
 
-<section class="card mt14">
+<details class="card mt14 el-card" id="pl-card">
+  <summary class="el-sum"><h3 class="m0">Symbols</h3><span class="mono el-now" id="pl-now"></span><span class="small el-hint"><span class="el-show">Change ▾</span><span class="el-hide">Hide ▴</span></span></summary>
+  <div class="small mt">Every symbol trades on the same strategy, each as its own engine with its own trades, orders and settings. A new symbol starts in TEST (simulated on live prices, nothing sent to Dhan); switch it to LIVE on its own page. Entry levels and SELL are set on each symbol's page.</div>
+  <div class="row mt" id="pl-add-row"><input id="pl-add" placeholder="Add a symbol: SENSEX, BANKNIFTY, NATURALGAS, GOLD, a stock …" style="max-width:360px" aria-label="Add a symbol"><button class="btn go sm" id="pl-addb">Add</button></div>
+  <div class="small mt" id="pl-main-note" hidden>Symbols are added and removed on the NIFTY dashboard.</div>
+  <div class="tablewrap flat mt"><table class="mono">
+    <thead><tr><th class="l">Symbol</th><th class="l">Market</th><th class="c">Mode</th><th class="l">Option BUY</th><th class="l">Option SELL</th><th class="l">Future</th><th>Today pts</th><th class="l">Page</th><th></th></tr></thead>
+    <tbody id="pl-body"><tr class="empty"><td colspan="9">Loading…</td></tr></tbody>
+  </table></div>
+</details>
+
+<section class="card mt14" id="wl-card">
   <div class="card-h">
     <h3>Watchlist · <span class="accent" id="w-exp">current expiry</span></h3>
     <div class="row">
@@ -110,7 +121,7 @@
 </section>
 
 <div class="grid top mt14">
-  <section class="card">
+  <section class="card" id="sc-card">
     <h3>Live scanner control</h3>
     <div class="form">
       <div><label for="c-exchange">Exchange</label><select id="c-exchange"></select></div>
@@ -126,7 +137,7 @@
     <div class="row mt"><button class="btn go grow" id="b-start">▶ Start live scanner</button><button class="btn stop" id="b-stop">⏹ Stop</button></div>
   </section>
 
-  <section class="card">
+  <section class="card" id="ms-card">
     <h3>Market structure</h3>
     <div class="kv">
       <div><span>Daily zone</span><b id="u-zone">--</b></div>
@@ -140,7 +151,7 @@
     <div class="small mt" id="u-desc"></div>
   </section>
 
-  <section class="card">
+  <section class="card" id="mtf-card">
     <h3>Multi-timeframe pivots</h3>
     <div class="scroll-x"><table class="mtf mono">
       <thead><tr><th class="l">TF</th><th class="l">Zone</th><th>S3</th><th>S2</th><th>S1</th><th>P</th><th>R1</th><th>R2</th><th>R3</th></tr></thead>
@@ -151,6 +162,7 @@
 
 <section class="card tools mt14">
   <button class="btn" id="b-plan">📋 Next-day plan &amp; focus strikes</button>
+  <button class="btn" id="b-genall" title="Build the next-day plan of every symbol, one after the other">🌐 Generate for ALL</button>
   <button class="btn" id="b-map">📐 Map strike levels (TV exact)</button>
   <button class="btn" id="b-mapped">🎯 Mapped strikes &amp; radar</button>
   <span class="small">Levels from</span><select id="t-source" class="auto"></select>
@@ -234,10 +246,18 @@
   <section class="card mt14"><div class="card-h"><h3 id="rp-t-title">Trades</h3><span class="small" id="rp-t-note"></span></div>
     <div class="tablewrap"><table class="mono rp"><thead><tr><th class="l">Day</th><th class="l">Time</th><th class="l">Contract</th><th class="l">Setup</th><th>Entry</th><th>SL</th><th>Exit / LTP</th><th class="l">Exit</th><th>Best</th><th>Points</th></tr></thead><tbody id="rp-trades"></tbody></table></div>
   </section>
-  <p class="small">Forward test, 1 lot, option points (BUY: exit minus entry). Read from each symbol's trade file on this Mac, so it survives restarts.
+  <p class="small">Forward test, option points per lot (BUY: exit minus entry). From 29 Dec a paper trade is 5 lots (one closes at each of T1 to T4); its points are the 5 lots' total divided by 5, so days compare on the same scale. Read from each symbol's trade file on this Mac, so it survives restarts.
     A redone exit replaces its trade row and is counted once; ABANDONED and REMOVED trades are not counted.</p>
 </div></div>
 
+
+<div class="modal" id="m-gen" hidden><div class="glass dialog">
+  <div class="dlg-h"><h2>🌐 Generate for ALL</h2><button class="btn icon" data-close aria-label="Close">✕</button></div>
+  <div class="small">Builds the next session's levels and orders for every symbol on the platform, exactly as each symbol's 15:45 Next-day plan does. One symbol at a time, so the candle requests stay within Dhan's limit. Runs after the close (15:30 NSE / BSE, 23:30 MCX).</div>
+  <div class="gen-prog"><i id="gen-bar"></i></div>
+  <div class="row"><span class="small grow" id="gen-note"></span><button class="btn go" id="gen-run">Generate</button></div>
+  <div class="tablewrap flat mt"><table class="mono"><thead><tr><th class="l">Symbol</th><th class="l">Session</th><th>Orders</th><th class="l">Levels</th></tr></thead><tbody id="gen-body"></tbody></table></div>
+</div></div>
 
 <div class="modal" id="m-confirm" hidden><div class="glass dialog narrow">
   <h2 id="mc-title">Confirm</h2><pre id="mc-text"></pre>
@@ -397,5 +417,7 @@
 <script src="/glass_sort.js"></script>
 <script src="/glass.js"></script>
 <script src="/report.js"></script>
+<script src="/platform.js"></script>
+<script src="/fold.js"></script>
 </body>
 </html>

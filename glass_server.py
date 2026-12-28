@@ -14,8 +14,9 @@ Run it instead of the launcher, not next to it: both would stream the same feed 
 same sheet and order files. While the launcher is running, START and AUTO-TRADE here are refused.
 
 Settings: GLASS_DASHBOARD_PORT (default 8780), GLASS_NO_BROWSER=1 (don't open the browser).
-Crude Oil (MCX) options start with it as a second engine on GLASS_CRUDE_PORT (8781); the page
-switches between NIFTY and CRUDE OIL. GLASS_WITH_CRUDE=0 starts NIFTY only.
+Every other platform symbol (Crude Oil on 8781, SENSEX, BANKNIFTY, NATURAL GAS ... listed in
+platform_symbols.json) starts with it as its own engine; the header switches between them and ALL
+shows every symbol's live trades. GLASS_PLATFORM_SYMBOLS=0 starts NIFTY only.
 """
 
 import atexit
@@ -82,49 +83,113 @@ CRUDE_ENV = {"PIVOT_SYMBOL": "CRUDEOIL", "PIVOT_EXCHANGE": "MCX",
              "PIVOT_DATA_DIR": os.path.join("instances", "CRUDEOIL"), "PIVOT_SHEET_SUFFIX": "CRUDE"}
 
 
-def start_crude_companion(main_port: int):
-    """Crude Oil (MCX) options in the same dashboard: a second engine for CRUDEOIL runs next to
-    NIFTY's (the engine trades one symbol per process) on GLASS_CRUDE_PORT (8781), with its own
-    trades, orders, levels and sheet tabs. The page switches between them with the NIFTY /
-    CRUDE OIL buttons. It restarts after a crash and stops with this dashboard.
-    GLASS_WITH_CRUDE=0 turns it off."""
-    crude_port = int(os.getenv("GLASS_CRUDE_PORT", "8781") or 8781)
-    os.environ["GLASS_PEERS"] = json.dumps([{"label": "CRUDE OIL", "url": f"http://127.0.0.1:{crude_port}/", "order": 1}])
-    env = dict(os.environ, **CRUDE_ENV)
-    env.update(PYTHONUTF8="1", PYTHONIOENCODING="utf-8")   # its output is a pipe: cp1252 on Windows otherwise
-    env.update({"GLASS_DASHBOARD_PORT": str(crude_port), "GLASS_NO_BROWSER": "1",
-                "GLASS_PARENT_PID": str(os.getpid()), "GLASS_WITH_CRUDE": "0",
-                "GLASS_PEERS": json.dumps([{"label": "NIFTY", "url": f"http://127.0.0.1:{main_port}/", "order": 0}])})
-    env.pop("GLASS_RUN_SECONDS", None)
-    state = {"proc": None, "stop": False}
+def seed_test_mode(data_dir: str) -> bool:
+    """A symbol's first start: its order settings are NIFTY's (lots, loss limit, broker) with TEST
+    on, so a new symbol never sends a real order until LIVE is switched on on its own page.
+    An existing folder (Crude, or a symbol that ran before) is left as it is."""
+    path = os.path.join(data_dir, "order_settings.json")
+    if os.path.exists(path):
+        return False
+    os.makedirs(data_dir, exist_ok=True)
+    base = {}
+    try:
+        with open(os.path.join(BASE_DIR, "order_settings.json")) as f:
+            base = json.load(f) or {}
+    except Exception:
+        base = {}
+    base.update({"test_mode": True, "symbols": "", "sell_default_v2": True, "fast_exec_v1": True})
+    with open(path, "w") as f:
+        json.dump(base, f, indent=2)
+    return True
 
-    def pump(proc):
-        for line in iter(proc.stdout.readline, ""):
-            sys.stdout.write("[CRUDE] " + line)
-        proc.stdout.close()
 
-    def run():
-        while not state["stop"]:
-            print(f"   🛢️  Starting Crude Oil (MCX) engine on port {crude_port}...")
+class Companions:
+    """Every platform symbol other than NIFTY runs as its own engine next to the NIFTY dashboard,
+    as Crude Oil always has (AJ, 28 Dec: one platform for every symbol). The list is
+    platform_symbols.json; a symbol added, switched off or removed on the dashboard starts or
+    stops within 10 s. Each engine restarts after a crash and stops with this dashboard."""
+
+    def __init__(self, main_port: int, every_s: float = 10.0, restart_s: float = 10.0):
+        import platform_symbols as ps
+        self.ps, self.main_port, self.every_s = ps, main_port, every_s
+        self.restart_s = restart_s  # wait before an engine that stopped or failed to start is tried again
+        self.procs = {}          # symbol -> {"proc", "stop", "port"}
+        self.lock = threading.Lock()
+        self.running = True
+        os.environ["GLASS_PLATFORM"] = "1"
+        os.environ["GLASS_MAIN_PORT"] = str(main_port)
+        self.sync()
+        threading.Thread(target=self._watch, name="companions", daemon=True).start()
+
+    def _watch(self):
+        while self.running:
+            time.sleep(self.every_s)
             try:
-                proc = subprocess.Popen([sys.executable or "python3", os.path.join(BASE_DIR, "glass_server.py")],
-                                        cwd=BASE_DIR, env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
-                                        text=True, bufsize=1, encoding="utf-8", errors="replace")
+                self.sync()
             except Exception as e:
-                print(f"   ⚠️  Crude Oil engine did not start: {e}")
-                return
-            state["proc"] = proc
-            pump(proc)
-            code = proc.wait()
-            if state["stop"] or code in (0, 130):
-                return
-            print(f"   ⚠️  Crude Oil engine exited with code {code}; restarting in 10 s")
-            time.sleep(10)
+                print(f"   \u26a0\ufe0f  Platform symbols: {e}")
 
-    def stop():
-        state["stop"] = True
-        p = state["proc"]
+    def sync(self):
+        rows = self.ps.load()
+        os.environ["GLASS_PEERS"] = json.dumps(self.ps.peers_for(rows, self.main_port))
+        want = {r["symbol"]: r for r in rows if r["enabled"]}
+        with self.lock:
+            if not self.running:                    # stopped while this pass was waiting: start nothing
+                return
+            for sym in [s for s in self.procs if s not in want or self.procs[s]["port"] != want[s]["port"]]:
+                self._stop(sym)
+            for sym, r in want.items():
+                if sym not in self.procs:
+                    self._start(r, rows)
+
+    def _start(self, row, rows):
+        sym, port = row["symbol"], row["port"]
+        env = dict(os.environ, **self.ps.engine_env(row))
+        if sym not in self.ps.LEGACY and seed_test_mode(os.path.join(BASE_DIR, env["PIVOT_DATA_DIR"])):
+            print(f"   \U0001f9ea {sym}: new on the platform, orders start in TEST")
+        env.update(PYTHONUTF8="1", PYTHONIOENCODING="utf-8")   # its output is a pipe: cp1252 on Windows otherwise
+        env.update({"GLASS_DASHBOARD_PORT": str(port), "GLASS_NO_BROWSER": "1", "GLASS_COMPANION": "1",
+                    "GLASS_PARENT_PID": str(os.getpid()), "GLASS_WITH_CRUDE": "0",
+                    "GLASS_PEERS": json.dumps(self.ps.peers_for(rows, self.main_port, me=sym))})
+        env.pop("GLASS_RUN_SECONDS", None)
+        st = {"proc": None, "stop": False, "port": port}
+        self.procs[sym] = st
+        tag = self.ps.label(sym)
+
+        def pump(proc):
+            for line in iter(proc.stdout.readline, ""):
+                sys.stdout.write(f"[{tag}] " + line)
+            proc.stdout.close()
+
+        def run():
+            while not st["stop"]:
+                print(f"   \u25b6\ufe0f  Starting {tag} engine on port {port}...")
+                try:
+                    proc = subprocess.Popen([sys.executable or "python3", os.path.join(BASE_DIR, "glass_server.py")],
+                                            cwd=BASE_DIR, env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                                            text=True, bufsize=1, encoding="utf-8", errors="replace")
+                except Exception as e:                 # never leaves the symbol without an engine
+                    print(f"   \u26a0\ufe0f  {tag} engine did not start: {e}; trying again in {self.restart_s} s")
+                    time.sleep(self.restart_s)
+                    continue
+                st["proc"] = proc
+                pump(proc)
+                code = proc.wait()
+                if st["stop"] or code in (0, 130):
+                    return
+                print(f"   \u26a0\ufe0f  {tag} engine exited with code {code}; restarting in {self.restart_s} s")
+                time.sleep(self.restart_s)
+
+        threading.Thread(target=run, name=f"engine-{sym}", daemon=True).start()
+
+    def _stop(self, sym):
+        st = self.procs.pop(sym, None)
+        if not st:
+            return
+        st["stop"] = True
+        p = st["proc"]
         if p and p.poll() is None:
+            print(f"   \u23f9\ufe0f  Stopping {self.ps.label(sym)} engine")
             try:
                 p.terminate()
                 p.wait(timeout=10)
@@ -134,9 +199,22 @@ def start_crude_companion(main_port: int):
                 except Exception:
                     pass
 
-    threading.Thread(target=run, daemon=True).start()
-    atexit.register(stop)
-    return stop
+    def stop(self):
+        self.running = False
+        with self.lock:
+            for sym in list(self.procs):
+                self._stop(sym)
+
+
+def start_companions(main_port: int):
+    c = Companions(main_port)
+    atexit.register(c.stop)
+    return c.stop
+
+
+def start_crude_companion(main_port: int):
+    """Kept for older scripts: Crude now starts as one of the platform symbols."""
+    return start_companions(main_port)
 
 
 def watch_parent():
@@ -336,10 +414,11 @@ def main():
             print(f"   ⚠️  Shared Dhan socket not started ({e}): each engine opens its own")
     auto_start_feed(srv.dash, symbol)
     stop_crude = None
-    if not os.getenv("PIVOT_SYMBOL") and os.getenv("GLASS_WITH_CRUDE", "1") != "0":
-        stop_crude = start_crude_companion(srv.server_address[1])
+    if not os.getenv("PIVOT_SYMBOL") and os.getenv("GLASS_PLATFORM_SYMBOLS", "1") != "0":
+        # every platform symbol (Crude, SENSEX, BANKNIFTY ...) as its own engine (platform_symbols.json)
+        stop_crude = start_companions(srv.server_address[1])
         import glass_dashboard as _gd
-        _gd.keep_peers_running(srv.dash)     # Crude runs whenever NIFTY's scanner runs
+        _gd.keep_peers_running(srv.dash)     # the other symbols run whenever NIFTY's scanner runs
     if os.getenv("GLASS_NO_BROWSER") != "1":
         threading.Timer(1.0, lambda: webbrowser.open(url)).start()
     print(f"\n✨ Glass dashboard ready: {url}   (Ctrl+C to stop)\n")

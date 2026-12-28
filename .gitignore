@@ -54,3 +54,4 @@ instances/
 *.pkl.*.tmp
 diagnose_report.txt
 
+platform_symbols.json

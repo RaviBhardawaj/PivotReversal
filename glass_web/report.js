@@ -90,7 +90,7 @@
     $("rp-t-title").textContent = pickedDay ? `Trades on ${pickedDay}` : "Trades";
     $("rp-t-note").textContent = `${list.length} shown, newest first${R.more ? ` · ${R.more} older not listed: pick a shorter period or one symbol` : ""}`;
     $("rp-trades").innerHTML = list.map((t) => `<tr class="${t.status === "OPEN" ? "rp-open-row" : ""}"><td class="l">${esc(t.date.slice(5))}</td><td class="l">${esc(t.entry_time.slice(0, 5))}${t.exit_time ? `<span class="sub">→ ${esc(t.exit_time.slice(0, 5))}</span>` : ""}</td>
-      <td class="l"><b>${esc(nm(t.symbol))}</b> <span class="stk">${esc(t.strike)}</span><span class="tag ${t.type === "PE" ? "pe" : "ce"}">${esc(t.type)}</span> <span class="tag ${t.side === "SELL" ? "sell" : "buy"}">${esc(t.side)}</span>${t.source === "LAB" ? ' <span class="tag tf" title="Paper Lab symbol (paper only)">LAB</span>' : ""}${t.caught_up ? ' <span class="tag tf" title="Entry before START, from the 1-min candles (paper)">CAUGHT UP</span>' : ""}<span class="sub">${esc(t.expiry)}</span></td>
+      <td class="l"><b>${esc(nm(t.symbol))}</b> <span class="stk">${esc(t.strike)}</span><span class="tag ${t.type === "PE" ? "pe" : "ce"}">${esc(t.type)}</span> <span class="tag ${t.side === "SELL" ? "sell" : "buy"}">${esc(t.side)}</span>${t.source === "LAB" ? ' <span class="tag tf" title="Paper Lab symbol (paper only)">LAB</span>' : ""}${t.caught_up ? ' <span class="tag tf" title="Entry before START, from the 1-min candles (paper)">CAUGHT UP</span>' : ""}<span class="sub">${esc(t.expiry)}${t.lots > 1 ? ` · ${t.lots} lots${t.status === "OPEN" ? `, ${t.lots_open} open` : ""}${t.booked_lot_pts ? `, booked ${sg(t.booked_lot_pts)} lot-pts` : ""}` : ""}</span></td>
       <td class="l">${esc(t.tf)}</td><td>${t.entry.toFixed(2)}</td><td>${t.sl ? t.sl.toFixed(2) : "-"}</td><td>${t.exit ? t.exit.toFixed(2) : "-"}</td>
       <td class="l small">${t.status === "OPEN" ? '<span class="st live">● RUNNING</span>' : esc(t.reason)}</td><td>${t.max_pts ? `<span class="up">${sg(t.max_pts)}</span>` : "-"}</td><td><b>${P(t.pts)}</b></td></tr>`).join("")
       || `<tr class="empty"><td colspan="10">No trades in this period.</td></tr>`;
@@ -118,7 +118,7 @@
 
   $("rp-csv").addEventListener("click", () => {
     if (!R || !R.trades) return;
-    const cols = ["date", "symbol", "exchange", "type", "strike", "expiry", "side", "tf", "entry_time", "entry", "sl", "exit_time", "exit", "reason", "max_pts", "pts", "status", "caught_up", "source"];
+    const cols = ["date", "symbol", "exchange", "type", "strike", "expiry", "side", "tf", "entry_time", "entry", "sl", "exit_time", "exit", "reason", "max_pts", "pts", "status", "caught_up", "source", "lots", "lots_open", "booked_lot_pts"];
     const q = (v) => `"${String(v ?? "").replace(/"/g, '""')}"`;
     const rows = R.trades.filter((t) => !pickedDay || t.date === pickedDay);
     const text = [cols.join(",")].concat(rows.map((t) => cols.map((c) => q(t[c])).join(","))).join("\n");

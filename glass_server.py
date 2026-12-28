@@ -338,6 +338,8 @@ def main():
     stop_crude = None
     if not os.getenv("PIVOT_SYMBOL") and os.getenv("GLASS_WITH_CRUDE", "1") != "0":
         stop_crude = start_crude_companion(srv.server_address[1])
+        import glass_dashboard as _gd
+        _gd.keep_peers_running(srv.dash)     # Crude runs whenever NIFTY's scanner runs
     if os.getenv("GLASS_NO_BROWSER") != "1":
         threading.Timer(1.0, lambda: webbrowser.open(url)).start()
     print(f"\n✨ Glass dashboard ready: {url}   (Ctrl+C to stop)\n")

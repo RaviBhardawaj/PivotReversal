@@ -21,6 +21,7 @@
     <div class="pill" id="pill-feed"><span class="dot"></span><span>Feed</span></div>
     <div class="pill" id="o-conn"><span class="dot"></span><span>Broker</span></div>
     <div class="pill mono" id="pill-clock">--:--:--</div>
+    <button class="btn rp-open" id="rp-open" data-report="1" title="Points report: every symbol, every day, closed and running">📊 Report</button>
     <button class="ai-icon" id="ai-open" title="AI analyst: suggestions, highlights, liquidity sweeps and the daily report" aria-label="Open AI analyst">✨<span>AI</span><b id="ai-badge" hidden>0</b></button>
   </div>
 </header>
@@ -206,6 +207,37 @@
   </div>
 </div></div>
 
+<div class="modal" id="m-report" hidden><div class="glass dialog wide">
+  <div class="dlg-h"><h2>📊 Points report <span class="small" id="rp-gen"></span></h2><button class="btn icon" data-close aria-label="Close">✕</button></div>
+  <div class="rp-bar">
+    <span class="fg" id="rp-days"><span class="g">Period</span>
+      <button class="chip a" data-days="1">Today</button><button class="chip" data-days="7">7 days</button><button class="chip" data-days="30">30 days</button><button class="chip" data-days="90">90 days</button><button class="chip" data-days="0">All</button></span>
+    <span class="fg" id="rp-syms"></span>
+    <span class="fg" id="rp-side"><span class="g">Side</span><button class="chip a" data-side="">All</button><button class="chip" data-side="BUY">BUY</button><button class="chip" data-side="SELL">SELL</button></span>
+    <span class="fg" id="rp-tf"><span class="g">Setup</span><button class="chip a" data-tf="">All</button><button class="chip" data-tf="15M">15M</button><button class="chip" data-tf="1H">1H</button></span>
+    <button class="btn sm" id="rp-csv">⬇ CSV</button>
+  </div>
+  <div class="rp-kpis" id="rp-kpis"></div>
+  <div class="grid rp2 mt14">
+    <section class="card"><div class="card-h"><h3>Points curve</h3><span class="small">closed trades in exit order; the dot is today's running points</span></div><div id="rp-curve" class="rp-curve"></div></section>
+    <section class="card"><h3>By exit</h3><div id="rp-exit"></div></section>
+  </div>
+  <section class="card mt14"><h3>By symbol</h3>
+    <div class="tablewrap flat"><table class="mono rp"><thead><tr><th class="l">Symbol</th><th class="l">Exch</th><th>Trades</th><th>Wins</th><th>Losses</th><th>Win %</th><th>Avg win</th><th>Avg loss</th><th>Closed</th><th>Running</th><th>Total</th><th>Today</th></tr></thead><tbody id="rp-sym"></tbody></table></div>
+  </section>
+  <div class="grid rp2 mt14">
+    <section class="card"><div class="card-h"><h3>By day</h3><span class="small">click a day to list only its trades</span></div>
+      <div class="tablewrap"><table class="mono rp"><thead><tr><th class="l">Day</th><th class="l">Symbols</th><th>Trades</th><th>W / L</th><th>Total</th><th>Cumulative</th></tr></thead><tbody id="rp-day"></tbody></table></div></section>
+    <section class="card"><h3>By side and setup</h3>
+      <div class="tablewrap flat"><table class="mono rp"><thead><tr><th class="l">Side</th><th class="l">Setup</th><th>Trades</th><th>Win %</th><th>Closed</th><th>Running</th><th>Total</th></tr></thead><tbody id="rp-setup"></tbody></table></div></section>
+  </div>
+  <section class="card mt14"><div class="card-h"><h3 id="rp-t-title">Trades</h3><span class="small" id="rp-t-note"></span></div>
+    <div class="tablewrap"><table class="mono rp"><thead><tr><th class="l">Day</th><th class="l">Time</th><th class="l">Contract</th><th class="l">Setup</th><th>Entry</th><th>SL</th><th>Exit / LTP</th><th class="l">Exit</th><th>Best</th><th>Points</th></tr></thead><tbody id="rp-trades"></tbody></table></div>
+  </section>
+  <p class="small">Forward test, 1 lot, option points (BUY: exit minus entry). Read from each symbol's trade file on this Mac, so it survives restarts.
+    A redone exit replaces its trade row and is counted once; ABANDONED and REMOVED trades are not counted.</p>
+</div></div>
+
 
 <div class="modal" id="m-confirm" hidden><div class="glass dialog narrow">
   <h2 id="mc-title">Confirm</h2><pre id="mc-text"></pre>
@@ -364,5 +396,6 @@
 <div class="toast" id="toast" hidden></div>
 <script src="/glass_sort.js"></script>
 <script src="/glass.js"></script>
+<script src="/report.js"></script>
 </body>
 </html>

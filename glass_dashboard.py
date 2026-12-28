@@ -24,6 +24,7 @@ from urllib.parse import parse_qs, urlparse
 
 import deleted_strikes   # dashboard deletes, kept on disk until restored
 import insights_runner   # strike highlights, liquidity sweeps, daily report, AI analyst
+import trade_report      # day's points and the all-symbol points report (trade files on disk)
 
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 WEB_DIR = os.path.join(BASE_DIR, "glass_web")
@@ -295,8 +296,32 @@ class GlassDashboard:
             "deleted_strikes": deleted_strikes.active(),
             "notes": notes,
             "highlights": self.insights.get_highlights() if getattr(self, "insights", None) else {},
+            "day_points": self.day_points(),
         })
         return snap
+
+    # ── points: today's total for this engine, and the report over every symbol ──
+    def _own_trades(self):
+        m = self.m
+        tracker = getattr(m.feed, "forward_tracker", None)
+        try:
+            active = [dict(t) for t in tracker.get_active_trades()] if tracker else None
+        except RuntimeError:            # the feed changed the open trades mid-read: use the saved snapshot
+            active = None
+        return getattr(m, "DATA_DIR", trade_report.BASE_DIR), active
+
+    def day_points(self):
+        try:
+            d, active = self._own_trades()
+            return trade_report.day_points(d, active)
+        except Exception as e:
+            return {"error": str(e)}
+
+    def report(self, q):
+        d, active = self._own_trades()
+        days = int(q.get("days") or 1) if str(q.get("days") or "1").lstrip("-").isdigit() else 1
+        return trade_report.build(trade_report.BASE_DIR, days=days, symbol=q.get("symbol", ""), side=q.get("side", ""),
+                                  tf=q.get("tf", ""), own_dir=d, own_active=active)
 
     # ── setup insights: daily report and AI analyst ──
     def ai_state(self):
@@ -1067,6 +1092,8 @@ def _make_handler(dash):
                     return self._send(200, dash.recent_orders())
                 if u.path == "/api/ai":
                     return self._send(200, dash.ai_state())
+                if u.path == "/api/report":
+                    return self._send(200, dash.report(q))
                 if u.path == "/api/health":
                     return self._send(200, {"ok": True})
                 if u.path == "/api/markets":

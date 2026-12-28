@@ -942,12 +942,22 @@ class GlassDashboard:
         except Exception as e:
             return {"ok": False, "error": str(e)}
 
-    def stop(self):
+    def stop(self, body=None):
+        """Stop live scanner. Pressed on any page it stops every symbol's live scanner (AJ, 28 Dec, chosen
+        on the card: "STOP stops every symbol"), as START starts every symbol; each other engine gets
+        {"only": true}. Each one is marked stopped by the user, so nothing starts it again by itself
+        until START. Only the scanner: orders, LIVE / TEST and AUTO-TRADE are not touched (the cockpit's
+        red STOP, which exits positions, is a separate button and stays per symbol)."""
         def run():
             self.app.stop_feed()
             return {"ok": True}
-        self.user_stopped = True       # STOP pressed: the NIFTY page does not start it again
-        return self.on_tk(run)
+        self.user_stopped = True       # STOP pressed: nothing starts it again by itself
+        res = self.on_tk(run)
+        if not (body or {}).get("only"):
+            stop_peers()
+            if (res or {}).get("ok"):
+                res = dict(res, message="Live scanner stopped on every symbol")
+        return res
 
     def set_filters(self, body):
         a = self.app
@@ -1616,7 +1626,7 @@ def _make_handler(dash):
                 "/api/start": lambda: dash.start(body),
                 "/api/catch-up": lambda: dash.catch_up(body),
                 "/api/redo-exits": lambda: dash.redo_exits(body),
-                "/api/stop": dash.stop,
+                "/api/stop": lambda: dash.stop(body),
                 "/api/filters": lambda: dash.set_filters(body),
                 "/api/entry-levels": lambda: dash.entry_levels(body),
                 "/api/strike-zones": lambda: dash.strike_zones(body),
@@ -1729,6 +1739,27 @@ def scanner_status(st, phase="session", close=None) -> dict:
                 "reason": f"before the session: starts by itself at {at}, or press START" if os.getenv("GLASS_AUTOSTART") == "1"
                 else "before the session: press START (or run start_today.command)"}
     return {"running": False, "status": "off", "reason": "not started: press START"}
+
+
+def stop_peers():
+    """STOP on any page also stops every other symbol's live scanner ({"only": true}, not passed on
+    again). Sent to all at once; an engine that is down or still starting has nothing to stop."""
+    def run(p):
+        import urllib.request
+        url = p["url"].rstrip("/") + "/api/stop"
+        try:
+            req = urllib.request.Request(url, data=b'{"only": true}', method="POST",
+                                         headers={"Content-Type": "application/json"})
+            with urllib.request.urlopen(req, timeout=40) as r:
+                res = json.loads(r.read() or b"{}")
+            print(f"[STOP] {p.get('label', url)}: {'stopped too' if res.get('ok') else res.get('error', '')}")
+        except Exception as e:
+            print(f"[STOP] {p.get('label', url)}: not reached ({str(e)[:80]})")
+    th = [threading.Thread(target=run, args=(p,), daemon=True) for p in platform_peers()]
+    for t in th:
+        t.start()
+    for t in th:
+        t.join(45)
 
 
 def start_peers(tries: int = 90, wait_s: float = 10.0):

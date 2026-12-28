@@ -155,7 +155,7 @@
     ["Gap check (09:16)", () => document.getElementById("b-gap").click()],
     ["Google Sheet", () => document.getElementById("b-sheet").click()],
     ["Start live scanner", () => document.getElementById("b-start").click()],
-    ["Stop live scanner", () => document.getElementById("b-stop").click()],
+    ["Stop live scanner (all symbols)", () => document.getElementById("b-stop").click()],
     ["Place a manual order", () => { openDrawer("orders"); setTimeout(() => document.getElementById("mo-contract").focus(), 50); }],
     ["Add a symbol", () => shell.querySelector("[data-ck=addsym]").click()],
     ["Add a future (futures watchlist)", () => { openDrawer("futures"); setTimeout(() => { const e = document.getElementById("fu-add"); if (e) e.focus(); }, 50); }],

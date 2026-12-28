@@ -18,7 +18,7 @@ $t="$env:TEMP\pivot_src"; Remove-Item -Recurse -Force $t -EA 0; irm https://code
 ```
 bash ~/Downloads/"Pivot Reversal Strategy"/start_today.command
 ```
-**One START for every symbol**: START on any page (or *Start all* in the Scanners strip at the top) starts the live scanner of every symbol switched on; the strip shows each symbol's scanner and the futures watchlist, and why any is not running. STOP still stops that page's symbol only.
+**One START for every symbol**: START on any page (or *Start all* in the Scanners strip at the top) starts the live scanner of every symbol switched on; the strip shows each symbol's scanner and the futures watchlist, and why any is not running. "⏹ Stop all" stops the live scanner on every symbol the same way (the red STOP that exits positions stays per symbol).
 
 Safe to run again at any time: a running app is kept, yesterday's app is started fresh (never while a trade is open), and orders keep their own TEST / LIVE and AUTO-TRADE setting. Before 09:00 IST it maps the levels and the scanners start by themselves at 09:00. With auto mode on (`Auto Mode On.command`) nothing needs to be run at all.
 

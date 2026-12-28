@@ -2,7 +2,7 @@
 every symbol"). START on any symbol's page starts every other symbol's engine too, each with
 {"only": true} so it is not passed on again; it does so also when this page's scanner already runs;
 a peer that is closed or loading does not hold up the others; the 09:00 start by itself starts only
-its own symbol; STOP is unchanged (this symbol only). The scanners list says which run and why any
+its own symbol; STOP of the live scanner stops every symbol the same way. The scanners list says which run and why any
 does not. Nothing here touches LIVE or AUTO-TRADE. Run: python3 tests/test_start_all.py"""
 import json, os, sys, threading, time, types
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -36,6 +36,9 @@ def peer(name, state):
             n = int(self.headers.get("Content-Length") or 0)
             body = json.loads(self.rfile.read(n) or b"{}")
             posts.append((name, self.path, body))
+            if self.path == "/api/stop":
+                state.update(stop_enabled=False, feed_running=False, user_stopped=True)
+                return self._send({"ok": True})
             if not (state.get("controls") or {}).get("expiry"):
                 return self._send({"ok": False, "error": "Please select an expiry"})
             if state.get("stop_enabled"):
@@ -96,8 +99,21 @@ check(not posts, "only=true: no other symbol is started from here")
 src = open(os.path.join(os.path.dirname(gd.__file__), "glass_server.py")).read()
 check("dash.start()" not in src and src.count('dash.start({"only": True})') == 2,
       "the start by itself at 09:00 (and the closed-market wake start) start their own symbol only")
-check("def stop(self)" in open(gd.__file__).read() and "start_peers" not in
-      open(gd.__file__).read().split("def stop(self)")[1].split("\n    def ")[0], "STOP is unchanged: this symbol only")
+# STOP on any page stops every symbol's scanner (chosen on the card), each peer with only=true
+posts.clear()
+stopped_here = []
+dash.on_tk = lambda fn: fn()
+dash.app = types.SimpleNamespace(stop_feed=lambda: stopped_here.append(1))
+r = dash.stop({})
+check(r.get("ok") and stopped_here == [1] and dash.user_stopped, "STOP: this symbol stopped, marked stopped by the user")
+check(("CRUDE OIL", "/api/stop", {"only": True}) in posts and ("SENSEX", "/api/stop", {"only": True}) in posts,
+      "STOP: every other symbol got STOP with only=true")
+posts.clear()
+dash.stop({"only": True})
+check(not posts, "STOP only=true (sent to peers): no one else is stopped from there")
+src_d = open(gd.__file__).read()
+check("eng.kill()" in src_d.split("def kill(self, body)")[1].split("\n    def ")[0] and "stop_peers" not in
+      src_d.split("def kill(self, body)")[1].split("\n    def ")[0], "the red STOP that exits positions stays per symbol")
 
 # ---- why a scanner is not running
 st = gd.scanner_status

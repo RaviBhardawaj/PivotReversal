@@ -41,7 +41,7 @@ code = set()
 for root, dirs, files in os.walk(src):
     for f in files:
         code.add(os.path.relpath(os.path.join(root, f), src))
-KEEP_DIRS = {"logs", "reports", "instances", ".venv", "venv", ".git"}
+KEEP_DIRS = {"logs", "reports", "instances", "futures_lab", ".venv", "venv", ".git"}
 DATA_EXT = (".json", ".csv", ".pkl", ".pickle", ".log", ".txt", ".env")
 JUNK_DIRS = ("__pycache__",)
 moves = []

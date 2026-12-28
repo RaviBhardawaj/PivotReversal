@@ -91,10 +91,10 @@ r = tr.build(base, days=0, status=["OPEN"], now=NOW)
 assert {t["status"] for t in r["trades"]} == {"OPEN"} and r["kpis"]["open"] == 2
 r = tr.build(base, days=0, date_from=YDAY, date_to=YDAY, now=NOW)
 assert {t["date"] for t in r["trades"]} == {YDAY} and r["kpis"]["trades"] == 2
-assert all(t["inst"] == "Options" and t["mode"] == "TEST" for t in tr.build(base, days=0, now=NOW)["trades"])
+assert all(t["inst"] == "OPT" and t["mode"] == "TEST" for t in tr.build(base, days=0, now=NOW)["trades"])
 assert tr.build(base, days=0, mode="LIVE", now=NOW)["kpis"]["trades"] == 0
-assert "Options" in tr.build(base, days=0, now=NOW)["options"]["inst"]
-assert tr._norm({"Type": "FUT", "Order_ID": "1234567"}, "CLOSED", "NIFTY", False)["inst"] == "Futures"
+assert "OPT" in tr.build(base, days=0, now=NOW)["options"]["inst"]
+assert tr._norm({"Type": "FUT", "Order_ID": "1234567"}, "CLOSED", "NIFTY", False)["inst"] == "FUT"
 assert tr._norm({"Type": "CE", "Order_ID": "1234567"}, "CLOSED", "NIFTY", False)["mode"] == "LIVE"
 assert tr._norm({"Type": "CE", "Order_ID": "TEST4"}, "CLOSED", "NIFTY", False)["mode"] == "TEST"
 print("C2 multi-value filters, date range, instrument and mode: OK")

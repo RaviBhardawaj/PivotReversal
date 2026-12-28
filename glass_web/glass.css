@@ -281,3 +281,10 @@ tr.up-row.st-near td,tr.up-row.st-sweep td,tr.up-row.st-reclaim td,tr.up-row.st-
  table.upt tr.up-row td::before{content:attr(data-l);display:block;font:600 9.5px var(--ui);letter-spacing:.6px;text-transform:uppercase;color:var(--dim)}
  table.upt tr.up-row td.up-stage{grid-column:1/-1;max-width:none}
  table.upt tr.empty td{display:block}}
+/* Futures watchlist (AJ, 28 Dec) */
+.fu td .lv{color:var(--mut)}.fu td .lv.near{color:var(--y);font-weight:700}
+.fu td.setup{max-width:240px;white-space:normal;line-height:1.3;font-family:var(--ui);font-size:11.5px}
+.fu td.setup b{font-family:var(--mono);font-weight:600}
+.fu .stale{opacity:.55}
+.fu-bar{align-items:center;gap:10px;flex-wrap:wrap}
+.fu td.setup.trade{max-width:none;min-width:250px;white-space:nowrap}

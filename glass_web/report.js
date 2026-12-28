@@ -40,7 +40,7 @@
   function chips(id, key, val) {
     $(id).querySelectorAll(".chip").forEach((b) => b.classList.toggle("a", String(b.dataset[key]) === String(val)));
   }
-  const label = (k, v) => (k === "symbol" ? nm(v) : v);
+  const label = (k, v) => (k === "symbol" ? nm(v) : k === "inst" ? ({OPT: "Options", FUT: "Futures"}[v] || v) : v);
   function menus() {
     const o = (R && R.options) || {};
     $("rp-menus").innerHTML = MENUS.map(([k, n]) => {
@@ -143,7 +143,7 @@
     $("rp-t-title").textContent = pickedDay ? `Trades on ${pickedDay}` : "Trades";
     $("rp-t-note").textContent = `${list.length} shown, newest first${R.more ? ` · ${R.more} older not listed: pick a shorter period or one symbol` : ""}`;
     $("rp-trades").innerHTML = list.map((t) => `<tr class="${t.status === "OPEN" ? "rp-open-row" : ""}"><td class="l">${esc(t.date.slice(5))}</td><td class="l">${esc(t.entry_time.slice(0, 5))}${t.exit_time ? `<span class="sub">→ ${esc(t.exit_time.slice(0, 5))}</span>` : ""}</td>
-      <td class="l"><b>${esc(nm(t.symbol))}</b> <span class="stk">${esc(t.strike)}</span><span class="tag ${t.type === "PE" ? "pe" : "ce"}">${esc(t.type)}</span> <span class="tag ${t.side === "SELL" ? "sell" : "buy"}">${esc(t.side)}</span>${t.inst === "Futures" ? ' <span class="tag tf">FUT</span>' : ""}${t.mode === "LIVE" ? ' <span class="tag buy" title="Real broker order">LIVE</span>' : ""}${t.source === "LAB" ? ' <span class="tag tf" title="Paper Lab symbol (paper only)">LAB</span>' : ""}${t.caught_up ? ' <span class="tag tf" title="Entry before START, from the 1-min candles (paper)">CAUGHT UP</span>' : ""}<span class="sub">${esc(t.expiry)}${t.lots > 1 ? ` · ${t.lots} lots${t.status === "OPEN" ? `, ${t.lots_open} open` : ""}${t.booked_lot_pts ? `, booked ${sg(t.booked_lot_pts)} lot-pts` : ""}` : ""}</span></td>
+      <td class="l"><b>${esc(nm(t.symbol))}</b> <span class="stk">${esc(t.strike)}</span>${t.inst === "FUT" ? "" : `<span class="tag ${t.type === "PE" ? "pe" : "ce"}">${esc(t.type)}</span> `}<span class="tag ${t.side === "SELL" ? "sell" : "buy"}">${esc(t.side)}</span>${t.mode === "LIVE" ? ' <span class="tag buy" title="Real broker order">LIVE</span>' : ""}${t.source === "LAB" ? ' <span class="tag tf" title="Paper Lab symbol (paper only)">LAB</span>' : ""}${t.source === "FUT" ? ' <span class="tag tf" title="Futures watchlist: test trade on the future\'s own price, nothing sent to Dhan">TEST</span>' : ""}${t.caught_up ? ' <span class="tag tf" title="Entry before START, from the 1-min candles (paper)">CAUGHT UP</span>' : ""}<span class="sub">${esc(t.expiry)}${t.lots > 1 ? ` · ${t.lots} lots${t.status === "OPEN" ? `, ${t.lots_open} open` : ""}${t.booked_lot_pts ? `, booked ${sg(t.booked_lot_pts)} lot-pts` : ""}` : ""}</span></td>
       <td class="l">${esc(t.tf)}</td><td>${t.entry.toFixed(2)}</td><td>${t.sl ? t.sl.toFixed(2) : "-"}</td><td>${t.exit ? t.exit.toFixed(2) : "-"}</td>
       <td class="l small">${t.status === "OPEN" ? '<span class="st live">● RUNNING</span>' : esc(t.reason)}</td><td>${t.max_pts ? `<span class="up">${sg(t.max_pts)}</span>` : "-"}</td><td><b>${P(t.pts)}</b></td></tr>`).join("")
       || `<tr class="empty"><td colspan="10">No trades in this period.</td></tr>`;

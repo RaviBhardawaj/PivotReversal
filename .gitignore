@@ -54,5 +54,3 @@ instances/
 *.pkl.*.tmp
 diagnose_report.txt
 
-# web dashboard build output (cloud/build_web.py)
-cloud/dist/

@@ -103,20 +103,10 @@ class DhanAdapter(BrokerAdapter):
             DhanAdapter._shared_token = tok
             self.creds["DHAN_ACCESS_TOKEN"] = tok
 
-    # Optional {get(), put(token)} for a token kept outside this machine (the cloud server's
-    # database), so a restart or deploy reuses the session instead of logging in again.
-    token_store = None
-
     def _use_known_token(self) -> bool:
-        """Try every token already known (saved file, cloud store, the access token in .env) and
-        keep the first that works, before any PIN + TOTP login."""
-        seen, cands = set(), [self.creds.get("DHAN_ACCESS_TOKEN")]
-        if DhanAdapter.token_store:
-            try:
-                cands.append(DhanAdapter.token_store.get())
-            except Exception as e:
-                self.log(f"[DHAN] Cloud token store not readable: {str(e)[:120]}")
-        cands.append(os.getenv("DHAN_ACCESS_TOKEN"))
+        """Try every token already known (saved file, the access token in .env) and keep the first
+        that works, before any PIN + TOTP login (fewer logins: Dhan blocks after too many)."""
+        seen, cands = set(), [self.creds.get("DHAN_ACCESS_TOKEN"), os.getenv("DHAN_ACCESS_TOKEN")]
         for tok in cands:
             tok = str(tok or "").strip()
             if not tok or tok in seen:
@@ -127,7 +117,7 @@ class DhanAdapter(BrokerAdapter):
                 self._req("GET", "/fundlimit")
             except Exception:
                 continue
-            if DhanAdapter.token_store or tok != DhanAdapter._shared_token:
+            if tok != DhanAdapter._shared_token:
                 self._persist_token(tok)
             DhanAdapter._shared_token = tok
             return True
@@ -140,12 +130,6 @@ class DhanAdapter(BrokerAdapter):
             return
         DhanAdapter._shared_token = token
         self.creds["DHAN_ACCESS_TOKEN"] = token
-        store = DhanAdapter.token_store
-        if store:
-            try:
-                store.put(token)          # the cloud server: kept through restarts and deploys
-            except Exception as e:
-                self.log(f"[DHAN] Token not saved to the cloud store: {str(e)[:120]}")
         try:
             with open(self.token_file, "w") as f:
                 f.write(token)

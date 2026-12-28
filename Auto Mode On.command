@@ -1,7 +1,7 @@
 #!/bin/bash
 # Mac: double-click once. The app then runs by itself every trading day (NIFTY + CRUDE OIL):
-# starts 08:45 IST, presses START at 09:00 (WebSocket + strike mapping), stops at 23:30, and sends
-# everything to the web dashboard. It starts again by itself after a restart or login.
+# starts 08:45 IST, presses START at 09:00 (WebSocket + strike mapping), stops at 23:30.
+# It starts again by itself after a restart or login.
 # Turn it off with "Auto Mode Off.command".
 DIR="$(cd "$(dirname "$0")" && pwd)"
 PYTHON=""

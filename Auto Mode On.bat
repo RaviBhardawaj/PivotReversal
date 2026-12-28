@@ -1,7 +1,7 @@
 @echo off
 rem Windows: double-click once. The app then runs by itself every trading day (NIFTY + CRUDE OIL):
-rem starts 08:45 IST, presses START at 09:00 (WebSocket + strike mapping), stops at 23:30, and sends everything
-rem to the web dashboard. It starts by itself when you log in. Turn it off with "Auto Mode Off.bat".
+rem starts 08:45 IST, presses START at 09:00 (WebSocket + strike mapping), stops at 23:30.
+rem It starts by itself when you log in. Turn it off with "Auto Mode Off.bat".
 cd /d "%~dp0"
 set "PYW="
 for /f "delims=" %%p in ('where pythonw 2^>nul') do if not defined PYW set "PYW=%%p"

@@ -109,9 +109,10 @@ class Companions:
     platform_symbols.json; a symbol added, switched off or removed on the dashboard starts or
     stops within 10 s. Each engine restarts after a crash and stops with this dashboard."""
 
-    def __init__(self, main_port: int, every_s: float = 10.0):
+    def __init__(self, main_port: int, every_s: float = 10.0, restart_s: float = 10.0):
         import platform_symbols as ps
         self.ps, self.main_port, self.every_s = ps, main_port, every_s
+        self.restart_s = restart_s  # wait before an engine that stopped or failed to start is tried again
         self.procs = {}          # symbol -> {"proc", "stop", "port"}
         self.lock = threading.Lock()
         self.running = True
@@ -133,6 +134,8 @@ class Companions:
         os.environ["GLASS_PEERS"] = json.dumps(self.ps.peers_for(rows, self.main_port))
         want = {r["symbol"]: r for r in rows if r["enabled"]}
         with self.lock:
+            if not self.running:                    # stopped while this pass was waiting: start nothing
+                return
             for sym in [s for s in self.procs if s not in want or self.procs[s]["port"] != want[s]["port"]]:
                 self._stop(sym)
             for sym, r in want.items():
@@ -165,16 +168,17 @@ class Companions:
                     proc = subprocess.Popen([sys.executable or "python3", os.path.join(BASE_DIR, "glass_server.py")],
                                             cwd=BASE_DIR, env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
                                             text=True, bufsize=1, encoding="utf-8", errors="replace")
-                except Exception as e:
-                    print(f"   \u26a0\ufe0f  {tag} engine did not start: {e}")
-                    return
+                except Exception as e:                 # never leaves the symbol without an engine
+                    print(f"   \u26a0\ufe0f  {tag} engine did not start: {e}; trying again in {self.restart_s} s")
+                    time.sleep(self.restart_s)
+                    continue
                 st["proc"] = proc
                 pump(proc)
                 code = proc.wait()
                 if st["stop"] or code in (0, 130):
                     return
-                print(f"   \u26a0\ufe0f  {tag} engine exited with code {code}; restarting in 10 s")
-                time.sleep(10)
+                print(f"   \u26a0\ufe0f  {tag} engine exited with code {code}; restarting in {self.restart_s} s")
+                time.sleep(self.restart_s)
 
         threading.Thread(target=run, name=f"engine-{sym}", daemon=True).start()
 

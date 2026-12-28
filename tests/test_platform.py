@@ -116,7 +116,35 @@ time.sleep(0.6)
 check("SENSEX" in killed, "a symbol switched off stops")
 check(len([x for x in started if x["PIVOT_SYMBOL"] == "CRUDEOIL"]) == 1, "the other engines are not restarted")
 c.stop()
+n = len(started); time.sleep(0.5)
+check(len(started) == n, "nothing starts again after the dashboard stops")
 check(sorted(set(killed)) == ["CRUDEOIL", "GOLD", "SENSEX"], f"every engine stops with the dashboard: {sorted(set(killed))}")
+
+# one engine failing never stops the others, and it is tried again
+started.clear(); killed.clear()
+os.environ["PIVOT_TOKEN_DIR"] = base; os.environ["PIVOT_FEED_HUB"] = "127.0.0.1:5999"
+fail_once = {"SENSEX": 1}
+class FlakyProc(FakeProc):
+    def __init__(self, cmd, env=None, **k):
+        sym = env["PIVOT_SYMBOL"]
+        if fail_once.get(sym):
+            fail_once[sym] -= 1; started.append({"PIVOT_SYMBOL": sym + "-failed"})
+            raise OSError("could not start")
+        super().__init__(cmd, env, **k)
+        if sym == "GOLD" and len([x for x in started if x.get("PIVOT_SYMBOL") == "GOLD"]) == 1:
+            self.code = 1                          # GOLD crashes straight away the first time
+gs.subprocess = types.SimpleNamespace(Popen=FlakyProc, PIPE=-1, STDOUT=-2)
+json.dump({"symbols": [{"symbol": "CRUDEOIL", "port": 8781}, {"symbol": "SENSEX", "port": 8782}, {"symbol": "GOLD", "port": 8783}]}, open(F, "w"))
+c = gs.Companions(8780, every_s=0.2, restart_s=0.3)
+time.sleep(1.5)
+names = [x["PIVOT_SYMBOL"] for x in started]
+check(names.count("CRUDEOIL") == 1, f"Crude starts once while the others fail: {names}")
+check("SENSEX-failed" in names and names.count("SENSEX") == 1, "an engine that could not start is tried again and runs")
+check(names.count("GOLD") == 2, "an engine that crashed is restarted")
+e = [x for x in started if x.get("PIVOT_SYMBOL") == "CRUDEOIL"][0]
+check(e.get("PIVOT_TOKEN_DIR") == base, "every engine reads the one shared Dhan token (no logins cancelling each other)")
+check(e.get("PIVOT_FEED_HUB") == "127.0.0.1:5999", "every engine uses the one shared Dhan price socket")
+c.stop()
 
 print("\n" + ("ALL PASSED" if not fails else f"{len(fails)} FAILED"))
 sys.exit(1 if fails else 0)

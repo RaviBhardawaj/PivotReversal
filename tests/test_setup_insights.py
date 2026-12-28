@@ -1,14 +1,12 @@
-"""Strike highlights, index liquidity sweeps, the daily report and the AI analyst wiring."""
+"""Strike highlights, index liquidity sweeps and the daily report."""
 import json
 import os
 import sys
 import tempfile
-import types
 import unittest
 from datetime import datetime
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
-import ai_analyst  # noqa: E402
 import setup_insights as si  # noqa: E402
 
 T0 = datetime(2026, 12, 4, 10, 0, 0).timestamp()
@@ -155,52 +153,14 @@ class Report(unittest.TestCase):
     def test_write_and_read_back(self):
         r = self.build()
         with tempfile.TemporaryDirectory() as d:
-            path = si.write_report(r, {"summary": "ok", "worked": ["a"], "failed": [], "rules_to_test": [], "next_session_watch": []}, d)
+            path = si.write_report(r, d)
             with open(path) as f:
                 back = json.load(f)
-            self.assertEqual(back["ai_review"]["summary"], "ok")
+            self.assertNotIn("ai_review", back)
             md = open(path[:-5] + ".md").read()
             self.assertIn("# Daily report: NIFTY 2026-12-04", md)
-            self.assertIn("## AI review (Claude)", md)
+            self.assertNotIn("AI review", md)
             self.assertEqual(si.recent_reports(5, d)[0]["date"], "2026-12-04")
-
-
-class FakeClient:
-    def __init__(self, payload, stop="end_turn"):
-        self.calls = []
-        payload_text = json.dumps(payload)
-
-        def create(**kw):
-            self.calls.append(kw)
-            return types.SimpleNamespace(stop_reason=stop, model=kw["model"],
-                                         content=[types.SimpleNamespace(type="text", text=payload_text)])
-        self.beta = types.SimpleNamespace(messages=types.SimpleNamespace(create=create))
-
-
-class Analyst(unittest.TestCase):
-    def test_call_uses_opus_structured_output_and_fallbacks(self):
-        c = FakeClient({"market_read": "x", "suggestions": []})
-        data, model = ai_analyst.call_claude("hi", ai_analyst.SUGGEST_SCHEMA, client=c)
-        kw = c.calls[0]
-        self.assertEqual(model, "claude-opus-5-5")
-        self.assertEqual(kw["output_config"]["format"]["type"], "json_schema")
-        self.assertEqual(kw["fallbacks"], "default")
-        self.assertNotIn("thinking", kw)
-        self.assertEqual(data["market_read"], "x")
-
-    def test_refusal_raises(self):
-        c = FakeClient({}, stop="refusal")
-        with self.assertRaises(RuntimeError):
-            ai_analyst.call_claude("hi", ai_analyst.SUGGEST_SCHEMA, client=c)
-
-    def test_auto_needs_key_and_respects_gap(self):
-        a = ai_analyst.Analyst()
-        old = os.environ.pop("ANTHROPIC_API_KEY", None)
-        try:
-            self.assertFalse(a.ask(lambda: {}, "t", auto=True))
-        finally:
-            if old is not None:
-                os.environ["ANTHROPIC_API_KEY"] = old
 
 
 if __name__ == "__main__":

@@ -8491,7 +8491,7 @@ class FeedEngine:
                 self.sync_orders_to_sheet()             # push new paper/live order rows
                 if loop % 20 == 0 and status_cb:
                     status_cb(
-                        f"● LIVE | spot:{spot} ({sp_zone}) | {len(all_watch)} active watch | {now_str}"
+                        f"● LIVE | spot:{spot:.2f} ({sp_zone}) | {len(all_watch)} active watch | {now_str}"
                     )
 
                 # ── Catch-up once a session (also when the scanner was already running before an

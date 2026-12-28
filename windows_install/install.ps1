@@ -123,7 +123,7 @@ Get-ChildItem -Path $Src.FullName -Recurse -File -Force | ForEach-Object {
     $n++
 }
 # Production clean-up (28 Dec): files no longer in the app go to the backup folder
-foreach ($old in @('Start Option Chain.bat', 'main.py', 'redo_today_s1.py', 'backfill_missed_entries.py', 'tests\test_backfill_expiries.py')) {
+foreach ($old in @('Start Option Chain.bat', 'main.py', 'redo_today_s1.py', 'backfill_missed_entries.py', 'tests\test_backfill_expiries.py', 'ai_analyst.py', 'tests\run_insights_demo.py')) {
     $o = Join-Path $App $old
     if (Test-Path -LiteralPath $o) {
         $b = Join-Path $Bk $old

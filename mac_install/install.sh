@@ -19,8 +19,7 @@
 # pivots come from Dhan first and Angel One as the backup; 4 BUY strikes per timeframe (2 CE + 2 PE);
 # SELL strikes hidden until SELL is switched on in Entry levels. Installs requirements.txt.
 # Setup insights (5 Dec): ATM/near-ITM strike highlights (rising, rejected at P, held P), index liquidity
-# sweeps of prior highs/lows, a daily report at 15:35 (reports/daily_DATE.json + .md) and the AI reversal
-# analyst (Claude Opus 5.5, suggestions only; add the Anthropic API key on the dashboard). Installs anthropic.
+# sweeps of prior highs/lows and a daily report at 15:35 (reports/daily_DATE.json + .md).
 # Entry levels (5 Dec): CE BUY / PE BUY at S1 (default), S2, S1 then S2, or off; SELL at R2, R1 or off,
 # set on the glass dashboard (card "Entry levels").
 # Crude Oil (21 Dec): MCX Crude Oil options with the same strategy, in the same dashboard (NIFTY / CRUDE OIL
@@ -30,6 +29,8 @@
 # Production clean-up (28 Dec): the old option-chain window's launchers (run.sh, run_option_chain.command)
 # and finished one-off fix scripts are moved to the backup; main.py (the old cloud server's
 # placeholder, removed once the Railway project was deleted) too. User scripts find the app's Python themselves (app_python.py).
+# AI analyst removed (28 Dec): ai_analyst.py and its demo go to the backup; the top boxes show today's
+# forward-test trades in TEST (broker OFF) and the real Dhan orders in LIVE.
 # Every replaced file is backed up first; advanced_strategy* files are moved to the backup.
 set -e
 APP="${APP:-$HOME/Downloads/Pivot Reversal Strategy}"
@@ -72,9 +73,6 @@ done
 "$PY" -m pip install --quiet -r "$TMP/requirements.txt" || "$PY" -m pip install --quiet --user -r "$TMP/requirements.txt" \
   || echo "Note: some packages did not install; run: $PY -m pip install -r requirements.txt"
 
-# The AI reversal analyst calls Claude through the anthropic package (the rest works without it).
-"$PY" -c "import anthropic" 2>/dev/null || "$PY" -m pip install --quiet anthropic || "$PY" -m pip install --quiet --user anthropic \
-  || echo "Note: could not install anthropic; the AI analyst panel will say how to install it."
 
 # 2. Back up, then install.
 BK="_backup_$(date +%Y%m%d_%H%M%S)_oneclick"
@@ -101,6 +99,10 @@ done
 # settings in .env (the old .env is kept in the backup folder). Dhan and Angel keys are untouched.
 for f in cloud cloud_sync.py main.py .python-version railway.json tests/test_cloud_sync.py tests/test_dhan_token_store.py .autopilot_off; do
   [ -e "$f" ] && mv "$f" "$BK/" && echo "Moved $f to $BK/ (web version removed)"
+done
+# AI analyst removed (28 Dec)
+for f in ai_analyst.py tests/run_insights_demo.py; do
+  [ -e "$f" ] && mkdir -p "$BK/$(dirname "$f")" && mv "$f" "$BK/$f" && echo "Moved $f to $BK/ (AI analyst removed)"
 done
 if [ -f .env ] && grep -qE '^(PIVOT_CLOUD|PIVOT_ENGINE_TOKEN|PIVOT_WEB_ALLOW_LIVE|PIVOT_SERVER|SUPABASE_)' .env; then
   cp -p .env "$BK/.env"

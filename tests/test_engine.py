@@ -247,7 +247,7 @@ print("6 ok")
 
 # ── 7. max loss ──
 tmp2 = tempfile.mkdtemp(); FB.clear()
-eng2 = make(tmp2, clock, {"max_loss_rs": 1000})
+eng2 = make(tmp2, clock, {"max_loss_rs": 1000, "no_loss_limit_v1": True})   # a limit set again in Settings
 eng2.connect(); eng2.set_auto(True, confirmed=True); b2 = FB["b"]
 b2.ltp["1"] = 100; eng2.enter(trade("L1", sl=80), inst("1", lot=75)); settle(eng2); settle(eng2)
 b2.ltp["1"] = 80; b2.match(); settle(eng2)
@@ -255,6 +255,19 @@ check(eng2.realized_rs == -1500, f"loss {eng2.realized_rs}")
 b2.ltp["2"] = 100; eng2.enter(trade("L2"), inst("2")); settle(eng2)
 check("L2" not in eng2.positions and "max loss" in eng2.order_status_for("L2"), "max loss blocks")
 check(any("MAX LOSS" in a for a in eng2._alerts), "max loss alert")
+# 28 Dec: the old saved ₹5,000 limit is removed; 0 = no loss limit, a loss never blocks entries
+tmp2b = tempfile.mkdtemp(); FB.clear()
+eng2b = make(tmp2b, clock, {"max_loss_rs": 5000})
+check(eng2b.settings["max_loss_rs"] == 0, f"saved ₹5,000 limit removed ({eng2b.settings['max_loss_rs']})")
+check(not E.loss_limit_hit(-999999, 0) and E.loss_limit_hit(-1000, 1000) and not E.loss_limit_hit(0, 0),
+      "0 means no loss limit")
+eng2b.connect(); eng2b.set_auto(True, confirmed=True); b2b = FB["b"]
+b2b.ltp["1"] = 100; eng2b.enter(trade("N1", sl=80), inst("1", lot=75)); settle(eng2b); settle(eng2b)
+b2b.ltp["1"] = 80; b2b.match(); settle(eng2b)
+b2b.ltp["2"] = 100; eng2b.enter(trade("N2"), inst("2")); settle(eng2b)
+check("N2" in eng2b.positions, "no loss limit: the next entry still goes in after a loss")
+eng2b.save_settings({"max_loss_rs": 3000})
+check(make(tmp2b, clock).settings["max_loss_rs"] == 3000, "a limit set again in Settings is kept after a restart")
 print("7 ok")
 
 # ── 8. restart: open position restored; closed at broker while app was down ──

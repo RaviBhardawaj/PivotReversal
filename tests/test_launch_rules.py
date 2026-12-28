@@ -29,6 +29,7 @@ _src = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "Options-a
 _spec = importlib.util.spec_from_file_location("app", _src)
 app = importlib.util.module_from_spec(_spec)
 _spec.loader.exec_module(app)
+app.LOT_EXIT_LOTS = 1   # these cases cover the single-lot exit (old trades, broker orders); the 5-lot exit: test_lot_exit.py
 
 fails = []
 

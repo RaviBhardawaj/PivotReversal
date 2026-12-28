@@ -118,7 +118,7 @@ function renderOrders(o) {
   $("o-pnl").textContent = o.pnl_rs !== undefined ? "₹" + pnl.toLocaleString("en-IN", {maximumFractionDigits: 0}) : "--";
   $("o-pnl").className = "mono " + (pnl > 0 ? "up" : pnl < 0 ? "dn" : "");
   $("o-open").textContent = o.open ?? "--";
-  $("o-limit").textContent = o.max_loss_rs ? "₹" + Number(o.max_loss_rs).toLocaleString("en-IN") : "--";
+  $("o-limit").textContent = Number(o.max_loss_rs) > 0 ? "₹" + Number(o.max_loss_rs).toLocaleString("en-IN") : "No loss limit";
   $("o-note").textContent = o.error || (!o.connected ? (o.status || "") : (o.note || "")).slice(0, 160);
   $("o-conn").className = "pill " + (o.connected ? "on" : "off");
   $("o-conn").lastElementChild.textContent = o.connected ? "Broker connected" : "Broker not connected";
@@ -318,7 +318,8 @@ function rowInfo(r) {
   const isExit = isTrail || /Exit|Closed|Square/i.test(status);
   const live = tag === "active_buy" || tag === "active_sell";
   const trade = live || tag === "target" || isSL || (hits > 0);
-  const closed = isSL || isExit || hits >= 3;
+  // a trade is closed only when its exit is recorded (5-lot exit: it runs on after T3 / T5)
+  const closed = isSL || isExit;
   const setup = /ready/.test(tag);
   const entry = fnum(v.Entry), ltp = fnum(v.LTP), sl = fnum(v.SL);
   const tg = ["T1", "T2", "T3", "T4", "T5"].map((t) => fnum(v[t]));
@@ -802,9 +803,9 @@ const ORDER_ROWS = [
   ["Product", "radio", "product", [["INTRADAY", "Intraday"], ["CARRY", "Carry"]]],
   ["Stop-loss order at broker", "check", "sl_at_broker"], ["SL limit gap %", "dec", "sl_limit_gap_pct"],
   ["Trade timeframes", "tf"], ["Take SELL setups (short)", "check", "take_sell_setups"],
-  ["Max trades per day", "num", "max_trades"], ["Max loss per day (₹)", "num", "max_loss_rs"],
+  ["Max trades per day", "num", "max_trades"], ["Max loss per day (₹, 0 = no limit)", "num", "max_loss_rs"],
   ["Max value per order (₹, 0 = no cap)", "num", "max_order_value"],
-  ["At T5: book half, run the rest with SL at T4", "check", "t5_runner"],
+  ["At T5: book half, run the rest with SL at T4 (NIFTY; Crude closes in full)", "check", "t5_runner"],
 ];
 
 async function openSettings() {

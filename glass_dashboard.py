@@ -489,7 +489,7 @@ class GlassDashboard:
                  if eng.test_mode else
                  f"Real orders will be sent to {self.m.BROKER_LABELS.get(eng.broker_name, eng.broker_name)} ")
                 + f"for every {tfs} entry.\n\nLots per trade: {s['lots']}   Max trades/day: {s['max_trades']}   "
-                f"Max loss/day: ₹{s['max_loss_rs']:,}\nSELL setups: {'traded' if s['take_sell_setups'] else 'skipped'}   "
+                f"Max loss/day: {('₹' + format(s['max_loss_rs'], ',')) if s['max_loss_rs'] else 'no loss limit'}\nSELL setups: {'traded' if s['take_sell_setups'] else 'skipped'}   "
                 f"Stop-loss at broker: {'yes' if s['sl_at_broker'] else 'no'}\n\nTurn on auto-trading?")}
         ok, msg = eng.set_auto(True, confirmed=True)
         return {"ok": ok, "message": msg}

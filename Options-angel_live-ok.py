@@ -6494,7 +6494,10 @@ class FeedEngine:
             if mapped_strikes_mgr and mapped_strikes_mgr.is_restricted_mode() \
                     and not mapped_strikes_mgr.is_strike_active(symbol, stk, opt):
                 continue
-            piv = self.strike_pivots.get(str(tok))
+            # the contract's levels by token, else by (type, strike, expiry) as the dashboard finds
+            # them (AJ, 28 Dec: Crude 7550 / 7900 CE showed levels on the page, the catch-up had none)
+            piv = (self.strike_pivots.get(str(tok)) or self.strike_pivots.get((opt, stk, exp))
+                   or (self.strike_pivots.get((opt, stk)) if self.strike_pivots.get((opt, stk), {}).get("expiry", exp) == exp else None))
             redo, widen = None, False
             if tracker.has_trade_today(symbol, opt, stk, exp, "BUY", day):
                 # an above-entry trade an earlier build gave SL S3, not the LL: fixed below, once the
@@ -6651,7 +6654,9 @@ class FeedEngine:
                 # running it again never adds a trade twice.
                 def _have():
                     return {t for t, m in self.token_to_meta.items()
-                            if m.get("symbol", symbol) == symbol and str(t) in self.strike_pivots}
+                            if m.get("symbol", symbol) == symbol and (
+                                str(t) in self.strike_pivots
+                                or (m.get("opt_type"), int(m.get("strike") or 0), m.get("expiry", "") or "") in self.strike_pivots)}
                 seen = _have()
                 t1 = time.time()
                 while self.running and time.time() - t1 < 1800:

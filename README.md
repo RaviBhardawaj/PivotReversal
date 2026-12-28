@@ -14,6 +14,12 @@ If raw.githubusercontent.com is blocked on Windows:
 ```
 $t="$env:TEMP\pivot_src"; Remove-Item -Recurse -Force $t -EA 0; irm https://codeload.github.com/RaviBhardawaj/PivotReversal/zip/refs/heads/main -OutFile "$t.zip"; Expand-Archive "$t.zip" $t -Force; $env:SRC=(Get-ChildItem $t -Directory)[0].FullName; iex (Get-Content -Raw "$env:SRC\windows_install\install.ps1")
 ```
+**Every day (Mac)**: one command starts the app and every scanner (NIFTY and each symbol switched on, plus the futures watchlist), so today's strikes, levels and planned trades (entry, SL, targets in Upcoming trades) are mapped without pressing START on each page:
+```
+bash ~/Downloads/"Pivot Reversal Strategy"/start_today.command
+```
+Safe to run again at any time: a running app is kept, yesterday's app is started fresh (never while a trade is open), and orders keep their own TEST / LIVE and AUTO-TRADE setting. Before 09:00 IST it maps the levels and the scanners start by themselves at 09:00. With auto mode on (`Auto Mode On.command`) nothing needs to be run at all.
+
 On a new machine, fill in `.env` (or copy `.env`, `credentials.json` and `token.pickle` from the other machine) into the app folder. Then open http://127.0.0.1:8780 and press START. Use the NIFTY | CRUDE OIL switch in the header for Crude.
 
 # PivotReversal
@@ -33,6 +39,7 @@ placement through Dhan.
 | `brokers/` | Order engine and broker adapters (`angel.py`, `dhan.py`, `xts.py`) |
 | `eod_planner.py` | End-of-day planner that builds the next day's pivot plan |
 | `glass_server.py`, `glass_dashboard.py`, `headless_tk.py`, `glass_web/`, `run_glass_dashboard.command` | Glass dashboard: the project's own web dashboard on http://127.0.0.1:8780, run on its own |
+| `start_today.py`, `start_today.command` | The daily start: app up, every scanner started (or levels mapped before 09:00), planned trades listed |
 | `app_python.py` | Lets the user scripts (`python3 prune_history.py`, ...) find the app's own Python |
 | `dhan_login.py` | Stand-alone Dhan PIN + TOTP login helper |
 | `futures_watch.py`, `futures_lab.py`, `glass_web/futures.js` | Futures watchlist: every future in one light TEST process on the shared feed |

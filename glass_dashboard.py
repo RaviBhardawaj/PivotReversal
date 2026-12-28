@@ -29,6 +29,10 @@ import trade_report      # day's points and the all-symbol points report (trade 
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 WEB_DIR = os.path.join(BASE_DIR, "glass_web")
 DEFAULT_PORT = 8780
+# When this engine started and whether it presses START by itself (GLASS_AUTOSTART): /api/health
+# tells start_today.py if the running app is today's and will start its scanners (AJ, 28 Dec)
+STARTED_AT = datetime.now()
+STARTED_TS = time.time()
 STATIC_TYPES = {".html": "text/html; charset=utf-8", ".css": "text/css; charset=utf-8",
                 ".js": "application/javascript; charset=utf-8", ".svg": "image/svg+xml",
                 ".png": "image/png", ".ico": "image/x-icon"}
@@ -1459,7 +1463,9 @@ def _make_handler(dash):
                 if u.path == "/api/report":
                     return self._send(200, dash.report(q))
                 if u.path == "/api/health":
-                    return self._send(200, {"ok": True})
+                    return self._send(200, {"ok": True, "started": STARTED_AT.isoformat(timespec="seconds"), "started_ts": STARTED_TS,
+                                            "autostart": os.getenv("GLASS_AUTOSTART") == "1",
+                                            "symbol": (os.getenv("PIVOT_SYMBOL") or "NIFTY").strip().upper()})
                 if u.path == "/api/markets":
                     return self._send(200, markets_info())
                 if u.path == "/api/platform":

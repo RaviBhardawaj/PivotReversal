@@ -399,6 +399,170 @@ class GlassDashboard:
                 + (f", waiting for levels of {len(miss)} strike(s)" if miss else "") if plan else "",
                 "error": "" if plan else f"{sym}: no next-session levels yet (see the log)"}
 
+    # ── upcoming trades: every setup not triggered yet, with entry, SL and T1-T5 (AJ, 28 Dec) ──
+    def _session_levels(self, sym: str, session: str) -> dict:
+        """{token: levels} of the session on screen: the session cache when it is this session's,
+        else the feed's own strike levels (they carry the same S3-R3)."""
+        m, feed = self.m, self.m.feed
+        cd = m.read_json_file(m.STRIKE_PIVOT_CACHE)
+        if cd.get("symbol") == sym and cd.get("basis_key") == f"{session}:session" and cd.get("strikes"):
+            return dict(cd.get("strikes") or {})
+        out = {}
+        with feed.lock:
+            items = list((getattr(feed, "strike_pivots", {}) or {}).items())
+        for k, v in items:
+            if not (isinstance(k, tuple) and len(k) == 3 and isinstance(v, dict)):
+                continue
+            lv = dict(v)
+            lv.setdefault("opt_type", k[0])
+            lv.setdefault("strike", k[1])
+            lv.setdefault("expiry", k[2])
+            out[f"{k[0]}:{k[1]}:{k[2]}"] = lv
+        return out
+
+    def _session_mtf(self, sym: str) -> dict:
+        """The index pivots that pick today's strikes: the feed's, else today's cached ones
+        (tv_pivot_cache.json, built today before the close). Never fetched from here."""
+        m, feed = self.m, self.m.feed
+        if feed.mtf_pivots:
+            return dict(feed.mtf_pivots)
+        c = (m.read_json_file(os.path.join(m.DATA_DIR, "tv_pivot_cache.json")) or {}).get(sym) or {}
+        today = datetime.now().date()
+        try:
+            prev = m.tcal.prev_trading_day(today, sym).isoformat()
+        except Exception:
+            prev = ""
+        # built today before the close, or after the last session's close (the same sessions)
+        if c.get("15-Min") and c.get("1-Hour") and ((c.get("date") == today.isoformat() and c.get("basis") == "pre_close")
+                                                    or (c.get("date") == prev and c.get("basis") == "post_close")):
+            return {k: c[k] for k in ("Weekly", "Daily", "1-Hour", "15-Min") if k in c}
+        return {}
+
+    def upcoming(self):
+        """This engine's upcoming trades. Until the close: today's setups from the session's strike
+        levels and strikes (the Next-day plan's rules) with each one's live stage; when the levels are
+        not loaded, the plan stored for today. After the close: the next session's stored plan."""
+        import next_day_orders
+        import platform_symbols as ps
+        import upcoming_trades as ut
+        m, feed = self.m, self.m.feed
+        c = self.snap.get("controls") or {}
+        sym = c.get("symbol") or (os.getenv("PIVOT_SYMBOL") or "NIFTY").strip().upper()
+        exp = str(c.get("expiry") or "").strip().upper()
+        now = datetime.now()
+        try:
+            after = bool(m.tcal.is_after_close(now, sym))
+        except Exception:
+            after = False
+        session = m.pivot_session_date(now, sym).isoformat()
+        el = dict(getattr(m, "get_entry_levels", dict)() or {})
+        running = bool(getattr(feed, "running", False))
+        setups, missing, source, levels = [], [], "", {}
+        if not after:
+            levels = m.drop_expired(self._session_levels(sym, session), now.date())
+            mtf = self._session_mtf(sym) if levels else {}
+            if mtf:
+                step = m.get_symbol_step(sym, m.get_symbol_exchange(sym))
+                focus = m.select_daily_4_focus_strikes(mtf, step)
+                setups, missing = next_day_orders.build_setups(sym, session, exp, focus, levels, el)
+                if not setups and exp:
+                    setups, missing = next_day_orders.build_setups(sym, session, "", focus, levels, el)
+                source = "live" if running else "levels"
+        plan = {}
+        if not setups:
+            plan = m.load_next_day_plan(sym, now) or {}
+            if str(plan.get("target_trading_date", ""))[:10] == session:
+                setups, missing = list(plan.get("setups") or []), list(plan.get("missing_levels") or [])
+                source = "plan"
+        dkeys = deleted_strikes.active_keys()
+        setups = [s for s in setups if deleted_strikes.key(sym, s.get("expiry"), s.get("strike"), s.get("type")) not in dkeys]
+        with feed.lock:
+            states = ut.states_from_feed(getattr(feed, "strategy_states", {}) or {}) if not after else {}
+
+        def ltp_of(ot, stk, e):
+            if running:
+                return feed.get_strike_ltp(ot, stk, e or None)
+            lv = next_day_orders.find_levels(levels, ot, stk, e) if levels else None
+            return _f((lv or {}).get("prev_c") or (lv or {}).get("close"))
+        label = ps.label(sym)
+        rows = ut.build_rows(sym, label, session, "next" if after else "today", setups, states,
+                             ltp_of if not after else None, el, source)
+        for r in rows:
+            r["ltp_kind"] = "live" if running else "close"
+        if not setups:
+            why = (f"{label}: the next session's plan is not built yet. Press Generate for ALL (after the "
+                   f"{m.tcal.market_close_time(sym).strftime('%H:%M')} close)." if after else
+                   f"{label}: today's strike levels are not loaded yet. Press Load levels (or START on its page).")
+        elif missing:
+            why = f"{label}: waiting for the levels of {len(missing)} strike(s): {', '.join(missing[:6])}"
+        else:
+            why = ""
+        return {"ok": True, "symbol": sym, "label": label, "session": session, "phase": "next" if after else "today",
+                "source": source, "feed_running": running, "market_open": bool(m.is_live_market_open()),
+                "entry_levels": el, "rows": rows, "missing": missing, "note": why,
+                "generated_at": plan.get("generated_at", "") if source == "plan" else now.strftime("%Y-%m-%d %H:%M:%S")}
+
+    def platform_upcoming(self):
+        """Every symbol's upcoming trades (this engine and each other engine's /api/upcoming)."""
+        import urllib.request
+        import platform_symbols as ps
+        now = time.time()
+        cache = getattr(self, "_up_cache", None)
+        if cache and now - cache[0] < 2.0:
+            return cache[1]
+        try:
+            mine = self.upcoming()
+        except Exception as e:
+            traceback.print_exc()
+            me = (os.getenv("PIVOT_SYMBOL") or ps.MAIN_SYMBOL).strip().upper()
+            mine = {"ok": False, "symbol": me, "label": ps.label(me), "rows": [], "note": f"{ps.label(me)}: {str(e)[:120]}"}
+        markets = [dict(mine, url="", self=True, up=True)]
+        peers = platform_peers()
+        out = [None] * len(peers)
+
+        def ask(i, p):
+            sym = p.get("symbol") or p.get("label", "")
+            base = {"symbol": sym, "label": p.get("label", "") or ps.label(sym), "url": p["url"], "self": False}
+            try:
+                with urllib.request.urlopen(p["url"].rstrip("/") + "/api/upcoming", timeout=4) as r:
+                    d = json.loads(r.read() or b"{}")
+                out[i] = {**d, **base, "label": d.get("label") or base["label"], "up": True}
+            except Exception as e:
+                out[i] = {**base, "up": False, "rows": [],
+                          "note": f"{base['label']}: engine " + ("starting" if "refused" in str(e).lower() else
+                                                                 "not answering" if "404" not in str(e) else "needs the update")}
+        th = [threading.Thread(target=ask, args=(i, p), daemon=True) for i, p in enumerate(peers)]
+        for t in th:
+            t.start()
+        for t in th:
+            t.join(5)
+        markets += [x for x in out if x]
+        res = {"ok": True, "markets": markets, "at": datetime.now().strftime("%H:%M:%S")}
+        self._up_cache = (now, res)
+        return res
+
+    def platform_map_levels(self, body):
+        """Load levels: map one symbol's strike levels now (its engine's Map levels), so its upcoming
+        trades show without pressing START on its page."""
+        import urllib.request
+        sym = str((body or {}).get("symbol") or "").strip().upper()
+        me = (os.getenv("PIVOT_SYMBOL") or "NIFTY").strip().upper()
+        self._up_cache = None
+        if not sym or sym == me:
+            return self.map_levels()
+        p = next((p for p in platform_peers() if (p.get("symbol") or p.get("label")) == sym), None)
+        if not p:
+            return {"ok": False, "error": f"{sym} is not running on this Mac"}
+        req = urllib.request.Request(p["url"].rstrip("/") + "/api/map-levels", data=b"{}", method="POST",
+                                     headers={"Content-Type": "application/json"})
+        try:
+            with urllib.request.urlopen(req, timeout=15) as r:
+                d = json.loads(r.read() or b"{}")
+        except Exception as e:
+            return {"ok": False, "error": f"{sym}: {str(e)[:120]}"}
+        return {"ok": bool(d.get("ok")), "message": f"{sym}: mapping strike levels, they show here in a minute",
+                "error": d.get("error", "")}
+
     def _market_rows(self, st: dict) -> dict:
         """What the ALL view and the Symbols card need from one engine's /api/state."""
         o = st.get("orders") or {}
@@ -1255,6 +1419,10 @@ def _make_handler(dash):
                     return self._send(200, markets_info())
                 if u.path == "/api/platform":
                     return self._send(200, dash.platform_state())
+                if u.path == "/api/upcoming":
+                    return self._send(200, dash.upcoming())
+                if u.path == "/api/platform/upcoming":
+                    return self._send(200, dash.platform_upcoming())
                 return self._static(u.path)
             except (BrokenPipeError, ConnectionResetError):
                 return          # the page was closed or reloaded mid-reply: nothing to report
@@ -1316,6 +1484,7 @@ def _make_handler(dash):
                 "/api/platform/change": lambda: dash.platform_change(body),
                 "/api/platform/generate-all": lambda: dash.generate_all(body),
                 "/api/next-day/build": lambda: dash.next_day_build(body),
+                "/api/platform/map-levels": lambda: dash.platform_map_levels(body),
             }
             fn = routes.get(u.path)
             if not fn:

@@ -1321,4 +1321,4 @@ async function loadMarkets() {
   });
   ping(); setInterval(ping, 15000);
 }
-loadMarkets();
+// loadMarkets() is replaced by platform.js (every symbol, ALL and +)

@@ -323,6 +323,142 @@ class GlassDashboard:
         return trade_report.build(trade_report.BASE_DIR, days=days, symbol=q.get("symbol", ""), side=q.get("side", ""),
                                   tf=q.get("tf", ""), own_dir=d, own_active=active)
 
+    # ── one platform: every symbol's engine, the ALL view and Generate for ALL (AJ, 28 Dec) ──
+    def next_day_build(self, body=None):
+        """This engine's next-session levels and orders, now (the same build as the 15:45 timer).
+        Only after this symbol's close: before it, today's candle is not complete."""
+        m, feed = self.m, self.m.feed
+        sym = (self.snap.get("controls") or {}).get("symbol") or (os.getenv("PIVOT_SYMBOL") or "NIFTY")
+        now = datetime.now()
+        try:
+            after = m.tcal.is_after_close(now, sym)
+        except Exception:
+            after = False
+        if not after:
+            close = m.tcal.market_close_time(sym).strftime("%H:%M")
+            return {"ok": False, "symbol": sym, "error": f"{sym}: the next-day plan is built after the {close} close"}
+        with feed.lock:
+            feed._next_levels_date = None          # build again even if the 15:45 timer already ran
+        feed.build_next_day_levels(sym)
+        plan = (feed.next_day_plan or {}).get(sym) or {}
+        n = len(plan.get("setups") or [])
+        miss = plan.get("missing_levels") or []
+        return {"ok": bool(plan), "symbol": sym, "orders": n, "session": plan.get("target_trading_date", ""),
+                "missing": miss, "message": f"{sym}: {n} order(s) for {plan.get('target_trading_date', 'the next session')}"
+                + (f", waiting for levels of {len(miss)} strike(s)" if miss else "") if plan else "",
+                "error": "" if plan else f"{sym}: no next-session levels yet (see the log)"}
+
+    def _market_rows(self, st: dict) -> dict:
+        """What the ALL view and the Symbols card need from one engine's /api/state."""
+        o = st.get("orders") or {}
+        rows = []
+        for r in st.get("rows") or []:
+            v, tag = r.get("v") or {}, str(r.get("tag") or "")
+            stt = str(v.get("Status") or "")
+            if tag in ("active_buy", "active_sell", "target", "sl") or any(
+                    k in stt for k in ("Target", "T1", "T2", "T3", "T4", "T5", "SL Hit", "Exit", "Closed", "Square", "Trailing")):
+                rows.append(r)
+        sp = st.get("spot") or {}
+        return {"up": True, "feed_running": bool(st.get("feed_running")), "market_open": bool(st.get("market_open")),
+                "test_mode": bool(o.get("test_mode")), "auto_trade": bool(o.get("auto")),
+                "entry_levels": st.get("entry_levels") or {}, "day_points": st.get("day_points") or {},
+                "spot": {"symbol": sp.get("symbol", ""), "price": sp.get("price", 0), "zone": sp.get("zone", "")},
+                "rows": rows}
+
+    def platform_state(self):
+        """Every market of the platform with its live trades, mode and day points, for the ALL view
+        and the Symbols card. Each other engine is asked on 127.0.0.1 (3 s at most, in parallel)."""
+        import urllib.request
+        import platform_symbols as ps
+        now = time.time()
+        cache = getattr(self, "_plat_cache", None)
+        if cache and now - cache[0] < 1.5:
+            return cache[1]
+        rows = ps.load()
+        me = (os.getenv("PIVOT_SYMBOL") or ps.MAIN_SYMBOL).strip().upper()
+        markets = [{"symbol": me, "label": ps.label(me) if me != ps.MAIN_SYMBOL else me, "url": "", "self": True,
+                    "enabled": True, **self._market_rows(self.live_state())}]
+        peers = platform_peers()
+        out = [None] * len(peers)
+
+        def ask(i, p):
+            base = {"symbol": p.get("symbol") or p.get("label", ""), "label": p.get("label", ""), "url": p["url"],
+                    "self": False, "enabled": True}
+            try:
+                with urllib.request.urlopen(p["url"].rstrip("/") + "/api/state", timeout=3) as r:
+                    st = json.loads(r.read() or b"{}")
+                out[i] = {**base, **self._market_rows(st)}
+            except Exception as e:
+                out[i] = {**base, "up": False, "rows": [], "error": "starting" if "refused" in str(e).lower() else str(e)[:80]}
+        th = [threading.Thread(target=ask, args=(i, p), daemon=True) for i, p in enumerate(peers)]
+        for t in th:
+            t.start()
+        for t in th:
+            t.join(4)
+        markets += [x for x in out if x]
+        on = {r["symbol"] for r in rows if r["enabled"]}
+        for r in rows:                              # switched off: listed in the card, no engine
+            if r["symbol"] not in on:
+                markets.append({"symbol": r["symbol"], "label": ps.label(r["symbol"]), "url": "", "self": False,
+                                "enabled": False, "up": False, "rows": []})
+        for x in markets:
+            x["exchange"] = ps.exchange(x["symbol"]) if x["symbol"] else ""
+        res = {"ok": True, "markets": markets, "max": ps.MAX_ENGINES, "gen": dict(getattr(self, "_gen", {}) or {}),
+               "platform": os.getenv("GLASS_PLATFORM") == "1"}
+        self._plat_cache = (now, res)
+        return res
+
+    def platform_change(self, body):
+        """Add, switch on / off or remove a symbol (NIFTY dashboard only)."""
+        import platform_symbols as ps
+        if os.getenv("PIVOT_SYMBOL"):
+            return {"ok": False, "error": "Symbols are added and removed on the NIFTY dashboard"}
+        act, sym = str((body or {}).get("action") or ""), (body or {}).get("symbol")
+        if act == "add":
+            ok, msg, _ = ps.add(sym)
+        elif act in ("on", "off"):
+            ok, msg, _ = ps.set_enabled(sym, act == "on")
+        elif act == "remove":
+            ok, msg, _ = ps.remove(sym)
+        else:
+            return {"ok": False, "error": "Unknown action"}
+        self._plat_cache = None
+        return {"ok": ok, ("message" if ok else "error"): msg}
+
+    def generate_all(self, body=None):
+        """Generate for ALL: the next-day plan of every symbol, one engine after the other, so the
+        candle requests of two engines never run at once (Dhan allows 5 requests a second)."""
+        import urllib.request
+        g = getattr(self, "_gen", None) or {}
+        if g.get("running"):
+            return {"ok": False, "error": "Generate for ALL is already running"}
+        peers = platform_peers()
+        me = (os.getenv("PIVOT_SYMBOL") or "NIFTY").strip().upper()
+        jobs = [(me, None)] + [(p.get("symbol") or p.get("label"), p["url"]) for p in peers]
+        self._gen = {"running": True, "done": 0, "total": len(jobs), "results": [], "started": datetime.now().strftime("%H:%M:%S")}
+
+        def run():
+            for sym, url in jobs:
+                self._gen["current"] = sym
+                try:
+                    if url is None:
+                        res = self.next_day_build()
+                    else:
+                        req = urllib.request.Request(url.rstrip("/") + "/api/next-day/build", data=b"{}", method="POST",
+                                                     headers={"Content-Type": "application/json"})
+                        with urllib.request.urlopen(req, timeout=240) as r:
+                            res = json.loads(r.read() or b"{}")
+                except Exception as e:
+                    res = {"ok": False, "symbol": sym, "error": f"{sym}: {str(e)[:120]}"}
+                res.setdefault("symbol", sym)
+                self._gen["results"].append(res)
+                self._gen["done"] += 1
+                print(f"[GENERATE ALL] {res.get('message') or res.get('error')}")
+            self._gen.update(running=False, current="", finished=datetime.now().strftime("%H:%M:%S"))
+            self._plat_cache = None
+        threading.Thread(target=run, name="generate-all", daemon=True).start()
+        return {"ok": True, "message": f"Building the next-day plan for {len(jobs)} symbols, one after the other"}
+
     # ── setup insights: daily report and AI analyst ──
     def ai_state(self):
         ins = self.insights
@@ -1098,6 +1234,8 @@ def _make_handler(dash):
                     return self._send(200, {"ok": True})
                 if u.path == "/api/markets":
                     return self._send(200, markets_info())
+                if u.path == "/api/platform":
+                    return self._send(200, dash.platform_state())
                 return self._static(u.path)
             except (BrokenPipeError, ConnectionResetError):
                 return          # the page was closed or reloaded mid-reply: nothing to report
@@ -1159,6 +1297,9 @@ def _make_handler(dash):
                 "/api/ai/key": lambda: dash.ai_key(body),
                 "/api/ai/auto": lambda: dash.ai_auto(body),
                 "/api/report/build": lambda: dash.report_build(body),
+                "/api/platform/change": lambda: dash.platform_change(body),
+                "/api/platform/generate-all": lambda: dash.generate_all(body),
+                "/api/next-day/build": lambda: dash.next_day_build(body),
             }
             fn = routes.get(u.path)
             if not fn:
@@ -1188,16 +1329,29 @@ def _make_handler(dash):
 MARKET_LABELS = {"CRUDEOIL": "CRUDE OIL"}
 
 
+def platform_peers() -> list:
+    """The other markets of the platform, from platform_symbols.json when glass_server.py runs the
+    platform (GLASS_PLATFORM=1, every engine: a symbol added later shows at once), else GLASS_PEERS."""
+    if os.getenv("GLASS_PLATFORM") == "1":
+        try:
+            import platform_symbols as ps
+            me = (os.getenv("PIVOT_SYMBOL") or ps.MAIN_SYMBOL).strip().upper()
+            return ps.peers_for(ps.load(), int(os.getenv("GLASS_MAIN_PORT") or ps.MAIN_PORT), me=me)
+        except Exception as e:
+            print(f"[PLATFORM] symbol list note: {e}")
+    try:
+        return [p for p in json.loads(os.getenv("GLASS_PEERS", "[]") or "[]") if isinstance(p, dict) and p.get("url")]
+    except ValueError:
+        return []
+
+
 def start_peers(tries: int = 90, wait_s: float = 10.0):
     """START on the NIFTY dashboard also starts the Crude Oil engine (GLASS_PEERS): no separate
     START for Crude. Retried while that engine is still loading (no expiry yet); a peer that is
     already running is left as it is. GLASS_START_PEERS=0 turns it off."""
     if os.getenv("GLASS_START_PEERS", "1") == "0":
         return
-    try:
-        peers = [p for p in json.loads(os.getenv("GLASS_PEERS", "[]") or "[]") if isinstance(p, dict) and p.get("url")]
-    except ValueError:
-        peers = []
+    peers = platform_peers()
 
     def run(p):
         import urllib.request
@@ -1233,10 +1387,7 @@ def keep_peers_running(dash, every_s: float = 30.0):
     if _KEEPER["on"] or os.getenv("GLASS_START_PEERS", "1") == "0":
         return
     _KEEPER["on"] = True
-    try:
-        peers = [p for p in json.loads(os.getenv("GLASS_PEERS", "[]") or "[]") if isinstance(p, dict) and p.get("url")]
-    except ValueError:
-        peers = []
+    peers = platform_peers()
 
     def nifty_running():
         try:
@@ -1250,7 +1401,7 @@ def keep_peers_running(dash, every_s: float = 30.0):
             time.sleep(every_s)
             if not nifty_running():
                 continue
-            for p in peers:
+            for p in platform_peers():          # symbols added on the dashboard join within 30 s
                 base = p["url"].rstrip("/")
                 try:
                     with urllib.request.urlopen(base + "/api/state", timeout=15) as r:
@@ -1279,14 +1430,20 @@ def markets_info():
     [{"label": ..., "url": ..., "order": n}]."""
     me = (os.getenv("PIVOT_SYMBOL") or "NIFTY").strip().upper()
     label = MARKET_LABELS.get(me, me)
+    peers = platform_peers()
+    order = 1 if me == "CRUDEOIL" else 0
     try:
-        peers = json.loads(os.getenv("GLASS_PEERS", "[]") or "[]")
-    except ValueError:
-        peers = []
-    mine = {"label": label, "url": "", "active": True, "order": 1 if me == "CRUDEOIL" else 0}
+        import platform_symbols as ps
+        rows = ps.load()
+        order = ps.order_of(rows, me) if me != "NIFTY" else 0
+        label = ps.label(me) if me != "NIFTY" else label
+    except Exception:
+        pass
+    mine = {"label": label, "url": "", "active": True, "order": order}
     rows = [mine] + [dict(p, active=False) for p in peers if isinstance(p, dict) and p.get("url")]
     rows.sort(key=lambda r: r.get("order", 9))
-    return {"ok": True, "self": label, "markets": rows}
+    return {"ok": True, "self": label, "markets": rows, "symbol": me,
+            "platform": me == "NIFTY" and os.getenv("GLASS_PLATFORM") == "1"}
 
 
 def start(app, module, port=None):

@@ -4,6 +4,8 @@
 # It installs the whole app from the GitHub archive (codeload.github.com). If raw.githubusercontent.com
 # is blocked by the ISP, start it from the archive instead (SRC = unpacked folder):
 #   T=$(mktemp -d) && curl -fsSL https://codeload.github.com/RaviBhardawaj/PivotReversal/tar.gz/refs/heads/main | tar -xz -C "$T" --strip-components=1 && SRC="$T" bash "$T/mac_install/install.sh"
+# Use the Glass dashboard only (./run_glass_dashboard.command); the old launcher (run.sh,
+# run_option_chain.command) is closed by this update.
 # Installs (incl. S1-first BUY: S1 first try, S2 second try): advanced strategy removed (fixes the startup crash), faster dashboards,
 # current-expiry orders only, strike deletes that stick until Restore, and the redesigned
 # glass dashboard (live trades panel, current-expiry watchlist), and unfilled smart-limit
@@ -105,13 +107,17 @@ fi
 echo "Installed ${#ALL[@]} files (from GitHub $BRANCH)."
 echo "Installed. Old files are in: $APP/$BK"
 
-# 3. Restart the scanner app if it is running, so the new code is the one in use.
-#    run.sh restarts it on its own (with the feed auto-started) a few seconds after it stops.
-if pgrep -f "[Pp]ython.*Options-angel_live-ok.py" >/dev/null; then
-  pkill -f "[Pp]ython.*Options-angel_live-ok.py" || true
-  echo "Restarted the scanner app (run.sh brings it back in about 5 seconds with the feed on)."
-else
-  echo "The scanner app is not running. Start it as usual: bash run.sh"
+# 3. The old Python launcher (Options-angel_live-ok.py window) is replaced by the Glass dashboard:
+#    close it and its restart loop (run.sh / run_option_chain.command) first, so it doesn't come back
+#    and the dashboard doesn't show "The Python launcher is running".
+LOOPS='run_option_chain[.]command|(^|[ /])run[.]sh( |$)'
+if pgrep -f "$LOOPS" >/dev/null || pgrep -f "[Pp]ython.*Options-angel_live-ok.py" >/dev/null; then
+  pkill -f "$LOOPS" || true                                  # the restart loop first
+  sleep 1
+  pkill -f "[Pp]ython.*Options-angel_live-ok.py" || true     # then the launcher itself
+  sleep 2
+  pkill -9 -f "[Pp]ython.*Options-angel_live-ok.py" 2>/dev/null || true
+  echo "Closed the old Python launcher and its restart loop. Use the Glass dashboard from now on."
 fi
 
 # Restart the dashboard.

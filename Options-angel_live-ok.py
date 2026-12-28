@@ -1912,10 +1912,11 @@ TRAIL_SL = True
 # Trailing only on these exchanges (AJ, 22 Dec): NIFTY (NFO/BFO) keeps the LL as its SL until it is
 # hit, T5 or the square-off; Crude (MCX) trails T1 -> cost, T2 -> T1, T3 -> T2.
 # Crude too keeps the LL / HH until it is hit, T5 or the square-off (AJ, 28 Dec: "open till target 5
-# hit"). A Crude trade with a real broker order keeps trailing as before, so the broker SL orders are
-# not changed by this (LIVE_ORDER_TRAIL_EXCHANGES).
+# hit"). Since 28 Dec real broker orders follow the same rule (AJ: TEST and LIVE match): no exchange
+# trails, also with a Dhan order. A real position whose SL already trailed up keeps that SL (it is
+# never moved back down to the LL), it only stops trailing further.
 TRAIL_SL_EXCHANGES = set()
-LIVE_ORDER_TRAIL_EXCHANGES = {"MCX"}
+LIVE_ORDER_TRAIL_EXCHANGES = set()
 
 
 def trail_enabled(trade=None) -> bool:
@@ -2690,8 +2691,8 @@ class ForwardTestTracker:
             # the file has no Order_ID column: a trade with a broker order keeps its trailed exit
             t['Order_ID'] = next((c.get('Order_ID') for c in self._closed_today
                                   if c.get('Trade_ID') == r.get('Trade_ID') and c.get('Order_ID')), '')
-            if trail_enabled(t) or now.time() >= trade_square_off_time(t):
-                continue
+            if trail_enabled(t) or self._has_live_order(t) or now.time() >= trade_square_off_time(t):
+                continue                  # a real broker position closed at the broker stays closed
             for k in ('Entry_Price', 'SL', 'Target_1', 'Target_2', 'Target_3', 'Target_4', 'Target_5',
                       'Trade_High', 'Trade_Low', 'Max_Pts', 'Exit_Price'):
                 t[k] = _safe_float(r.get(k, 0))
@@ -2830,8 +2831,9 @@ class ForwardTestTracker:
                 continue
             if not t.get('Initial_SL'):
                 t['Initial_SL'] = entry_sl.get(t.get('Trade_ID')) or t.get('SL', 0)
-            if not trail_enabled(t) and _safe_float(t.get('Initial_SL', 0)) > 0:
+            if not trail_enabled(t) and _safe_float(t.get('Initial_SL', 0)) > 0 and not self._has_live_order(t):
                 t['SL'] = _safe_float(t['Initial_SL'])   # a stop trailed before the switch goes back to the LL / HH
+            # a real broker position keeps its trailed SL: its Dhan SL order is never loosened back to the LL
             for k in self._trade_keys(t):
                 if k not in self.active_trades:
                     self.active_trades[k] = t

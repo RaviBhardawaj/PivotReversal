@@ -72,6 +72,15 @@ def check(ok, msg):
     print(("ok   " if ok else "FAIL ") + msg)
     if not ok: fails.append(msg)
 
+
+def have_old(root):
+    """The version from before the release is in this copy (GitHub's test run clones only the newest)."""
+    ok = lambda: subprocess.run(["git", "-C", root, "cat-file", "-e", "f97c5db^{commit}"], capture_output=True).returncode == 0
+    if not ok():
+        subprocess.run(["git", "-C", root, "fetch", "-q", "--unshallow"], capture_output=True)
+    return ok()
+if not have_old(ROOT):
+    print("skip: this copy of the repository has no f97c5db (needs the full history)"); sys.exit(0)
 if not OLD:
     old_dir = os.path.join(D, "old"); os.makedirs(old_dir)       # today's version, whole tree
     arc = subprocess.run(["git", "archive", "f97c5db"], cwd=ROOT, capture_output=True, check=True).stdout

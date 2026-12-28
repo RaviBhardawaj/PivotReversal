@@ -26,12 +26,14 @@ def fix_settings(base=HERE):
 
 
 def main():
-    ch = fix_settings()
-    print("Loss limit back to Rs 5000 in: " + (", ".join(ch) if ch else "nothing needed"))
+    if subprocess.run(["git", "cat-file", "-e", OLD + "^{commit}"], cwd=HERE, capture_output=True).returncode:
+        subprocess.run(["git", "fetch", "origin", "main"], cwd=HERE)        # a copy without that version yet
     r = subprocess.run(["git", "checkout", "--detach", OLD], cwd=HERE)
     if r.returncode:
-        print("git could not switch (see above). Nothing else was changed.")
+        print("git could not switch (see above). Nothing was changed.")
         sys.exit(1)
+    ch = fix_settings()
+    print("Loss limit back to Rs 5000 in: " + (", ".join(ch) if ch else "nothing needed"))
     print(f"Now on the version from before the release ({OLD}). Start the app again as usual.")
 
 

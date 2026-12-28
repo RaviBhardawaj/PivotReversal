@@ -205,7 +205,52 @@ class DhanAdapter(BrokerAdapter):
         return {}
 
     # ── session ─────────────────────────────────────────────
-    RELOGIN_PAUSE_S = 120      # Dhan allows one PIN + TOTP login every 2 minutes
+    RELOGIN_PAUSE_S = 150      # Dhan allows one PIN + TOTP login every 2 minutes (+30 s margin)
+
+    # One PIN + TOTP login at a time for the whole PC (AJ, 28 Dec): the NIFTY and Crude engines,
+    # the order engine and the market-data session each have their own DhanAdapter, and each used
+    # to log in on its own when its token was refused. Every new token cancels the others', and
+    # the extra tries hit "Token can be generated once every 2 minutes". The time of the last try
+    # is kept in a file in the shared token folder, so every adapter in every process waits.
+    def _login_mark_file(self):
+        return os.path.join(self.token_dir, ".dhan_login_at")
+
+    def _last_login_try(self) -> float:
+        try:
+            with open(self._login_mark_file()) as f:
+                return float(f.read().strip() or 0)
+        except (OSError, ValueError):
+            return 0.0
+
+    def _claim_login(self) -> float:
+        """0 when this adapter may log in now (and the try is recorded for everyone); otherwise the
+        seconds until the next login is allowed."""
+        import time
+        lock = self._login_mark_file() + ".lock"
+        try:
+            if os.path.exists(lock) and time.time() - os.path.getmtime(lock) > 60:
+                os.remove(lock)               # left by a process that died mid-login
+        except OSError:
+            pass
+        try:
+            fd = os.open(lock, os.O_CREAT | os.O_EXCL | os.O_WRONLY)
+        except OSError:
+            return 30.0                       # another engine is logging in right now
+        try:
+            wait = self.RELOGIN_PAUSE_S - (time.time() - self._last_login_try())
+            if wait > 0:
+                return wait
+            tmp = self._login_mark_file() + ".tmp"
+            with open(tmp, "w") as f:
+                f.write(str(time.time()))
+            os.replace(tmp, self._login_mark_file())
+            return 0.0
+        finally:
+            os.close(fd)
+            try:
+                os.remove(lock)
+            except OSError:
+                pass
 
     def _recover_token(self, method, path, body, r):
         """A refused token (DH-906 / 401) is replaced by itself: first by the token another engine
@@ -223,7 +268,7 @@ class DhanAdapter(BrokerAdapter):
             return r
         else:
             now = time.time()
-            wait = self.RELOGIN_PAUSE_S - (now - getattr(self, "_relogin_at", 0))
+            wait = self.RELOGIN_PAUSE_S - (now - max(getattr(self, "_relogin_at", 0), self._last_login_try()))
             if wait > 0:
                 self._token_note = f"new login tried {self.RELOGIN_PAUSE_S - wait:.0f} s ago; next try in {wait:.0f} s"
                 return r
@@ -275,6 +320,17 @@ class DhanAdapter(BrokerAdapter):
             except Exception:
                 pass
 
+        wait = self._claim_login()
+        if wait > 0:
+            # another part of the app logged in moments ago: use its token, never a second login
+            self._load_cached_token()
+            try:
+                self._req("GET", "/fundlimit")
+                return
+            except Exception:
+                pass
+            raise BrokerError(f"Dhan login (PIN + TOTP) waits {wait:.0f} s: another part of the app "
+                              "just logged in (Dhan allows one login every 2 minutes)")
         for attempt in range(4):
             try:
                 from clock_sync import totp_now     # broker's time, even when the PC clock is off
@@ -298,7 +354,8 @@ class DhanAdapter(BrokerAdapter):
                 return
             msg = d.get("message") or d.get("errorMessage") or str(r.status_code)
             if "once every 2 minutes" in str(msg):
-                # Another process just generated or rate-limited; wait and reload cached token
+                # a token was made in the last 2 minutes (another engine, another computer or
+                # web.dhan.co): use the saved one if it works; asking again now only fails again
                 time.sleep(3)
                 self._load_cached_token()
                 try:
@@ -306,9 +363,7 @@ class DhanAdapter(BrokerAdapter):
                     return
                 except Exception:
                     pass
-                if attempt < 3:
-                    time.sleep(15)
-                    continue
+                raise BrokerError(f"Dhan login (PIN + TOTP) failed: {msg}")
             if attempt == 3 or "too many" in str(msg).lower() or "try again after" in str(msg).lower():
                 # Dhan's login limit: asking again only keeps the block on (28 Dec)
                 raise BrokerError(f"Dhan login (PIN + TOTP) failed: {msg}")

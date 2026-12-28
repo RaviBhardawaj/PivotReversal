@@ -108,8 +108,19 @@ def main():
             print(head + "\n   no 1-min candles yet today")
             continue
         lo_i = min(range(len(bars)), key=lambda i: bars[i][3])
-        print(head + f"\n   candles {bars[0][0]:%H:%M}-{bars[-1][0]:%H:%M} | day low {bars[lo_i][3]} at "
-                     f"{bars[lo_i][0]:%H:%M} | high {max(b[2] for b in bars)} | last {bars[-1][4]}")
+        hi_i = max(range(len(bars)), key=lambda i: bars[i][2])
+        print(head + f"\n   candles {bars[0][0]:%H:%M}-{bars[-1][0]:%H:%M} ({len(bars)}) | day low {bars[lo_i][3]} at "
+                     f"{bars[lo_i][0]:%H:%M} | day high {bars[hi_i][2]} at {bars[hi_i][0]:%H:%M} | last {bars[-1][4]}")
+        try:                               # which Dhan contract the candles are from (AJ, 28 Dec)
+            inst = app._dhan_data_login().resolve({"symbol": SYMBOL, "expiry": exp, "strike": stk, "opt_type": opt,
+                                                  "exchange": exch, "tsym": f"{SYMBOL} {exp} {stk} {opt}"})
+            print(f"   Dhan contract: id {inst.get('inst_id')} {inst.get('segment')} {inst.get('tsym', '')}")
+        except Exception as e:
+            print(f"   Dhan contract: not resolved ({str(e)[:80]})")
+        for j in (lo_i, hi_i):              # the candles around the day low and the day high
+            for b in bars[max(0, j - 1): j + 2]:
+                print(f"   {b[0]:%H:%M}  O {b[1]:>8}  H {b[2]:>8}  L {b[3]:>8}  C {b[4]:>8}"
+                      + ("   <- day low" if b is bars[lo_i] else "   <- day high" if b is bars[hi_i] else ""))
         for b in bars[:8]:                 # the opening candles: did the entry price trade? (AJ, 28 Dec)
             print(f"   {b[0]:%H:%M}  O {b[1]:>8}  H {b[2]:>8}  L {b[3]:>8}  C {b[4]:>8}")
         for r in had:

@@ -279,3 +279,24 @@ table.rp tr.rp-open-row td{background:rgba(34,197,94,.05)}
 .card.folded.urgent{box-shadow:0 0 0 1px rgba(255,90,90,.55) inset}
 .fold-hint{margin-left:auto}
 .grid.top{align-items:start}
+/* Upcoming trades (AJ, 28 Dec): setups not triggered yet, every symbol */
+.up-bar{display:flex;gap:14px;align-items:center;flex-wrap:wrap;margin-bottom:10px}
+.up-bar .chip b{font-weight:700;margin-left:3px;color:var(--aqua)}.up-bar .chip.a b{color:#e3f6f6}
+.up-notes{display:flex;gap:8px;flex-wrap:wrap;margin-bottom:10px}
+.up-note{font-size:11.5px;color:var(--mut);border:1px solid var(--line);border-radius:10px;padding:4px 10px;display:inline-flex;gap:6px;align-items:center;flex-wrap:wrap;background:rgba(255,255,255,.025)}
+.up-note b{color:var(--tx)}.up-note i{font-style:normal;color:var(--dim)}.up-note.warn{border-color:rgba(251,191,36,.4)}.up-note.warn i{color:var(--y)}
+table.upt td{vertical-align:middle}table.upt td:last-child{white-space:normal;min-width:230px;max-width:340px}
+.tag.prov{color:var(--y);border-color:rgba(251,191,36,.45);background:rgba(251,191,36,.1);font-size:9.5px}
+.up-st{display:inline-block;padding:1px 8px;border-radius:999px;font:700 10.5px var(--ui);letter-spacing:.3px;border:1px solid var(--line2);color:var(--mut)}
+.up-st.warm{color:var(--y);border-color:rgba(251,191,36,.45);background:rgba(251,191,36,.08)}
+.up-st.hot{color:#fdba74;border-color:rgba(251,146,60,.5);background:rgba(251,146,60,.12)}
+.up-st.go{color:#86efac;border-color:rgba(74,222,128,.55);background:rgba(34,197,94,.14)}
+tr.up-row.st-near td,tr.up-row.st-sweep td,tr.up-row.st-reclaim td,tr.up-row.st-retest td,tr.up-row.st-break td{background:rgba(251,191,36,.035)}
+@media (prefers-reduced-motion:no-preference){.up-st.go{animation:hlp 2.4s ease-in-out infinite}}
+@media(max-width:760px){.up-bar{gap:8px}
+ table.upt thead{display:none}table.upt,table.upt tbody{display:block}
+ table.upt tr.up-row{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:2px 10px;padding:10px 12px;border-bottom:1px solid var(--line2)}
+ table.upt tr.up-row td{display:block;border:0;padding:3px 0;text-align:left;font-size:12.5px;white-space:normal;min-width:0;background:none}
+ table.upt tr.up-row td::before{content:attr(data-l);display:block;font:600 9.5px var(--ui);letter-spacing:.6px;text-transform:uppercase;color:var(--dim)}
+ table.upt tr.up-row td.up-stage{grid-column:1/-1;max-width:none}
+ table.upt tr.empty td{display:block}}

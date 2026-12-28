@@ -53,6 +53,24 @@
   </table></div>
 </section>
 
+<section class="card mt14 up-card" id="up-card">
+  <div class="card-h">
+    <h3>Upcoming trades <span class="count mono up-count" id="up-count">0</span></h3>
+    <span class="small" id="up-summary">Setups waiting to trigger, for every symbol</span>
+  </div>
+  <div class="up-bar">
+    <span class="fg" id="up-syms" role="group" aria-label="Symbol"></span>
+    <span class="fg" id="up-side" role="group" aria-label="Side"><button class="chip a" data-side="">All</button><button class="chip" data-side="BUY">BUY</button><button class="chip" data-side="SELL">SELL</button></span>
+    <label class="toggle small" title="Only setups that have swept their level or are within 1% of it"><input type="checkbox" id="up-near"> Close to entry only</label>
+  </div>
+  <div class="up-notes" id="up-notes"></div>
+  <div class="tablewrap flat"><table class="mono lt upt">
+    <thead><tr><th class="l">Symbol</th><th class="l">Contract</th><th class="l">Setup</th><th>Entry</th><th title="Set at entry: the LL (BUY) / HH (SELL) of the sweep. Provisional until the trade triggers.">SL (provisional)</th><th>T1</th><th>T2</th><th>T3</th><th>T4</th><th>T5</th><th>LTP</th><th>To entry</th><th class="l">Stage</th></tr></thead>
+    <tbody id="up-body"><tr class="empty"><td colspan="13">Loading every symbol's setups…</td></tr></tbody>
+  </table></div>
+  <div class="small mt">Same rules as the strategy: entry at the Entry levels card's level (S1 / S2 BUY, R1 / R2 SELL when on) after the sweep, reclaim, 5-minute confirmation and retest. The SL is fixed only at entry (the sweep's LL / HH); before that it is shown as provisional. Targets beyond the entry only.</div>
+</section>
+
 <section class="card mt14" id="ord-card">
   <div class="card-h">
     <h3>Dhan orders <span class="count mono" id="po-count">0</span></h3>
@@ -418,6 +436,7 @@
 <script src="/glass.js"></script>
 <script src="/report.js"></script>
 <script src="/platform.js"></script>
+<script src="/upcoming.js"></script>
 <script src="/fold.js"></script>
 </body>
 </html>

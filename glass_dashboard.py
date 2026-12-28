@@ -369,7 +369,10 @@ class GlassDashboard:
                 return {"ok": False, "error": "The scanner is already starting or running"}
             a.start_feed()
             return {"ok": True}
-        return self.on_tk(run)
+        res = self.on_tk(run)
+        if (res or {}).get("ok") and not os.getenv("PIVOT_SYMBOL"):
+            start_peers()          # one START for NIFTY and Crude (AJ, 28 Dec)
+        return res
 
     def _strike_zones_state(self, sym, mtf):
         """Ticked zones and every zone's strike (S3 … R3) for 15M and 1H, for the Strike zones card."""
@@ -1115,6 +1118,40 @@ def _make_handler(dash):
 
 
 MARKET_LABELS = {"CRUDEOIL": "CRUDE OIL"}
+
+
+def start_peers(tries: int = 12, wait_s: float = 10.0):
+    """START on the NIFTY dashboard also starts the Crude Oil engine (GLASS_PEERS): no separate
+    START for Crude. Retried while that engine is still loading (no expiry yet); a peer that is
+    already running is left as it is. GLASS_START_PEERS=0 turns it off."""
+    if os.getenv("GLASS_START_PEERS", "1") == "0":
+        return
+    try:
+        peers = [p for p in json.loads(os.getenv("GLASS_PEERS", "[]") or "[]") if isinstance(p, dict) and p.get("url")]
+    except ValueError:
+        peers = []
+
+    def run(p):
+        import urllib.request
+        url = p["url"].rstrip("/") + "/api/start"
+        for i in range(tries):
+            try:
+                req = urllib.request.Request(url, data=b"{}", method="POST",
+                                             headers={"Content-Type": "application/json"})
+                with urllib.request.urlopen(req, timeout=40) as r:
+                    res = json.loads(r.read() or b"{}")
+            except Exception as e:
+                res = {"ok": False, "error": str(e)}
+            err = str(res.get("error", ""))
+            if res.get("ok") or "already" in err:
+                print(f"[START] {p.get('label', url)}: {'started too' if res.get('ok') else 'already running'}")
+                return
+            if i == tries - 1:
+                print(f"[START] {p.get('label', url)} did not start: {err[:120]}")
+            time.sleep(wait_s)
+
+    for p in peers:
+        threading.Thread(target=run, args=(p,), daemon=True).start()
 
 
 def markets_info():

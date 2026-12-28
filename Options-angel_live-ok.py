@@ -174,7 +174,7 @@ def get_symbol_spot_token(symbol: str, exchange: str = "NFO") -> tuple:
 ENTRY_BAND_PCT = 0.01   # a trade is taken only within 1% of its entry level (min 0.50)
 
 
-OPEN_TRADE_STATUSES = ("Active", "Target 1 Hit", "Target 2 Hit", "Target 3 Hit", "Target 4 Hit")
+OPEN_TRADE_STATUSES = ("Active", "Target 1 Hit", "Target 2 Hit", "Target 3 Hit", "Target 4 Hit", "Target 5 Hit")   # T5: the 5-lot exit's last lot runs on
 
 
 def display_sl(trade_status: str, m5_state: str, sl: float, is_buy: bool, planned_ep: float,
@@ -301,7 +301,7 @@ def session_times(exchange: str = None, day: date = None) -> dict:
     next_levels (build next session's levels and orders)."""
     ex = (exchange or ACTIVE_EXCHANGE or "NFO").upper()
     o, c = tcal.session_times(ex, day)
-    return {"open": o, "close": c, "square_off": _t_add(c, -30),
+    return {"open": o, "close": c, "square_off": _t_add(c, -30), "lot_square_off": _t_add(c, -LOT_SQUARE_OFF_MIN),
             "roll": tcal.levels_roll_time(ex, day), "next_levels": tcal.next_day_build_time(ex, day)}
 
 
@@ -318,6 +318,8 @@ def trade_square_off_time(trade: dict) -> dt_time:
     exchange this app instance is switched to right now."""
     trade = trade or {}
     ex = str(trade.get('Exchange') or '').upper() or get_symbol_exchange(trade.get('Symbol', ''))
+    if lot_mode(trade):
+        return session_times(ex)["lot_square_off"]     # 5-lot trades: 5 minutes before the close
     return eod_square_off_time(ex)
 
 
@@ -1602,7 +1604,15 @@ class StrategyStrikeState:
                     self.frozen_pivots = {}
                     self.stale_reset  = True   # signals main loop to force-close tracker
 
-        if self.trade_status in ("Active", "Target 1 Hit", "Target 2 Hit", "Target 3 Hit", "Target 4 Hit"):
+        _lots = lot_mode_today(now)
+        if self.trade_status in ("Active", "Target 1 Hit", "Target 2 Hit", "Target 3 Hit", "Target 4 Hit") or \
+                (_lots and self.trade_status == "Target 5 Hit"):
+            if _lots and self.targets and self.trade_status in ("Target 4 Hit", "Target 5 Hit"):
+                # 5-lot exit: from T4 the last lot's SL is T1
+                if "BUY" in self.signal and self.targets[0] > self.sl:
+                    self.sl = round(self.targets[0], 2)
+                elif "SELL" in self.signal and (self.sl == 0 or self.targets[0] < self.sl):
+                    self.sl = round(self.targets[0], 2)
             if "BUY" in self.signal:
                 if self.sl > 0 and ltp <= self.sl:
                     self.trade_status = "Trailing SL Hit" if (self.entry_price > 0 and self.sl >= self.entry_price) else "SL Hit"
@@ -1934,6 +1944,118 @@ def trail_enabled(trade=None) -> bool:
         except Exception:
             pass
     return ex in TRAIL_SL_EXCHANGES
+
+
+# ── 5-lot exit (AJ, 28 Dec), one rule for every symbol: enter with LOT_EXIT_LOTS lots; one lot
+#    closes at each of T1, T2, T3 and T4, the SL of the lots still open stays the LL (HH for a
+#    SELL); after T4 the last lot's SL moves to T1 and it runs on past T5; anything still open
+#    closes LOT_SQUARE_OFF_MIN minutes before the market close. Forward-test (paper) trades only:
+#    a trade with a real broker order keeps the old exit. Trades from LOT_EXIT_FROM on; earlier
+#    trades keep the exit they were taken with. PnL_Pts of a 5-lot trade is the points per lot
+#    (all lots' points / LOT_EXIT_LOTS); lot_pnl() gives the total too.
+LOT_EXIT_LOTS = int(os.getenv("LOT_EXIT_LOTS", "5") or 5)        # 1 = the old single-lot exit
+LOT_EXIT_FROM = os.getenv("LOT_EXIT_FROM", "2026-12-29")
+LOT_SQUARE_OFF_MIN = 5
+
+
+def lot_mode(trade) -> bool:
+    """Does this forward-test trade use the 5-lot exit?"""
+    if LOT_EXIT_LOTS <= 1 or not trade:
+        return False
+    if str(trade.get('Date') or datetime.now().strftime('%Y-%m-%d')) < LOT_EXIT_FROM:
+        return False
+    try:
+        return not ForwardTestTracker._has_live_order(trade)
+    except Exception:
+        return True
+
+
+def lot_mode_today(now=None) -> bool:
+    """The 5-lot exit is on for today's new paper trades (the setup display uses this)."""
+    return LOT_EXIT_LOTS > 1 and (now or datetime.now()).strftime('%Y-%m-%d') >= LOT_EXIT_FROM
+
+
+def lot_targets_hit(trade) -> int:
+    """How many targets the trade has reached (0-5): Target_Hit, or worked out from its high / low."""
+    hit = int(_safe_float(trade.get('Target_Hit', 0)))
+    buy = trade.get('Action', 'BUY') == 'BUY'
+    ext = _safe_float(trade.get('Trade_High' if buy else 'Trade_Low', 0))
+    if ext > 0:
+        for i in range(5, 0, -1):
+            tv = _safe_float(trade.get(f'Target_{i}', 0))
+            if tv > 0 and (ext >= tv if buy else ext <= tv):
+                hit = max(hit, i)
+                break
+    return min(hit, 5)
+
+
+def lot_state(trade):
+    """(points booked on the closed lots, lots still open) of a 5-lot trade, from its targets hit."""
+    e = _safe_float(trade.get('Entry_Price', 0))
+    buy = trade.get('Action', 'BUY') == 'BUY'
+    booked, closed = 0.0, 0
+    for i in range(1, min(int(_safe_float(trade.get('Target_Hit', 0))), 4) + 1):
+        tv = _safe_float(trade.get(f'Target_{i}', 0))
+        if tv > 0 and closed < LOT_EXIT_LOTS - 1:
+            booked += (tv - e) if buy else (e - tv)
+            closed += 1
+    return booked, LOT_EXIT_LOTS - closed
+
+
+def lot_pnl(trade, px):
+    """(points per lot, total points of all lots) of a 5-lot trade if its open lots closed at px."""
+    e = _safe_float(trade.get('Entry_Price', 0))
+    buy = trade.get('Action', 'BUY') == 'BUY'
+    booked, open_lots = lot_state(trade)
+    total = booked + ((px - e) if buy else (e - px)) * open_lots
+    return round(total / LOT_EXIT_LOTS, 2), round(total, 2)
+
+
+def trade_pnl(trade, px) -> float:
+    """Points of a trade closed at px: per lot for a 5-lot trade, else the one lot's."""
+    if lot_mode(trade):
+        return lot_pnl(trade, px)[0]
+    e = _safe_float(trade.get('Entry_Price', 0))
+    return round((px - e) if trade.get('Action', 'BUY') == 'BUY' else (e - px), 2)
+
+
+def set_lot_fields(trade, px, closed=False):
+    """Lots, Lots_Open, Booked_Pts, Total_Pts and Lot_PnL (points per lot) of a 5-lot trade at px."""
+    booked, open_lots = lot_state(trade)
+    per, total = lot_pnl(trade, px)
+    trade.update({'Lots': LOT_EXIT_LOTS, 'Lots_Open': 0 if closed else open_lots, 'Booked_Pts': round(booked, 2),
+                  'Total_Pts': total, 'Lot_PnL': per})
+
+
+def lot_exit_check(trade, ltp):
+    """The 5-lot exit for one price (live tick or candle step). Moves Target_Hit and the SL in
+    place. Returns (closed, exit_reason, points per lot)."""
+    e = trade['Entry_Price']
+    buy = trade.get('Action', 'BUY') == 'BUY'
+    sl = _safe_float(trade.get('SL', 0))
+    if sl > 0 and (ltp <= sl if buy else ltp >= sl):
+        profit_sl = (sl > e) if buy else (sl < e)
+        reason = 'Trailing SL Hit' if profit_sl else 'SL Hit'
+        per, total = lot_pnl(trade, ltp)
+        trade['Total_Pts'] = total
+        return True, reason, per
+    ext = max(_safe_float(trade.get('Trade_High', e)), ltp) if buy else \
+        min([x for x in (_safe_float(trade.get('Trade_Low', e)), ltp) if x > 0] or [ltp])
+    before = int(_safe_float(trade.get('Target_Hit', 0)))
+    hit = before
+    for i in range(1, 6):
+        tv = _safe_float(trade.get(f'Target_{i}', 0))
+        if tv > 0 and (ext >= tv if buy else ext <= tv):
+            hit = max(hit, i)
+    if hit > before:
+        trade['Target_Hit'] = hit
+        t1 = _safe_float(trade.get('Target_1', 0))
+        if hit >= 4 and t1 > 0 and ((buy and t1 > sl) or (not buy and (sl == 0 or t1 < sl))):
+            trade['SL'] = round(t1, 2)        # last lot: SL at T1 from T4 on
+        booked, open_lots = lot_state(trade)
+        print(f"🎯 [FWD TEST] T{hit} Hit — {trade.get('Action')} {trade.get('Type')} {trade.get('Strike')} @ {ltp:.2f} | "
+              f"{LOT_EXIT_LOTS - open_lots} of {LOT_EXIT_LOTS} lots booked (+{booked:.2f} pts), {open_lots} open | SL:{trade['SL']:.1f}")
+    return False, '', 0.0
 # Minutes after the open with no new setup or entry (opening ticks are not used as a sweep / LL).
 ENTRY_WARMUP_MIN = 1
 DAY_RANGE_AFTER_MIN = int(os.getenv("DAY_RANGE_AFTER_MIN", "3") or 3)  # packet day high/low trusted after this
@@ -2414,6 +2536,8 @@ def format_points_bar(title: str, s: dict) -> str:
 def fwd_exit_check(trade, ltp, opt_type=None, strike=None):
     """SL / target ladder for one price of an open forward-test trade (the live tick rules).
     Moves Target_Hit and trails the SL in place. Returns (closed, exit_reason, exit_pnl)."""
+    if lot_mode(trade):
+        return lot_exit_check(trade, ltp)
     opt_type = trade.get('Type') if opt_type is None else opt_type
     strike = trade.get('Strike') if strike is None else strike
     entry = trade['Entry_Price']
@@ -2544,6 +2668,9 @@ def replay_trade_bars(trade, bars, eod=None):
     trade['Trade_High'] = round(max(trade['Trade_High'], fill), 2)
     trade['Trade_Low'] = round(min(trade['Trade_Low'], fill), 2)
     pnl = round((fill - entry) if is_buy else (entry - fill), 2)
+    if lot_mode(trade):                     # 5-lot trade: booked lots + the open lots at the fill, per lot
+        set_lot_fields(trade, fill, closed=True)
+        pnl = trade['Lot_PnL']
     trade['Max_Pts'] = round(max(0.0, (trade['Trade_High'] - entry) if is_buy else (entry - trade['Trade_Low'])), 2)
     trade.update({'Exit_Price': round(fill, 2), 'Exit_Time': when, 'Exit_Reason': reason,
                   'PnL_Pts': pnl, 'Live_PnL': pnl, 'Status': 'CLOSED'})
@@ -2691,7 +2818,7 @@ class ForwardTestTracker:
             # the file has no Order_ID column: a trade with a broker order keeps its trailed exit
             t['Order_ID'] = next((c.get('Order_ID') for c in self._closed_today
                                   if c.get('Trade_ID') == r.get('Trade_ID') and c.get('Order_ID')), '')
-            if trail_enabled(t) or self._has_live_order(t) or now.time() >= trade_square_off_time(t):
+            if trail_enabled(t) or self._has_live_order(t) or lot_mode(t) or now.time() >= trade_square_off_time(t):
                 continue                  # a real broker position closed at the broker stays closed
             for k in ('Entry_Price', 'SL', 'Target_1', 'Target_2', 'Target_3', 'Target_4', 'Target_5',
                       'Trade_High', 'Trade_Low', 'Max_Pts', 'Exit_Price'):
@@ -2831,7 +2958,14 @@ class ForwardTestTracker:
                 continue
             if not t.get('Initial_SL'):
                 t['Initial_SL'] = entry_sl.get(t.get('Trade_ID')) or t.get('SL', 0)
-            if not trail_enabled(t) and _safe_float(t.get('Initial_SL', 0)) > 0 and not self._has_live_order(t):
+            if lot_mode(t):
+                # 5-lot trade: the LL / HH, or T1 for the last lot once T4 was hit
+                _t1 = _safe_float(t.get('Target_1', 0))
+                if int(_safe_float(t.get('Target_Hit', 0))) >= 4 and _t1 > 0:
+                    t['SL'] = _t1
+                elif _safe_float(t.get('Initial_SL', 0)) > 0:
+                    t['SL'] = _safe_float(t['Initial_SL'])
+            elif not trail_enabled(t) and _safe_float(t.get('Initial_SL', 0)) > 0 and not self._has_live_order(t):
                 t['SL'] = _safe_float(t['Initial_SL'])   # a stop trailed before the switch goes back to the LL / HH
             # a real broker position keeps its trailed SL: its Dhan SL order is never loosened back to the LL
             for k in self._trade_keys(t):
@@ -3077,6 +3211,10 @@ class ForwardTestTracker:
         else:
             closed, exit_reason, exit_pnl = fwd_exit_check(trade, ltp, opt_type, strike)
 
+        if lot_mode(trade):
+            set_lot_fields(trade, ltp, closed)
+            if not closed:
+                trade['Live_PnL'] = trade['PnL_Pts'] = trade['Lot_PnL']
         if not closed and not self.paper_only:
             live_order_manager.on_tick(trade, ltp, bid=bid, ask=ask)    # moves the broker SL order when the SL trails
         if not closed:
@@ -3489,6 +3627,9 @@ class ForwardTestTracker:
         else:
             exit_pnl = round(entry - ltp, 2)
             trade['Max_Pts'] = round(max(0.0, entry - trade['Trade_Low']), 2)
+        if lot_mode(trade):                 # 5-lot trade: the open lots close here, points per lot
+            set_lot_fields(trade, ltp, closed=True)
+            exit_pnl = trade['Lot_PnL']
 
         trade['Exit_Price']  = round(ltp, 2)
         trade['Exit_Time']   = time_str
@@ -10036,6 +10177,12 @@ class ControlPanel:
             # Fast-decision signals & statuses for rapid execution
             if trade_st == "Active":
                 disp_signal = f"🟢 LIVE LONG @ {ep_v:.2f} | SL: {sl_str} | T1: {t1_str}" if is_buy else f"🔴 LIVE SHORT @ {ep_v:.2f} | SL: {sl_str} | T1: {t1_str}"
+            elif lot_mode_today() and "Closed" not in trade_st and any(f"Target {n}" in trade_st for n in range(1, 6)):
+                # 5-lot exit: one lot booked at each of T1-T4, the last lot runs on (SL T1 from T4)
+                _n = next(n for n in range(5, 0, -1) if f"Target {n}" in trade_st)
+                _left = LOT_EXIT_LOTS - min(_n, 4)
+                disp_signal = (f"🎯 T{_n} HIT | {min(_n, 4)} of {LOT_EXIT_LOTS} lots booked, {_left} running | SL: {sl_str}"
+                               + (f" -> T{_n + 1}" if _n < 5 else " | past T5"))
             elif "Target 1" in trade_st:
                 disp_signal = f"🎯 T1 HIT (+50% Booked) | SL: {sl_str} -> T2: {t2_str}"
             elif "Target 2" in trade_st:
@@ -10086,7 +10233,9 @@ class ControlPanel:
                 "Active":       "🟢 LIVE TRADE",
                 "Target 1 Hit": "🎯 T1 Hit",
                 "Target 2 Hit": "🎯 T2 Hit",
-                "Target 3 Hit": "🏆 T3 Hit",
+                "Target 3 Hit": "🎯 T3 Hit" if lot_mode_today() else "🏆 T3 Hit",
+                "Target 4 Hit": "🎯 T4 Hit",
+                "Target 5 Hit": "🎯 T5 Hit (last lot running)" if lot_mode_today() else "🏆 T5 Hit",
                 "SL Hit":       "🛑 SL Hit",
                 "Trailing SL Hit": "🏁 Trailing SL Hit (profit)",
             }
@@ -10335,7 +10484,7 @@ class ControlPanel:
             "Turn on LIVE auto-trading?",
             f"Real orders will be sent to {BROKER_LABELS.get(eng.broker_name, eng.broker_name)} "
             f"for every {tfs} entry.\n\n"
-            f"Lots per trade: {lots}   Max trades/day: {s['max_trades']}   Max loss/day: ₹{s['max_loss_rs']:,}\n"
+            f"Lots per trade: {lots}   Max trades/day: {s['max_trades']}   Max loss/day: {('₹' + format(s['max_loss_rs'], ',')) if s['max_loss_rs'] else 'no loss limit'}\n"
             f"SELL setups: {'traded' if s['take_sell_setups'] else 'skipped'}   "
             f"Stop-loss at broker: {'yes' if s['sl_at_broker'] else 'no'}\n\nTurn on auto-trading?",
             icon="warning")
@@ -10477,7 +10626,7 @@ class ControlPanel:
             ("Trade timeframes", "tf", None, None),
             ("Take SELL setups (short)", "check", "take_sell_setups", None),
             ("Max trades per day", "spin", "max_trades", (1, 50)),
-            ("Max loss per day (₹)", "entry", "max_loss_rs", None),
+            ("Max loss per day (₹, 0 = no limit)", "entry", "max_loss_rs", None),
         ]
         for i, (text, kind, key, opt) in enumerate(rows):
             tk.Label(g, text=text, anchor="w", width=26, **L).grid(row=i, column=0, sticky="w", pady=3)

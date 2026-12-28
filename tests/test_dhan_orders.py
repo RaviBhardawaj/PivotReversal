@@ -310,6 +310,20 @@ b.tick("R1", 149.0); settle(eng, 0.5)
 check(wait(lambda: p["state"] == "CLOSED") and b.pos.get("R1", 0) == 0, "runner closed by the Dhan SL at T4")
 check(eng.pop_forced_close("R1") is None, "forward test already closed at T5: no second close")
 check(round(eng.realized_rs) == round((160 - 100) * 150 + (149 - 100) * 150), f"P&L both halves {eng.realized_rs}")
+# Crude (MCX, AJ 28 Dec "close full for now"): T5 closes the whole position, the Dhan SL is cancelled first
+eng, b = make({"entry_type": "MARKET", "smart_execution": False, "lots": 4})
+eng.set_auto(True, confirmed=True)
+b.tick("M1", 100.0)
+eng.enter(trade("M1"), inst("M1", exchange="MCX")); settle(eng)
+p = eng.positions["M1"]; check(wait(lambda: p["sl_oid"]), "Crude 4 lots open with SL")
+sl_id = p["sl_oid"]
+b.tick("M1", 160.0)
+check(eng.exit(dict(trade("M1"), Target_4=150.0, Target_5=160.0), "Target 5 Hit", 160.0) == "EXIT QUEUED",
+      "Crude T5: full exit, no runner")
+settle(eng, 0.6)
+check(wait(lambda: p["state"] == "CLOSED") and b.pos.get("M1", 0) == 0, f"Crude flat at Dhan after T5 {b.pos}")
+check(b.book[sl_id]["status"] == CANCELLED, "Crude Dhan SL cancelled, it cannot open a new position")
+check("M1-T5" not in eng.positions, "no half booked / runner for Crude")
 # one lot: nothing sold at T5, all runs with SL at T4
 eng, b = make({"entry_type": "MARKET", "smart_execution": False, "lots": 1})
 eng.set_auto(True, confirmed=True)

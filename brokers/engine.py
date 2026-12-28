@@ -66,7 +66,7 @@ DEFAULT_SETTINGS = {
     "trade_15m":         True,
     "trade_1h":          True,
     "max_trades":        6,
-    "max_loss_rs":       5000,
+    "max_loss_rs":       0,        # ₹ loss per day that stops new entries; 0 = no loss limit (AJ, 28 Dec)
     "max_order_value":   300000,
     "t5_runner":         True,     # at T5 book half (whole lots) and keep the rest with its Dhan SL at T4   # ₹ cap on one entry (price × quantity × multiplier); 0 = no cap
     # strike selection: which of the strategy's strikes get real orders
@@ -77,6 +77,18 @@ DEFAULT_SETTINGS = {
     "symbols":           "",       # e.g. "NIFTY,SENSEX"; blank = all
     "strikes":           "",       # e.g. "22600,22650"; blank = all
 }
+def loss_limit_hit(realized_rs, limit_rs) -> bool:
+    """The day's loss limit is reached. A limit of 0 (or blank) means no loss limit."""
+    try:
+        lim = abs(float(limit_rs or 0))
+    except (TypeError, ValueError):
+        lim = 0.0
+    return lim > 0 and float(realized_rs or 0) <= -lim
+
+
+# Exchanges whose strategy trades close in full at T5, as the forward test does, instead of the
+# T5 runner (AJ, 28 Dec: Crude "close full for now"). Take "MCX" out to bring the runner back.
+T5_FULL_CLOSE_EXCHANGES = {"MCX"}
 ALL_LEVELS = ("R1", "R2", "S1", "S2", "P", "PN")
 LEVEL_LABELS = {"R1": "R1", "R2": "R2", "S1": "S1", "S2": "S2", "P": "P", "PN": "Next to P"}
 TIMEFRAMES = ("15M", "1H")
@@ -269,6 +281,9 @@ class OrderEngine:
             if not saved.get("fast_exec_v1"):
                 # 22 Dec: faster entries (1 s steps) and the overpay cap, also for saved settings
                 self.settings["chase_after_s"] = min(float(self.settings.get("chase_after_s") or 1), 1)
+            if not saved.get("no_loss_limit_v1"):
+                # 28 Dec (AJ): the ₹5,000 daily loss limit is removed; one can be set again in Settings
+                self.settings["max_loss_rs"] = 0
             if not saved.get("sell_default_v2"):
                 # SELL setups used to be off by default; from 8 Oct they are traded like BUY setups
                 self.settings["take_sell_setups"] = True
@@ -285,7 +300,7 @@ class OrderEngine:
             self.settings["lots"] = max(1, min(int(self.settings["lots"]), int(self.settings["max_lots"])))
             tmp = self.settings_file + ".tmp"
             with open(tmp, "w") as f:
-                json.dump(dict(self.settings, sell_default_v2=True, fast_exec_v1=True), f, indent=2)
+                json.dump(dict(self.settings, sell_default_v2=True, fast_exec_v1=True, no_loss_limit_v1=True), f, indent=2)
             os.replace(tmp, self.settings_file)
 
     def _today(self):
@@ -517,7 +532,7 @@ class OrderEngine:
         active = [p for p in self.positions.values() if p["date"] == self._today() and p["state"] != "FAILED"]
         if len(active) >= int(s["max_trades"]):
             return f"max {s['max_trades']} trades for today reached"
-        if self.realized_rs <= -abs(float(s["max_loss_rs"])):
+        if loss_limit_hit(self.realized_rs, s["max_loss_rs"]):
             return f"max loss ₹{s['max_loss_rs']} for today reached"
         tok = str(inst.get("token"))
         if any(p["state"] in OPEN_STATES and str(p["inst"].get("token")) == tok for p in self.positions.values()):
@@ -625,7 +640,7 @@ class OrderEngine:
             why = f"Lots must be 1 to {s['max_lots']}"
         elif not self.market_open():
             why = "Market closed"
-        elif self.realized_rs <= -abs(float(s["max_loss_rs"])):
+        elif loss_limit_hit(self.realized_rs, s["max_loss_rs"]):
             why = f"Max loss ₹{s['max_loss_rs']} for today reached"
         elif sl > 0 and ref > 0 and ((side == "BUY" and sl >= ref) or (side == "SELL" and sl <= ref)):
             why = f"SL {sl:g} is on the wrong side of the price {ref:g}"
@@ -821,7 +836,9 @@ class OrderEngine:
         if not pos and tid not in self._pending_new():
             return "NO_ACTIVE_ORDER"
         t4 = float(trade.get("Target_4") or trade.get("T4") or 0)     # the forward test calls it Target_4
-        if reason == "Target 5 Hit" and self.settings.get("t5_runner", True) and t4 > 0:
+        exch = str(((pos or {}).get("inst") or {}).get("exchange") or trade.get("Exchange") or "").upper()
+        if reason == "Target 5 Hit" and self.settings.get("t5_runner", True) and t4 > 0 \
+                and exch not in T5_FULL_CLOSE_EXCHANGES:
             self._jobs.put(("runner", (tid, t4, float(ltp or 0), float(bid or 0), float(ask or 0))))
             return "T5: HALF EXIT QUEUED"
         self._jobs.put(("exit_req", (tid, reason, float(ltp or 0), float(bid or 0), float(ask or 0))))
@@ -985,7 +1002,7 @@ class OrderEngine:
             sgn = 1 if pos["side"] == "BUY" else -1
             self.realized_rs += sgn * (pos["exit_px"] - pos["entry_px"]) * pos["filled"] * pos.get("mult", 1)
             lim = abs(float(self.settings["max_loss_rs"]))
-            if self.realized_rs <= -lim and not self._limit_note:
+            if loss_limit_hit(self.realized_rs, lim) and not self._limit_note:
                 self._limit_note = f"Max loss ₹{lim:,.0f} hit: no new entries today"
                 self.alert("⚠️ MAX LOSS HIT", self._limit_note)
 

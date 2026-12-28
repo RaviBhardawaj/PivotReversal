@@ -1137,7 +1137,20 @@ class GlassDashboard:
                 "status_msg": eng.status_msg, "connected": eng.connected, "auto": eng.auto_trade,
                 "settings": s, "timeframes": list(m.TIMEFRAMES), "levels": list(m.ALL_LEVELS),
                 "level_labels": dict(m.LEVEL_LABELS),
-                "levels_on": sorted(m.tf_levels(x for x in str(s.get("levels", "")).split(",")))}
+                "levels_on": sorted(m.tf_levels(x for x in str(s.get("levels", "")).split(","))),
+                "trail_sl": m.trail_switch_on()}
+
+    def set_trail(self, body):
+        """The trailing SL switch (Settings -> Orders). One file next to the app, so every running
+        symbol's engine picks it up within a second, and it stays after a restart."""
+        on = bool((body or {}).get("on"))
+        try:
+            self.m.set_trail_switch(on)
+        except Exception as e:
+            return {"ok": False, "on": self.m.trail_switch_on(), "message": f"❌ {e}"}
+        print(f"🔒 Trailing SL switched {'ON' if on else 'OFF'} for every symbol")
+        return {"ok": True, "on": on, "message": ("✅ Trailing SL ON for every symbol: T1 → SL to entry, T2 → T1, T3 → T2, T4 → T3."
+                                              if on else "✅ Trailing SL OFF for every symbol: the SL stays the LL / HH (a SL that already moved stays where it is).")}
 
     def save_keys(self, body):
         m = self.m
@@ -1500,6 +1513,7 @@ def _make_handler(dash):
                 "/api/settings/test": lambda: dash.broker_test(body),
                 "/api/settings/use": lambda: dash.broker_use(body),
                 "/api/settings/save": lambda: dash.save_settings(body),
+                "/api/settings/trail": lambda: dash.set_trail(body),
                 "/api/settings/strikes-preview": lambda: dash.strikes_preview(body),
                 "/api/mapped-strikes/add": lambda: dash.mapped_strikes_add(body),
                 "/api/mapped-strikes/delete": lambda: dash.mapped_strikes_delete(body),

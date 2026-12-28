@@ -1932,10 +1932,101 @@ TRAIL_SL_EXCHANGES = set()
 LIVE_ORDER_TRAIL_EXCHANGES = set()
 
 
+# ── Trailing SL switch (AJ, 28 Dec: "set trailing sl on off"), Settings -> Orders in the dashboard.
+#    One switch for every symbol: it is a file next to the app (not in a symbol's own folder), so
+#    each running symbol's engine reads it within a second. Off by default (no file = off). On:
+#    every trade trails, paper and real broker orders, BUY and SELL: T1 -> SL to entry, T2 -> T1,
+#    T3 -> T2, T4 -> T3, and the broker SL order follows. Off: the SL stays the LL / HH; a SL that
+#    already trailed is kept (never loosened back). "on_days" keeps the days it was on, so a
+#    restart that day leaves the trailed exits and stops as they were.
+TRAIL_SWITCH_FILE = os.getenv("PIVOT_TRAIL_FILE") or os.path.join(BASE_DIR, "trail_sl_switch.json")
+_trail_cache = {"t": 0.0, "mtime": None, "data": {}}
+
+
+def trail_switch_state() -> dict:
+    """{"on": bool, "changed": "...", "on_days": [...]} of the trailing SL switch (re-read at most once a second)."""
+    now = time.time()
+    c = _trail_cache
+    if now - c["t"] < 1.0:
+        return c["data"]
+    c["t"] = now
+    try:
+        mt = os.path.getmtime(TRAIL_SWITCH_FILE)
+    except OSError:
+        c["mtime"], c["data"] = None, {}
+        return c["data"]
+    if mt != c["mtime"]:
+        try:
+            with open(TRAIL_SWITCH_FILE) as f:
+                d = json.load(f)
+            c["data"] = d if isinstance(d, dict) else {}
+            c["mtime"] = mt
+        except Exception:
+            pass                      # half-written: keep the last state, read again next second
+    return c["data"]
+
+
+def trail_switch_on() -> bool:
+    return bool(trail_switch_state().get("on"))
+
+
+def set_trail_switch(on: bool, now=None) -> dict:
+    """Turn the trailing SL switch on or off for every symbol. Returns the new state."""
+    now = now or datetime.now()
+    day = now.strftime('%Y-%m-%d')
+    old = dict(trail_switch_state())
+    days = [d for d in (old.get("on_days") or []) if isinstance(d, str)]
+    if (on or old.get("on")) and day not in days:
+        days.append(day)                      # it was on (some of) today
+    d = {"on": bool(on), "changed": now.strftime('%Y-%m-%d %H:%M:%S'), "on_days": sorted(days)[-10:]}
+    tmp = TRAIL_SWITCH_FILE + ".tmp"
+    with open(tmp, "w") as f:
+        json.dump(d, f, indent=2)
+    os.replace(tmp, TRAIL_SWITCH_FILE)
+    _trail_cache.update(t=time.time(), mtime=os.path.getmtime(TRAIL_SWITCH_FILE), data=d)
+    return d
+
+
+def trail_used_on(day) -> bool:
+    """Was the trailing SL switch on at some point that day? (A restart then keeps trailed SLs and exits.)"""
+    st = trail_switch_state()
+    day = str(day or datetime.now().strftime('%Y-%m-%d'))
+    return bool(st.get("on")) or day in (st.get("on_days") or [])
+
+
+def trail_ladder_sl(trade, hit) -> float:
+    """The trailed SL after target `hit`: T1 -> entry, T2 -> T1, T3 -> T2, T4 (and T5) -> T3. 0 = none."""
+    hit = min(int(hit or 0), 4)
+    if hit <= 0:
+        return 0.0
+    return _safe_float(trade.get('Entry_Price', 0)) if hit == 1 else _safe_float(trade.get(f'Target_{hit - 1}', 0))
+
+
+def trail_catch_up(trade, ltp) -> bool:
+    """Trailing on: move the SL to the ladder level of the targets already hit, when that is tighter
+    and the price is still beyond it (a trade already past T2 when the switch went on gets its SL at
+    T1 at once, unless the price is back below T1: then it trails at the next target).
+    Never loosens the SL. Returns True when it moved."""
+    lvl = round(trail_ladder_sl(trade, trade.get('Target_Hit', 0)), 2)
+    if lvl <= 0 or not ltp:
+        return False
+    sl = _safe_float(trade.get('SL', 0))
+    if trade.get('Action', 'BUY') == 'BUY':
+        ok = lvl > sl and ltp > lvl
+    else:
+        ok = (sl == 0 or lvl < sl) and ltp < lvl
+    if ok:
+        trade['SL'] = lvl
+    return ok
+
+
 def trail_enabled(trade=None) -> bool:
-    """Does this trade's SL trail at the targets? By the trade's exchange (else this instance's)."""
+    """Does this trade's SL trail at the targets? The Settings switch (every trade), else by the
+    trade's exchange (else this instance's)."""
     if not TRAIL_SL:
         return False
+    if trail_switch_on():
+        return True
     ex = ""
     if trade:
         ex = str(trade.get('Exchange') or '').upper() or get_symbol_exchange(trade.get('Symbol', ''))
@@ -2055,9 +2146,18 @@ def lot_exit_check(trade, ltp):
         t1 = _safe_float(trade.get('Target_1', 0))
         if hit >= 4 and t1 > 0 and ((buy and t1 > sl) or (not buy and (sl == 0 or t1 < sl))):
             trade['SL'] = round(t1, 2)        # last lot: SL at T1 from T4 on
+        if trail_enabled(trade):
+            # trailing SL switch on: the lots still open trail the ladder (T1 -> entry, T2 -> T1,
+            # T3 -> T2, T4 -> T3); after T4 the last lot's SL is T3 (tighter than T1)
+            lvl = round(trail_ladder_sl(trade, hit), 2)
+            cur = _safe_float(trade.get('SL', 0))
+            if lvl > 0 and ((buy and lvl > cur) or (not buy and (cur == 0 or lvl < cur))):
+                trade['SL'] = lvl
         booked, open_lots = lot_state(trade)
         print(f"🎯 [FWD TEST] T{hit} Hit — {trade.get('Action')} {trade.get('Type')} {trade.get('Strike')} @ {ltp:.2f} | "
               f"{LOT_EXIT_LOTS - open_lots} of {LOT_EXIT_LOTS} lots booked (+{booked:.2f} pts), {open_lots} open | SL:{trade['SL']:.1f}")
+    elif trail_enabled(trade) and trail_catch_up(trade, ltp):
+        print(f"🔒 [FWD TEST] Trailing SL on — {trade.get('Action')} {trade.get('Type')} {trade.get('Strike')} SL moved to {trade['SL']:.1f}")
     return False, '', 0.0
 # Minutes after the open with no new setup or entry (opening ticks are not used as a sweep / LL).
 ENTRY_WARMUP_MIN = 1
@@ -2617,6 +2717,8 @@ def fwd_exit_check(trade, ltp, opt_type=None, strike=None):
                 if _trail and (trade['SL'] == 0 or entry < trade['SL']):
                     trade['SL'] = round(entry, 2)
                 print(f"🎯 [FWD TEST] T1 Hit — {trade['Action']} {opt_type} {strike} @ {ltp:.2f} | PnL:+{entry-ltp:.2f} | Resistance Sustained → Next: T2:{trade.get('Target_2',0):.1f} | SL:{trade['SL']:.1f}")
+    if _trail and not closed and trail_catch_up(trade, ltp):
+        print(f"🔒 [FWD TEST] Trailing SL on — {trade['Action']} {opt_type} {strike} SL moved to {trade['SL']:.1f}")
     return closed, exit_reason, exit_pnl
 
 
@@ -2821,8 +2923,10 @@ class ForwardTestTracker:
             # the file has no Order_ID column: a trade with a broker order keeps its trailed exit
             t['Order_ID'] = next((c.get('Order_ID') for c in self._closed_today
                                   if c.get('Trade_ID') == r.get('Trade_ID') and c.get('Order_ID')), '')
-            if trail_enabled(t) or self._has_live_order(t) or lot_mode(t) or now.time() >= trade_square_off_time(t):
-                continue                  # a real broker position closed at the broker stays closed
+            if trail_enabled(t) or trail_used_on(day) or self._has_live_order(t) or lot_mode(t) \
+                    or now.time() >= trade_square_off_time(t):
+                continue                  # a real broker position closed at the broker stays closed;
+                                          # an exit made while the trailing SL switch was on stays too
             for k in ('Entry_Price', 'SL', 'Target_1', 'Target_2', 'Target_3', 'Target_4', 'Target_5',
                       'Trade_High', 'Trade_Low', 'Max_Pts', 'Exit_Price'):
                 t[k] = _safe_float(r.get(k, 0))
@@ -2961,14 +3065,19 @@ class ForwardTestTracker:
                 continue
             if not t.get('Initial_SL'):
                 t['Initial_SL'] = entry_sl.get(t.get('Trade_ID')) or t.get('SL', 0)
+            _kept = trail_enabled(t) or trail_used_on(t.get('Date'))   # trailing SL switch on (today)
             if lot_mode(t):
                 # 5-lot trade: the LL / HH, or T1 for the last lot once T4 was hit
+                _saved = _safe_float(t.get('SL', 0))
                 _t1 = _safe_float(t.get('Target_1', 0))
                 if int(_safe_float(t.get('Target_Hit', 0))) >= 4 and _t1 > 0:
                     t['SL'] = _t1
                 elif _safe_float(t.get('Initial_SL', 0)) > 0:
                     t['SL'] = _safe_float(t['Initial_SL'])
-            elif not trail_enabled(t) and _safe_float(t.get('Initial_SL', 0)) > 0 and not self._has_live_order(t):
+                if _kept and _saved > 0 and ((t.get('Action', 'BUY') == 'BUY' and _saved > t['SL'])
+                                             or (t.get('Action') == 'SELL' and (t['SL'] == 0 or _saved < t['SL']))):
+                    t['SL'] = _saved                     # a SL trailed while the switch was on is kept
+            elif not _kept and _safe_float(t.get('Initial_SL', 0)) > 0 and not self._has_live_order(t):
                 t['SL'] = _safe_float(t['Initial_SL'])   # a stop trailed before the switch goes back to the LL / HH
             # a real broker position keeps its trailed SL: its Dhan SL order is never loosened back to the LL
             for k in self._trade_keys(t):
@@ -6948,7 +7057,7 @@ class FeedEngine:
             t = dict(live_by_id.get(r.get('Trade_ID')) or r)
             t['Exchange'] = get_symbol_exchange(t.get('Symbol', ''))
             name = f"{r.get('Action')} {r.get('Type')} {r.get('Strike')} @ {r.get('Entry_Price')} ({r.get('Entry_Time')})"
-            if trail_enabled(t) or str(t['Exchange']).upper() != 'MCX':
+            if trail_enabled(t) or trail_used_on(day) or str(t['Exchange']).upper() != 'MCX':
                 continue                       # NIFTY keeps its exits as they are (only Crude changed, 28 Dec)
             if not t.get('Order_ID') and oid_by_id.get(t.get('Trade_ID')):
                 t['Order_ID'] = oid_by_id[t.get('Trade_ID')]

@@ -87,8 +87,9 @@ def loss_limit_hit(realized_rs, limit_rs) -> bool:
 
 
 # Exchanges whose strategy trades close in full at T5, as the forward test does, instead of the
-# T5 runner (AJ, 28 Dec: Crude "close full for now"). Take "MCX" out to bring the runner back.
-T5_FULL_CLOSE_EXCHANGES = {"MCX"}
+# T5 runner (AJ, 28 Dec: Crude "close full for now", then NIFTY too: "both need to work same way").
+# Empty this set to bring the half runner back.
+T5_FULL_CLOSE_EXCHANGES = {"MCX", "NFO", "BFO", "NSE", "BSE"}
 ALL_LEVELS = ("R1", "R2", "S1", "S2", "P", "PN")
 LEVEL_LABELS = {"R1": "R1", "R2": "R2", "S1": "S1", "S2": "S2", "P": "P", "PN": "Next to P"}
 TIMEFRAMES = ("15M", "1H")

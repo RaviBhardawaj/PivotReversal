@@ -813,7 +813,7 @@ const ORDER_ROWS = [
   ["Trade timeframes", "tf"], ["Take SELL setups (short)", "check", "take_sell_setups"],
   ["Max trades per day", "num", "max_trades"], ["Max loss per day (₹, 0 = no limit)", "num", "max_loss_rs"],
   ["Max value per order (₹, 0 = no cap)", "num", "max_order_value"],
-  ["At T5: book half, run the rest with SL at T4 (NIFTY; Crude closes in full)", "check", "t5_runner"],
+  ["At T5: book half, run the rest with SL at T4 (off: NIFTY and Crude close in full at T5)", "check", "t5_runner"],
 ];
 
 async function openSettings() {

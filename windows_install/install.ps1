@@ -111,7 +111,6 @@ Get-ChildItem -Path $Src.FullName -Recurse -File -Force | ForEach-Object {
     $top = $rel.Split([char[]]@('\', '/'))[0]
     if ($Skip -contains $top) { return }
     if ($rel -like '*.command' -or $rel -like '*.sh') { return }
-    if ($rel -eq 'main.py') { return }          # placeholder for the old cloud server, not part of the app
     $dst = Join-Path $App $rel
     if (Test-Path $dst) {
         if ($rel -like '*.json') { return }     # your own settings stay as they are

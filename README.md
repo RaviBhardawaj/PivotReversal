@@ -34,7 +34,6 @@ placement through Dhan.
 | `eod_planner.py` | End-of-day planner that builds the next day's pivot plan |
 | `glass_server.py`, `glass_dashboard.py`, `headless_tk.py`, `glass_web/`, `run_glass_dashboard.command` | Glass dashboard: the project's own web dashboard on http://127.0.0.1:8780, run on its own |
 | `app_python.py` | Lets the user scripts (`python3 prune_history.py`, ...) find the app's own Python |
-| `main.py` | Placeholder for the old cloud server only (not installed on the Mac); delete it once that server is gone |
 | `dhan_login.py` | Stand-alone Dhan PIN + TOTP login helper |
 | `entry_logic.md` | Strategy notes |
 | `Fibonacci_Pivot_Reversal_Strategy.pdf` | Strategy spec |

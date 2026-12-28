@@ -28,8 +28,8 @@
 # Web version removed (28 Dec): the app runs on this Mac only; old web files and .env web settings
 # are moved to the backup folder.
 # Production clean-up (28 Dec): the old option-chain window's launchers (run.sh, run_option_chain.command)
-# and finished one-off fix scripts are moved to the backup; main.py (a placeholder for the old cloud
-# server) is no longer installed. User scripts find the app's Python themselves (app_python.py).
+# and finished one-off fix scripts are moved to the backup; main.py (the old cloud server's
+# placeholder, removed once the Railway project was deleted) too. User scripts find the app's Python themselves (app_python.py).
 # Every replaced file is backed up first; advanced_strategy* files are moved to the backup.
 set -e
 APP="${APP:-$HOME/Downloads/Pivot Reversal Strategy}"
@@ -56,7 +56,6 @@ while IFS= read -r -d '' f; do
   case "$f" in
     "PIVOT PROJECT FINAL BACKUP"/*|windows_install/*|.github/*|.vscode/*|LiveOptionChain.app/*|*.bat|.git/*) continue;;
     .env|credentials.json|token.pickle) continue;;
-    main.py) continue;;            # placeholder for the old cloud server only: not part of the Mac app
     *.csv|*.pkl|*.pickle|*.log|*.pyc|*__pycache__/*|instances/*|reports/*|_backup_*|.DS_Store) continue;;   # your data stays
   esac
   case "$f" in *.json) [ -e "$APP/$f" ] && continue;; esac

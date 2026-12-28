@@ -13,6 +13,7 @@
 
   // A setup in a few words; the engine's full signal text is the tooltip
   function setupTxt(x, side, r, set) {
+    if (r.flat) return `<span class="small" title="${esc(r.flat)}">Not traded: flat levels</span>`;
     const st = String(x.state || ""), status = String(x.status || "");
     const cfg = side === "BUY" ? (set === "S2" ? "S2" : "S1") : (set === "R2" ? "R2" : "R1");
     // "S1 → S2" / "R1 → R2": while waiting, the level the setup is on now (R2 once price reached it)
@@ -67,11 +68,11 @@
         const why = miss[s.symbol] || (d.up ? "loading the contract…" : (d.note || "starting…"));
         return `<tr><td class="l">${name}</td><td colspan="11" class="l small">${esc(why)}</td><td class="r">${del}</td></tr>`;
       }
-      const lvNote = r.levels ? `${esc(r.levels_src)} candle of ${esc(r.levels_day)}` : (r.levels_err || "loading levels…");
+      const lvNote = r.flat ? r.flat : r.levels ? `${esc(r.levels_src)} candle of ${esc(r.levels_day)}` : (r.levels_err || "loading levels…");
       return `<tr class="${r.fresh || !r.market_open ? "" : "stale"}" title="${esc(r.tsym)} · lot ${r.lot} · tick ${r.tick} · levels: ${esc(lvNote)}${r.levels ? ` · S3 ${n2(r.levels.S3)} · S2 ${n2(r.levels.S2)} · R2 ${n2(r.levels.R2)} · R3 ${n2(r.levels.R3)}` : ""}">
         <td class="l">${name}<span class="sub">${esc(r.expiry)} · ${esc(r.exchange === "BFO" ? "BSE" : r.exchange === "MCX" ? "MCX" : "NSE")}</span></td>
         <td><b>${n2(r.ltp)}</b></td><td class="${cl(r.chg_pct)}">${r.ltp && r.prev_close ? sg(r.chg_pct) + "%" : "-"}</td>
-        ${r.levels ? ["S1", "P", "R1"].map((k) => lvCell(r, k)).join("") : `<td colspan="3" class="l small">${esc(lvNote)}</td>`}
+        ${r.levels && !r.flat ? ["S1", "P", "R1"].map((k) => lvCell(r, k)).join("") : `<td colspan="3" class="l small">${esc(lvNote)}</td>`}
         <td class="l small">${esc(r.zone || "-")}</td>
         <td class="l setup" title="${esc(r.buy.signal)}">${d.buy === "OFF" ? '<span class="small">Off</span>' : setupTxt(r.buy, "BUY", r, d.buy)}</td>
         <td class="l setup" title="${esc(r.sell.signal)}">${d.sell === "OFF" ? '<span class="small">Off</span>' : setupTxt(r.sell, "SELL", r, d.sell)}</td>

@@ -157,14 +157,30 @@ def _expiry(v):
         return None
 
 
+def home_exchange(symbol) -> str:
+    """The segment a symbol's future is traded on: MCX for commodities, BFO for BSE indices
+    (SENSEX, BANKEX ...), NFO for everything else (NSE indices and every stock)."""
+    import platform_symbols as ps
+    return ps.exchange(clean_symbol(symbol) or symbol)
+
+
 def pick_contract(rows, today: date = None):
     """The future traded today from instrument-list rows of one symbol (dicts with token, symbol,
     expiry 'DDMMMYYYY', exch_seg, instrumenttype, lotsize, tick_size): the near month, and from its
     expiry day the next month (AJ, 28 Dec: no new trade on a contract in its last session).
     Returns a dict or None."""
     today = today or datetime.now().date()
+    rows = list(rows or [])
+    # the exchange first, then the expiry (AJ, 29 Dec: on NSE's expiry day RELIANCE / TCS went to
+    # the BSE contract, which hardly trades): NSE for stocks and NSE indices, BSE only for BSE
+    # indices (SENSEX, BANKEX), MCX for commodities
+    names = {str(r.get("name") or "").upper() for r in rows if r.get("name")}
+    if len(names) == 1:
+        home = home_exchange(next(iter(names)))
+        if any(str(r.get("exch_seg") or "") == home for r in rows):
+            rows = [r for r in rows if str(r.get("exch_seg") or "") == home]
     futs = []
-    for r in rows or []:
+    for r in rows:
         if str(r.get("instrumenttype") or "") not in FUT_TYPES:
             continue
         if str(r.get("exch_seg") or "") not in EXCHANGE_TYPE:

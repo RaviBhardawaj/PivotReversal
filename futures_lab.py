@@ -61,6 +61,7 @@ class FutureRow:
         self.tracker.set_allowed_expiries([contract["expiry"]])
         self.piv, self.piv_src, self.piv_day, self.piv_at, self.piv_err = None, "", "", 0.0, ""
         self.raw = None              # exact pivots (self.piv: the same on the future's tick)
+        self.flat = False            # every level the same price: not traded
         self.tpiv, self.off, self.bands = None, 0.0, ""
         self.live = {}
         self.prev_close = 0.0
@@ -80,6 +81,10 @@ class FutureRow:
         self.off = round(round(fw.level_offset(piv, bands) / tick) * tick, 4)
         self.tpiv = {k: (round(v - self.off, 4) if k in self.m.StrategyStrikeState._LOCK_KEYS else v)
                      for k, v in self.piv.items()}
+        lv = [float(self.piv[k]) for k in ("S3", "R3") if k in self.piv]
+        # a candle with high = low (the contract did not really trade that day, e.g. a thin BSE stock
+        # future): every level is the same price, so there is nothing to trade on
+        self.flat = len(lv) == 2 and abs(lv[1] - lv[0]) < tick
 
     def to_setup(self, px):
         return round(px - self.off, 4) if px else 0.0
@@ -87,11 +92,15 @@ class FutureRow:
     def to_price(self, v):
         return self.m.tick_px(v + self.off, tick=self.c.get("tick") or 0.05) if v else 0.0
 
+    def flat_note(self):
+        return ("not traded: every level is the same price (that day's candle has high = low, the contract hardly traded)"
+                if getattr(self, "flat", False) else "")
+
     def plan(self, buy, sell):
         """The planned orders on this future's levels, worked out in the setups' price space (as the
         live setups do: with RANGE bands the T5 extension is a share of the range, not 5% of the
         price) and turned back into the future's own prices on its tick."""
-        if not self.tpiv:
+        if not self.tpiv or getattr(self, "flat", False):
             return []
         out = []
         for o in fw.plan_orders(self.tpiv, buy, sell, 0.0001):
@@ -177,7 +186,10 @@ class FuturesLab:
                 r = self.rows.get(s)
                 if r and r.piv and r.bands != self.watch["bands"]:
                     r.set_levels(r.raw, self.watch["bands"])    # a running setup restarts on the new bands
-                if r and r.c["expiry_date"] > today.isoformat():
+                # keep the contract until its expiry day, unless it is on the wrong exchange (29 Dec:
+                # RELIANCE / TCS had moved to the thin BSE contract on NSE's expiry day)
+                if (r and r.c["expiry_date"] > today.isoformat()
+                        and r.c["exchange"] == fw.home_exchange(s)):
                     continue
                 c, why = self.contract_for(s)
                 if not c:
@@ -388,7 +400,8 @@ class FuturesLab:
         st_buy, st_sell, tr = r.st_buy, r.st_sell, r.tracker
         buy_was_waiting, buy_recorded = st_buy.trade_status == "Waiting", False
         lx, hx, lox = x(ltp), x(s_high or ltp), x(s_low or ltp)
-        if live_tick:
+        flat = getattr(r, "flat", False)      # every level the same price: no setup, no entry (open trades still exit)
+        if live_tick and not flat:
             st_buy.update_tick(lx, tp, now, opt_high=hx, opt_low=lox)
             st_sell.update_tick(lx, tp, now, opt_high=hx, opt_low=lox)
         buy_e = m.check_option_entry(lx, tp, "CE", ll=st_buy.ll, state=st_buy.state, level=st_buy.trigger_level, opt_low=lox)
@@ -398,7 +411,7 @@ class FuturesLab:
         tg = lambda st, e: [y(st.targets[i] if len(st.targets) > i else e[f"T{i + 1}"]) for i in range(5)]
 
         fp = getattr(st_sell, "frozen_pivots", None) or tp
-        if (sell_e["entry"] and mkt_open and live_tick and m.sell_enabled()
+        if (sell_e["entry"] and mkt_open and live_tick and not flat and m.sell_enabled()
                 and m.at_entry_price(lx, st_sell.entry_price, "SELL") and fp["S2"] * 0.95 <= lx <= fp["R2"] * 1.05):
             t = tr.log_entry(sym, TYPE, 0, "SELL", round(ltp, 2), y(st_sell.sl), *tg(st_sell, sell_e), opt_piv=piv,
                              timeframe=TIMEFRAME, token=r.c["token"], exchange=r.ex, expiry=exp, bid=bid, ask=ask,
@@ -407,7 +420,7 @@ class FuturesLab:
                 self._entry_alert(r, t, f"{st_sell.trigger_level} Reject")
 
         fp = getattr(st_buy, "frozen_pivots", None) or tp
-        if (buy_e["entry"] and mkt_open and live_tick
+        if (buy_e["entry"] and mkt_open and live_tick and not flat
                 and m.buy_entry_ok(lx, st_buy.entry_price, st_buy.sl, st_buy.targets[0] if st_buy.targets else 0.0)
                 and fp["S2"] * 0.95 <= lx <= fp["R2"] * 1.05):
             t = tr.log_entry(sym, TYPE, 0, "BUY", round(ltp, 2), y(st_buy.sl), *tg(st_buy, buy_e), opt_piv=piv,
@@ -546,7 +559,7 @@ class FuturesLab:
                     "fresh": bool(r.last_tick and time.time() - r.last_tick < 120),
                     "market_open": self.m.is_live_market_open(now),
                     "levels": {k: (r.piv or {}).get(k) for k in ("S3", "S2", "S1", "P", "R1", "R2", "R3")} if r.piv else None,
-                    "levels_src": r.piv_src, "levels_day": r.piv_day, "levels_err": r.piv_err,
+                    "levels_src": r.piv_src, "levels_day": r.piv_day, "levels_err": r.piv_err, "flat": r.flat_note(),
                     "zone": fw.zone_of(ltp, r.piv),
                     "buy": {"state": st_b.state, "status": st_b.trade_status, "level": st_b.trigger_level,
                             "signal": st_b.signal if not r.off else "", "ll": r.to_price(st_b.ll) if "CONFIRMED" not in st_b.state else 0.0},

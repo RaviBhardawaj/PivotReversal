@@ -4996,6 +4996,24 @@ def _strike_step_of(strikes: dict) -> int:
         return 0
 
 
+def _plan_step(symbol: str, mtf: dict, strikes: dict) -> int:
+    """The strike step that picked a saved plan's strikes. With the instrument list loaded it is the
+    symbol's step; without it (after the close) the step whose 15M / 1H strikes all have levels in
+    the saved strike levels (they were mapped with the real step), from the largest step the saved
+    strikes allow down. Never NIFTY's 50 for a stock."""
+    if Session.scrip_df is not None:
+        return get_symbol_step(symbol, get_symbol_exchange(symbol))
+    have = {(str(v.get("opt_type")), int(round(_safe_float(v.get("strike"))))) for v in (strikes or {}).values()
+            if isinstance(v, dict)}
+    g = _strike_step_of(strikes)
+    for st in sorted((d for d in range(1, g + 1) if g % d == 0), reverse=True):
+        f = select_daily_4_focus_strikes(mtf, st)
+        pairs = {(str(o), int(k)) for tf in ("15M", "1H") for o, k in (f.get(tf) or {}).get("buy_pairs", []) or []}
+        if pairs and pairs <= have:
+            return st
+    return g or get_symbol_step(symbol, get_symbol_exchange(symbol))
+
+
 def replan_for_entry_levels(plan: dict, symbol: str) -> dict:
     """A stored plan keeps the entry levels it was built with. When they have changed since (AJ,
     28 Dec: SELL switched on after the close, and the next session's plan still had no SELL
@@ -5003,8 +5021,15 @@ def replan_for_entry_levels(plan: dict, symbol: str) -> dict:
     levels, and the stored plan is updated. Without the strike levels it is shown as stored."""
     try:
         el = get_entry_levels()
-        if not plan or {k: str(v).upper() for k, v in (plan.get("entry_levels") or {}).items()
-                        if k in ENTRY_LEVEL_CHOICES} == el:
+        if not plan:
+            return plan
+        same_el = {k: str(v).upper() for k, v in (plan.get("entry_levels") or {}).items()
+                   if k in ENTRY_LEVEL_CHOICES} == el
+        has_focus = isinstance(plan.get("focus_pairs"), dict) and any(plan["focus_pairs"].values())
+        # also rebuilt: a plan saved before its strikes were kept (29 Dec: one rebuilt on NIFTY's
+        # 50-point step lost a stock's strikes, so it showed no BUY / SELL orders), and a plan
+        # still waiting for strike levels that may be in by now
+        if same_el and has_focus and not plan.get("missing_levels"):
             return plan
         target = str(plan.get("target_trading_date") or "")[:10]
         strikes = {}
@@ -5015,20 +5040,27 @@ def replan_for_entry_levels(plan: dict, symbol: str) -> dict:
                 break
         if not strikes:
             return plan
-        fp = plan.get("focus_pairs")
-        if isinstance(fp, dict) and any(fp.values()):
+        live = drop_expired(strikes, datetime.now().date())
+        if has_focus:
+            fp = plan["focus_pairs"]
             focus = {tf: {"buy_pairs": [tuple(x) for x in (fp.get(tf) or [])]} for tf in ("15M", "1H")}
         else:      # a plan from before 29 Dec: the same strikes again from its index levels
             mtf = {"15-Min": plan.get("levels_15m") or {}, "1-Hour": plan.get("levels_1h") or {}}
             if not _safe_float(mtf["15-Min"].get("P")) or not _safe_float(mtf["1-Hour"].get("P")):
                 return plan
-            focus = select_daily_4_focus_strikes(mtf, _strike_step_of(strikes) or
-                                                 get_symbol_step(symbol, get_symbol_exchange(symbol)))
+            focus = select_daily_4_focus_strikes(mtf, _plan_step(symbol, mtf, live))
         setups, missing = next_day_orders.build_setups(symbol, target, plan.get("expiry") or "", focus,
-                                                       drop_expired(strikes, datetime.now().date()), el)
-        plan = dict(plan, setups=setups, missing_levels=missing, entry_levels=dict(el))
-        print(f"[NEXT-DAY ORDERS] {symbol} {target}: entry levels changed (SELL {el.get('SELL')}) — "
-              f"{len(setups)} order(s) rebuilt")
+                                                       live, el)
+        if same_el and has_focus and missing == plan.get("missing_levels") and setups == plan.get("setups"):
+            return plan     # still waiting for the same strike levels: nothing new to save
+        if not same_el or len(setups) >= len(plan.get("setups") or []):
+            plan = dict(plan, setups=setups, missing_levels=missing, entry_levels=dict(el),
+                        focus_pairs={tf: [list(x) for x in (focus.get(tf) or {}).get("buy_pairs", []) or []]
+                                     for tf in ("15M", "1H")})
+            print(f"[NEXT-DAY ORDERS] {symbol} {target}: {len(setups)} order(s) rebuilt with the current entry levels "
+                  f"(SELL {el.get('SELL')})" + (f", waiting for levels of {', '.join(missing)}" if missing else ""))
+        else:
+            return plan     # same entry levels and the rebuild found fewer orders: keep the saved plan
         nd_file = os.path.join(DATA_DIR, "next_day_plans.json")
         plans = read_json_file(nd_file)
         key = f"{symbol}_{target}"
@@ -5761,6 +5793,24 @@ class FeedEngine:
         except Exception as _ep_err:
             print(f"[EOD] eod_planner auto-run error: {_ep_err}")
 
+    def build_pre_open_plan(self, symbol: str, now: datetime = None) -> dict:
+        """Generate between midnight and the open (AJ, 29 Dec 00:01: "why not now for tomorrow"): the
+        coming session is today, and its levels come from the last completed session's candle, the
+        same ones the evening build made. The plan is built from the saved next-session levels when
+        they are this session's; otherwise today's session levels are mapped first (never from an
+        unfinished candle: the session's levels use the day before it)."""
+        now = now or datetime.now()
+        mtf = self.mtf_pivots or get_tv_multi_timeframe_pivots(symbol)
+        if mtf:
+            with self.lock:
+                self.mtf_pivots = mtf
+        exps = (self.upcoming_expiries(symbol, 1, from_day=now.date()) or [None])[:1]
+        plan = self.build_next_day_orders(symbol, exps[0], mtf)
+        if plan and not plan.get("missing_levels"):
+            return plan
+        self.fetch_and_map_all_strikes(symbol, exps[0], force_fetch=False, mode="session")
+        return self.build_next_day_orders(symbol, exps[0], mtf) or plan
+
     def upgrade_next_session_levels(self, now: datetime = None, min_gap: float = 900) -> bool:
         """After the close (checked by the pivot watchdog, at most every 15 minutes): next-session
         levels that were rebuilt from 1-minute candles, or are still missing, are fetched again;
@@ -5797,8 +5847,15 @@ class FeedEngine:
                 else now.date()
             nj = read_json_file(STRIKE_PIVOT_NEXT_CACHE)
             if nj.get("symbol") != symbol or nj.get("basis_key") != f"{target.isoformat()}:next":
-                print(f"[NEXT-DAY ORDERS] {symbol}: no next-session levels for {target} yet")
-                return {}
+                # before the open (after midnight): the session's own levels are the same levels,
+                # from the same completed candle (strike_pivot_cache.json)
+                sj = read_json_file(STRIKE_PIVOT_CACHE)
+                if (target == now.date() and sj.get("symbol") == symbol
+                        and sj.get("basis_key") == f"{target.isoformat()}:session" and sj.get("strikes")):
+                    nj = sj
+                else:
+                    print(f"[NEXT-DAY ORDERS] {symbol}: no next-session levels for {target} yet")
+                    return {}
             mtf = mtf or self.mtf_pivots or get_tv_multi_timeframe_pivots(symbol)
             step = get_symbol_step(symbol, get_symbol_exchange(symbol))
             focus = select_daily_4_focus_strikes(mtf, step)

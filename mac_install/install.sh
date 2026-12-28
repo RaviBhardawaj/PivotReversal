@@ -23,6 +23,8 @@
 # set on the glass dashboard (card "Entry levels").
 # Crude Oil (21 Dec): MCX Crude Oil options with the same strategy, in the same dashboard (NIFTY / CRUDE OIL
 # switch in the header; Crude's engine runs next to NIFTY's on port 8781 with its own trades and orders).
+# Web version removed (28 Dec): the app runs on this Mac only; old web files and .env web settings
+# are moved to the backup folder.
 # Every replaced file is backed up first; advanced_strategy* files are moved to the backup.
 set -e
 APP="${APP:-$HOME/Downloads/Pivot Reversal Strategy}"
@@ -90,6 +92,16 @@ fi
 for f in order.py "live_market_data Dhan.py" replay_s1_continuation.py changes_20261007.md web_server.py web run_web.sh tests/test_eod_plan_expiries.py run_crude_dashboard.command "Start Crude Oil.bat" nse_feed.py tests/test_nse_feed.py advanced_strategy advanced_strategy_* tests/test_advanced_strategy.py tests/test_feed_failover.py tests/test_buy_at_s1_only.py; do
   [ -e "$f" ] && mv "$f" "$BK/" && echo "Moved $f to $BK/"
 done
+# Web version removed (28 Dec): the web dashboard, database sync and cloud server files, and their
+# settings in .env (the old .env is kept in the backup folder). Dhan and Angel keys are untouched.
+for f in cloud cloud_sync.py main.py .python-version railway.json tests/test_cloud_sync.py tests/test_dhan_token_store.py .autopilot_off; do
+  [ -e "$f" ] && mv "$f" "$BK/" && echo "Moved $f to $BK/ (web version removed)"
+done
+if [ -f .env ] && grep -qE '^(PIVOT_CLOUD|PIVOT_ENGINE_TOKEN|PIVOT_WEB_ALLOW_LIVE|PIVOT_SERVER|SUPABASE_)' .env; then
+  cp -p .env "$BK/.env"
+  grep -vE '^(PIVOT_CLOUD|PIVOT_ENGINE_TOKEN|PIVOT_WEB_ALLOW_LIVE|PIVOT_SERVER|SUPABASE_)' "$BK/.env" > .env
+  echo "Removed the web dashboard settings from .env (copy of the old one: $BK/.env)"
+fi
 echo "Installed ${#ALL[@]} files (from GitHub $BRANCH)."
 echo "Installed. Old files are in: $APP/$BK"
 

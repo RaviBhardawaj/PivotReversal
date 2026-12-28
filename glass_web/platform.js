@@ -133,7 +133,20 @@ function renderSymbolsCard() {
       <td class="l small">${open}</td><td class="r">${ctl}</td></tr>`;
   }).join("");
   if ($("pl-body")._h !== html) { $("pl-body")._h = html; $("pl-body").innerHTML = html; }
+  // Entry levels card: every symbol keeps its own levels, so show where SELL is on and where it is Off
+  const on = ms.filter((m) => m.enabled && m.up);
+  $("el-all").hidden = on.length < 2;
+  const now = "Each symbol has its own levels · SELL: " + on.map((m) => `${m.label || m.symbol} <b class="${(m.entry_levels || {}).SELL && (m.entry_levels || {}).SELL !== "OFF" ? "dn" : ""}">${esc(levelTxt((m.entry_levels || {}).SELL))}</b>`).join(" · ");
+  if ($("el-all-now")._h !== now) { $("el-all-now")._h = now; $("el-all-now").innerHTML = now; }
 }
+$("el-apply-all").addEventListener("click", async () => {
+  if (typeof pendingCount === "function" && pendingCount()) { toast("Save or discard this page's changes first", true); return; }
+  const b = $("el-apply-all"); b.disabled = true;
+  try {
+    const r = await api("/api/platform/entry-levels", {});
+    toast(r.message || r.error || "Done", !r.ok); platPoll();
+  } finally { b.disabled = false; }
+});
 $("pl-body").addEventListener("click", async (e) => {
   const b = e.target.closest("[data-pl]"); if (!b) return;
   const r = await api("/api/platform/change", {action: b.dataset.pl, symbol: b.dataset.sym});

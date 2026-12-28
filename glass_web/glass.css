@@ -189,6 +189,7 @@ table.dash tr.hl-hold>td{background-color:rgba(133,206,209,.07)}table.dash tr.hl
 .el-side b{font-size:13px}.el-side .tag{margin-left:6px}
 .el-opts{display:flex;gap:6px;flex-wrap:wrap}.el-opts .chip{min-height:32px;padding:4px 12px}
 .el-rule{font-size:11.5px;color:var(--mut);line-height:1.45}
+.el-all{display:flex;align-items:center;gap:10px;flex-wrap:wrap;color:var(--mut)}
 @media (max-width:900px){.el-grid{grid-template-columns:1fr}}
 .el-card{padding:9px 16px}
 .el-sum{display:flex;align-items:center;gap:12px;cursor:pointer;list-style:none;min-height:28px;flex-wrap:wrap}

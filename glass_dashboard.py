@@ -410,6 +410,20 @@ class GlassDashboard:
         import futures_watch as fw
         return fw.change(body)
 
+    def futures_generate(self, body=None):
+        """Generate orders on the Futures watchlist: the futures process refreshes every future's levels
+        and lists its planned orders (TEST only, no trade is opened)."""
+        import futures_watch as fw
+        from urllib.request import Request, urlopen
+        port = int(os.getenv("FUTURES_LAB_PORT", fw.DEFAULT_PORT) or fw.DEFAULT_PORT)
+        try:
+            req = Request(f"http://127.0.0.1:{port}/generate", data=b"{}", method="POST",
+                          headers={"Content-Type": "application/json"})
+            with urlopen(req, timeout=5) as r:
+                return json.loads(r.read().decode("utf-8"))
+        except Exception:
+            return {"ok": False, "error": "The futures engine is not running yet: add a future (or switch one on) first"}
+
     # ── one platform: every symbol's engine, the ALL view and Generate for ALL (AJ, 28 Dec) ──
     def next_day_build(self, body=None):
         """This engine's next-session levels and orders, now (the same build as the 15:45 timer).
@@ -598,6 +612,38 @@ class GlassDashboard:
             return {"ok": False, "error": f"{sym}: {str(e)[:120]}"}
         return {"ok": bool(d.get("ok")), "message": f"{sym}: mapping strike levels, they show here in a minute",
                 "error": d.get("error", "")}
+
+    def platform_entry_levels(self, body):
+        """Use one set of entry levels on every symbol (AJ, 28 Dec: SELL was switched on for NIFTY and
+        the stocks kept SELL Off, so they had no SELL orders). body: {"CE": .., "PE": .., "SELL": ..};
+        empty = this page's own levels. Each engine saves them in its own file, as its Save does."""
+        import urllib.request
+        m = self.m
+        want = {k: str(v).upper() for k, v in (body or {}).items() if k in m.ENTRY_LEVEL_CHOICES}
+        if not want:
+            want = dict(m.get_entry_levels())
+        bad = {k: v for k, v in want.items() if v not in m.ENTRY_LEVEL_CHOICES[k]}
+        if bad:
+            return {"ok": False, "error": f"Unknown entry level: {bad}"}
+        me = (os.getenv("PIVOT_SYMBOL") or "NIFTY").strip().upper()
+        done, failed = [], []
+        r = self.entry_levels(want)
+        (done if r.get("ok") else failed).append(me)
+        for p in platform_peers():
+            sym = p.get("symbol") or p.get("label") or p.get("url")
+            req = urllib.request.Request(p["url"].rstrip("/") + "/api/entry-levels", data=json.dumps(want).encode(),
+                                         method="POST", headers={"Content-Type": "application/json"})
+            try:
+                with urllib.request.urlopen(req, timeout=8) as resp:
+                    ok = json.loads(resp.read() or b"{}").get("ok")
+            except Exception:
+                ok = False
+            (done if ok else failed).append(sym)
+        self._plat_cache = self._up_cache = None
+        names = {"S1S2": "S1 → S2", "R1R2": "R1 → R2", "OFF": "Off"}
+        lv = " · ".join(f"{'SELL' if k == 'SELL' else k + ' BUY'} {names.get(v, v)}" for k, v in want.items())
+        msg = f"Entry levels {lv} saved for {', '.join(done)}." + (f" Not reached: {', '.join(failed)} (not running)." if failed else "")
+        return {"ok": bool(done), "message": msg, "done": done, "failed": failed}
 
     def _market_rows(self, st: dict) -> dict:
         """What the ALL view and the Symbols card need from one engine's /api/state."""
@@ -1537,9 +1583,11 @@ def _make_handler(dash):
                 "/api/report/build": lambda: dash.report_build(body),
                 "/api/platform/change": lambda: dash.platform_change(body),
                 "/api/platform/generate-all": lambda: dash.generate_all(body),
+                "/api/platform/entry-levels": lambda: dash.platform_entry_levels(body),
                 "/api/next-day/build": lambda: dash.next_day_build(body),
                 "/api/platform/map-levels": lambda: dash.platform_map_levels(body),
                 "/api/futures/change": lambda: dash.futures_change(body),
+                "/api/futures/generate": lambda: dash.futures_generate(body),
             }
             fn = routes.get(u.path)
             if not fn:

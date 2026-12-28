@@ -245,5 +245,27 @@ c = r3.tracker.get_closed_today()[-1]
 assert "15:25" in c["Exit_Reason"], c
 print(f"J 29 Dec 5-lot: T4 -> last lot SL at T1, square-off {c['Exit_Reason']} ({c['PnL_Pts']:+.2f} pts/lot): OK")
 
+# ── K. Generate orders: the planned BUY / SELL orders of every future, on its tick; a press never
+#      opens a trade or changes an open one (it only asks for the levels again) ──
+o = fw.plan_orders(PIV, "S1S2", "R1R2", 0.1)
+assert [(x["side"], x["level"]) for x in o] == [("BUY", "S1"), ("BUY", "S2"), ("SELL", "R1"), ("SELL", "R2")], o
+b1 = o[0]
+assert b1["entry"] == S1 and b1["sl"] == S2 and b1["targets"][:3] == [P, R1, R2], b1
+s1 = o[2]
+assert s1["entry"] == R1 and s1["sl"] == R2 and s1["targets"][:2] == [P, S1], s1
+assert all(abs(v * 10 - round(v * 10)) < 1e-6 for x in o for v in [x["entry"], x["sl"], *x["targets"]] if v)
+assert fw.plan_orders(PIV, "OFF", "OFF") == [] and fw.plan_orders(None, "S1", "R1") == []
+open_before = [dict(t) for t in r3.tracker.get_active_trades()]
+res = lab3.generate()
+assert res["ok"] and all(getattr(r, "force", False) for r in lab3.rows.values()), res
+assert [dict(t) for t in r3.tracker.get_active_trades()] == open_before
+po = r3.plan("S1", "R1")
+assert po[0]["entry"] == S1 and po[0]["targets"][:4] == [P, R1, R2, PIV["R3"]], po
+assert po[0]["targets"][4] == round(PIV["R3"] + (PIV["R3"] - r3.off) * 0.05, 2), po    # T5 as the live setup (RANGE bands)
+assert po[1]["side"] == "SELL" and po[1]["entry"] == R1 and po[1]["sl"] == R2, po
+st = lab3.state()
+assert st["generated_at"] and st["rows"][0]["orders"] and st["rows"][0]["session"], st["rows"][0].get("orders")
+print(f"K Generate orders: {len(st['rows'][0]['orders'])} planned order(s) per future on its tick, no trade touched: OK")
+
 shutil.rmtree(TMP, ignore_errors=True)
 print("FUTURES WATCHLIST TESTS PASSED")

@@ -60,4 +60,38 @@ for lvl, want in (("R2", ["R2"]), ("R1R2", ["R1", "R2"]), ("R1", ["R1"])):
 app.set_entry_levels({"SELL": "OFF"})
 assert sides(app.load_next_day_plan("NIFTY")) == ["BUY"]
 print("3 SELL Off again: SELL orders dropped: OK")
+# 4. a stock (RELIANCE, strikes 20 apart) after the close: the instrument list is not loaded, so the
+#    strike step must come from the plan (its strikes), never NIFTY's 50 — BUY orders stay, SELL is added
+app.Session.scrip_df = None
+app.set_entry_levels({"SELL": "OFF"})
+mtf_s = {"15-Min": app.calc_fib_pivots(1262, 1218, 1251), "1-Hour": app.calc_fib_pivots(1275, 1205, 1251)}
+real_step = app.get_symbol_step
+app.get_symbol_step = lambda sym, ex="NFO": 20
+focus_s = app.select_daily_4_focus_strikes(mtf_s, 20)
+app.get_symbol_step = real_step
+assert app.get_symbol_step("RELIANCE", "NFO") == 50          # what the app would guess without the list
+pairs_s = sorted({tuple(p) for tf in ("15M", "1H") for p in (focus_s.get(tf) or {}).get("buy_pairs", [])})
+strikes_s = {}
+for i, stk in enumerate(range(1160, 1360, 20)):
+    for ot in ("CE", "PE"):
+        t = str(5000 + 2 * i + (ot == "PE"))
+        strikes_s[t] = {"token": t, "symbol": f"RELIANCE{exp}{stk}{ot}", "opt_type": ot, "strike": stk, "expiry": exp,
+                        **app.calc_fib_pivots(40 + i, 20, 30)}
+json.dump({"symbol": "RELIANCE", "basis_key": f"{target}:next", "strikes": strikes_s}, open(app.STRIKE_PIVOT_NEXT_CACHE, "w"))
+assert app._strike_step_of(strikes_s) == 20
+for with_focus in (False, True):
+    plan_s = ndo.build_plan("RELIANCE", target, exp, mtf_s, focus_s, strikes_s, app.get_entry_levels())
+    if not with_focus:
+        plan_s.pop("focus_pairs")                                # a plan saved before this change
+    json.dump({f"RELIANCE_{target}": plan_s}, open(os.path.join(W, "next_day_plans.json"), "w"))
+    buys = sorted((x["type"], x["strike"]) for x in plan_s["setups"] if x["side"] == "BUY")
+    assert buys and not plan_s["missing_levels"], plan_s["missing_levels"]
+    app.set_entry_levels({"SELL": "R2"})
+    p = app.load_next_day_plan("RELIANCE")
+    assert sorted((x["type"], x["strike"]) for x in p["setups"] if x["side"] == "BUY") == buys, p["setups"]
+    sells = sorted((x["type"], x["strike"]) for x in p["setups"] if x["side"] == "SELL")
+    assert sells == sorted(set(buys)) and not p["missing_levels"], (sells, p["missing_levels"])
+    app.set_entry_levels({"SELL": "OFF"})
+    print(f"4 RELIANCE ({'saved strikes' if with_focus else 'old plan, step from its strikes'}): "
+          f"{len(buys)} BUY kept, {len(sells)} SELL added: OK")
 print("PLAN ENTRY LEVEL TESTS PASSED")

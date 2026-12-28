@@ -192,6 +192,27 @@ def pick_contract(rows, today: date = None):
             "rolled": bool(later) and futs[0][0] == today}
 
 
+def plan_orders(piv, buy="S1", sell="R1", tick=0.05) -> list:
+    """The planned orders of one future from its levels, with the options' next-day plan rules
+    (next_day_orders): BUY S1 / S2 / both, SELL R1 / R2 / both; entry at the level, the planned SL
+    at the next level beyond it (live it is the sweep's LL / HH), targets along the pivot ladder,
+    all on the future's tick. [{"side", "level", "entry", "sl", "targets": [T1..T5]}]"""
+    import next_day_orders as ndo
+    if not piv:
+        return []
+    tk = tick if tick and tick > 0 else 0.05
+    out = []
+    plans = [("BUY", x) for x in ndo._buy_plans(piv, str(buy or "OFF").upper())]
+    plans += [("SELL", x) for x in ndo._sell_plans(piv, str(sell or "OFF").upper())]
+    for side, (lvl, entry, sl, tgts) in plans:
+        b = side == "BUY"
+        e = ndo._tp(entry, tk)
+        tg = [ndo._tp(t, tk) for t in tgts if t > 0 and ((t > entry) if b else (t < entry))]
+        out.append({"side": side, "level": lvl, "entry": e, "sl": ndo._tp(sl, tk),
+                    "targets": (tg + [0.0] * 5)[:5]})
+    return out
+
+
 def level_offset(piv, bands="RANGE") -> float:
     """The strategy's near-touch bands are percentages of the price (sweep within 1% of the level,
     retest within 1.5%, entry within 1%, T5 = R3 + 5%), made for option premiums. On a future 1% of

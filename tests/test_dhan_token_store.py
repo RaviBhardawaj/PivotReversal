@@ -63,7 +63,12 @@ class R:
     def json(s): return {"message": "Too many attempts. Please try again after sometime."}
 n = {"post": 0}
 orig = dhan.requests.post
-dhan.requests.post = lambda *a, **k: (n.__setitem__("post", n["post"] + 1), R())[1]
+def fake_post(url, *a, **k):
+    if url == dhan.AUTH_URL:
+        n["post"] += 1
+        return R()
+    return orig(url, *a, **k)
+dhan.requests.post = fake_post
 ad = DhanAdapter({"DHAN_CLIENT_ID": "1", "DHAN_PIN": "1234", "DHAN_TOTP_SECRET": "JBSWY3DPEHPK3PXP"}, log=lambda *a: None, cache_dir=tempfile.mkdtemp())
 try:
     ad._new_token()

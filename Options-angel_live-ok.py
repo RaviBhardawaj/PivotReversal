@@ -239,6 +239,17 @@ def buy_entry_ok(ltp: float, entry_px: float, ll: float = 0.0, t1: float = 0.0) 
     return ltp <= entry_px + BUY_CHASE_RISK_FRAC * (entry_px - ll)
 
 
+def session_range_ok(message: dict, ltp: float, low: float, high: float, now: datetime = None) -> bool:
+    """True when the packet's day low / high can be trusted as today's: a trade today, the
+    session open for DAY_RANGE_AFTER_MIN minutes, and the price inside that range."""
+    now = now or datetime.now()
+    if low <= 0 or high <= 0 or ltp <= 0 or not (low <= ltp <= high):
+        return False
+    if not is_live_market_open(now) or now.time() < _t_add(market_open_time(), DAY_RANGE_AFTER_MIN):
+        return False
+    return traded_today_tick(message, ltp, 0.0, now)
+
+
 def traded_today_tick(message: dict, ltp: float, prev_ltp: float = 0.0, now: datetime = None) -> bool:
     """True when this feed tick is a real trade from today's session (09:15 IST onwards; 09:00 on MCX).
     Before the day's first trade the feed repeats yesterday's close and high/low."""
@@ -1913,6 +1924,7 @@ def trail_enabled(trade=None) -> bool:
     return (ex or ACTIVE_EXCHANGE or "NFO").upper() in TRAIL_SL_EXCHANGES
 # Minutes after the open with no new setup or entry (opening ticks are not used as a sweep / LL).
 ENTRY_WARMUP_MIN = 1
+DAY_RANGE_AFTER_MIN = int(os.getenv("DAY_RANGE_AFTER_MIN", "3") or 3)  # packet day high/low trusted after this
 NEXT_DAY_LEVELS_TIME = dt_time(15, 45, 0)   # compute next-day levels after close
 
 # ── Multi-symbol forward test (other symbols from calculator) ──
@@ -5672,6 +5684,14 @@ class FeedEngine:
                 s_high, s_low, s_live = max(hi_c), min(lo_c), True
             elif s_live and ltp > 0:
                 s_high, s_low = max(s_high, ltp), min(s_low, ltp) if s_low > 0 else ltp
+            # The exchange's own day high / low (in the packet) once the session is a few
+            # minutes old: by then it is today's, and it holds the lows and highs traded before
+            # this app started (a restart or deploy mid-session) or between two feed updates.
+            # Before (AJ, 28 Dec) LL only counted the prices this app saw itself, so after a
+            # restart it showed the low since the restart, not the day's low.
+            if s_live and session_range_ok(message, ltp, low, high):
+                s_low = min(s_low, low) if s_low > 0 else low
+                s_high = max(s_high, high)
 
             best_bid = 0.0
             best_ask = 0.0

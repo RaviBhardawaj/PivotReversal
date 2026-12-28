@@ -14,7 +14,7 @@ mb=types.ModuleType("tkinter.messagebox"); tk.ttk=ttk; tk.messagebox=mb
 sys.modules.update({"tkinter":tk,"tkinter.ttk":ttk,"tkinter.messagebox":mb})
 _src=os.path.join(os.path.dirname(os.path.abspath(__file__)),"..","Options-angel_live-ok.py")
 _spec=importlib.util.spec_from_file_location("app",_src); app=importlib.util.module_from_spec(_spec); _spec.loader.exec_module(app)
-assert app.TRAIL_SL is True and app.TRAIL_SL_EXCHANGES == {"MCX"}
+assert app.TRAIL_SL is True and app.TRAIL_SL_EXCHANGES == set()
 # NIFTY (22 Dec): no trailing, the SL stays the LL through the targets
 tn=dict(Action="BUY", Type="PE", Strike=26000, Symbol="NIFTY", Exchange="NFO", Entry_Price=47.0, SL=20.0, Initial_SL=20.0,
         Target_1=60, Target_2=80, Target_3=100, Target_4=120, Target_5=140, Target_Hit=0)

@@ -1911,7 +1911,11 @@ EOD_SQUARE_OFF_TIME  = dt_time(15, 0, 0)    # close all open intraday trades at 
 TRAIL_SL = True
 # Trailing only on these exchanges (AJ, 22 Dec): NIFTY (NFO/BFO) keeps the LL as its SL until it is
 # hit, T5 or the square-off; Crude (MCX) trails T1 -> cost, T2 -> T1, T3 -> T2.
-TRAIL_SL_EXCHANGES = {"MCX"}
+# Crude too keeps the LL / HH until it is hit, T5 or the square-off (AJ, 28 Dec: "open till target 5
+# hit"). A Crude trade with a real broker order keeps trailing as before, so the broker SL orders are
+# not changed by this (LIVE_ORDER_TRAIL_EXCHANGES).
+TRAIL_SL_EXCHANGES = set()
+LIVE_ORDER_TRAIL_EXCHANGES = {"MCX"}
 
 
 def trail_enabled(trade=None) -> bool:
@@ -1921,7 +1925,14 @@ def trail_enabled(trade=None) -> bool:
     ex = ""
     if trade:
         ex = str(trade.get('Exchange') or '').upper() or get_symbol_exchange(trade.get('Symbol', ''))
-    return (ex or ACTIVE_EXCHANGE or "NFO").upper() in TRAIL_SL_EXCHANGES
+    ex = (ex or ACTIVE_EXCHANGE or "NFO").upper()
+    if trade and ex in LIVE_ORDER_TRAIL_EXCHANGES:
+        try:
+            if ForwardTestTracker._has_live_order(trade):
+                return True
+        except Exception:
+            pass
+    return ex in TRAIL_SL_EXCHANGES
 # Minutes after the open with no new setup or entry (opening ticks are not used as a sweep / LL).
 ENTRY_WARMUP_MIN = 1
 DAY_RANGE_AFTER_MIN = int(os.getenv("DAY_RANGE_AFTER_MIN", "3") or 3)  # packet day high/low trusted after this
@@ -2598,7 +2609,8 @@ class ForwardTestTracker:
         oid = str(t.get('Order_ID', '') or '').strip()
         low = oid.lower()
         return bool(oid) and not (low.startswith('no order') or low.startswith('backfilled')
-                                  or low.startswith('removed'))
+                                  or low.startswith('removed') or low.startswith('caught up')
+                                  or 'no broker order' in low or ' cap' in low)
 
     def remove_disallowed_open(self) -> list:
         """Open trades on an expiry that may not be traded (next / far) are removed: off the
@@ -2675,6 +2687,9 @@ class ForwardTestTracker:
                 continue
             t = dict(r)
             t['Exchange'] = get_symbol_exchange(t.get('Symbol', ''))
+            # the file has no Order_ID column: a trade with a broker order keeps its trailed exit
+            t['Order_ID'] = next((c.get('Order_ID') for c in self._closed_today
+                                  if c.get('Trade_ID') == r.get('Trade_ID') and c.get('Order_ID')), '')
             if trail_enabled(t) or now.time() >= trade_square_off_time(t):
                 continue
             for k in ('Entry_Price', 'SL', 'Target_1', 'Target_2', 'Target_3', 'Target_4', 'Target_5',
@@ -6759,6 +6774,137 @@ class FeedEngine:
         catch_up_log(f"[CATCH-UP] {opt} {stk} {exp} by hand: {out} {r['trade']}")
         return r
 
+    def redo_exits_ll(self, symbol, now=None, fetch_bars=None) -> list:
+        """Today's paper trades on an exchange whose SL no longer trails (Crude, AJ 28 Dec: "open till
+        target 5 hit") are walked again from their entry through today's 1-minute candles with the
+        SL kept at the LL / HH: each one ends at the LL, Target 5 or the square-off, whichever came
+        first, or stays open. Covers trades closed by a trailed SL and open trades; a trade with a
+        real broker order is left as it is. The exits it replaces are kept in replaced_exits.csv.
+        Returns [{"contract", "result": "open" | "closed" | "same" | "skip", "why"}]."""
+        now = now or datetime.now()
+        fetch_bars = fetch_bars or option_minute_bars
+        day = now.strftime("%Y-%m-%d")
+        tracker = self.forward_tracker
+        try:
+            with open(tracker.filepath, 'r', newline='') as f:
+                rows = list(csv.DictReader(f))
+        except Exception as e:
+            return [{"contract": "-", "result": "skip", "why": f"trade file: {e}"}]
+        live_by_id = {t.get('Trade_ID'): t for t in tracker.active_trades.values()}
+        # the trade file has no Order_ID column: a closed trade's broker order is in today's closed list
+        oid_by_id = {c.get('Trade_ID'): c.get('Order_ID') for c in tracker._closed_today if c.get('Order_ID')}
+        out = []
+        for r in rows:
+            st_ = str(r.get('Status', '')).strip()
+            if (r.get('Date') != day or str(r.get('Symbol', '')).upper() != str(symbol).upper()
+                    or not (st_ == 'ACTIVE' or (st_ == 'CLOSED' and 'Trailing SL Hit' in str(r.get('Exit_Reason', ''))))):
+                continue
+            t = dict(live_by_id.get(r.get('Trade_ID')) or r)
+            t['Exchange'] = get_symbol_exchange(t.get('Symbol', ''))
+            name = f"{r.get('Action')} {r.get('Type')} {r.get('Strike')} @ {r.get('Entry_Price')} ({r.get('Entry_Time')})"
+            if trail_enabled(t) or str(t['Exchange']).upper() != 'MCX':
+                continue                       # NIFTY keeps its exits as they are (only Crude changed, 28 Dec)
+            if not t.get('Order_ID') and oid_by_id.get(t.get('Trade_ID')):
+                t['Order_ID'] = oid_by_id[t.get('Trade_ID')]
+            if tracker._has_live_order(t):
+                out.append({"contract": name, "result": "skip", "why": "has a real broker order: left as it is"})
+                continue
+            for k in ('Entry_Price', 'Target_1', 'Target_2', 'Target_3', 'Target_4', 'Target_5'):
+                t[k] = _safe_float(r.get(k, 0))
+            stk = t['Strike'] = int(_safe_float(r.get('Strike', 0)))
+            exp = t['Expiry'] = trade_expiry(t.get('Trade_ID'))
+            opt, buy, e = str(r.get('Type', '')).upper(), r.get('Action') == 'BUY', t['Entry_Price']
+            ll = _safe_float(r.get('SL', 0))         # the file keeps the entry SL (the LL / HH)
+            if not ((0 < ll < e) if buy else (ll > e > 0)):
+                out.append({"contract": name, "result": "skip", "why": f"no LL / HH SL on the other side of the entry ({ll})"})
+                continue
+            tok = next((k for k, m in self.token_to_meta.items() if m.get("opt_type") == opt
+                        and int(m.get("strike") or 0) == stk and (m.get("expiry", "") or "") == exp), "")
+            try:
+                bars = fetch_bars(symbol, exp, stk, opt, day, tok, getattr(self, "exchange", None))
+            except Exception as ex:
+                out.append({"contract": name, "result": "skip", "why": f"1-min candles unavailable: {str(ex)[:120]}"})
+                continue
+            bars = [b for b in (bars or []) if b[0].strftime("%Y-%m-%d") == day and b[0].replace(tzinfo=None) <= now]
+            if not bars:
+                out.append({"contract": name, "result": "skip", "why": "no 1-min candles today"})
+                continue
+            walk = dict(t)
+            walk.update({'SL': ll, 'Initial_SL': ll, 'Target_Hit': 0, 'Trade_High': e, 'Trade_Low': e,
+                         'Status': 'ACTIVE', 'Exit_Price': '', 'Exit_Time': '', 'Exit_Reason': ''})
+            res = replay_trade_bars(walk, bars, eod=trade_square_off_time(walk))
+            old = (r.get('Exit_Reason') or 'open', r.get('Exit_Price'), r.get('Exit_Time'), r.get('PnL_Pts'))
+            if res:
+                if st_ == 'CLOSED' and res['Exit_Reason'] == r.get('Exit_Reason') and \
+                        abs(_safe_float(res['Exit_Price']) - _safe_float(r.get('Exit_Price'))) < 0.01:
+                    out.append({"contract": name, "result": "same", "why": f"{res['Exit_Reason']} @ {res['Exit_Price']}"})
+                    continue
+                res['Status'] = 'CLOSED'
+                if st_ == 'ACTIVE' and r.get('Trade_ID') in live_by_id:
+                    live = live_by_id[r.get('Trade_ID')]
+                    live.update({k: res[k] for k in ('SL', 'Initial_SL', 'Target_Hit', 'Trade_High', 'Trade_Low', 'Max_Pts',
+                                                     'Exit_Price', 'Exit_Time', 'Exit_Reason', 'PnL_Pts', 'Live_PnL', 'Status')})
+                    tracker.close_replayed(live)
+                else:
+                    tracker._update_trade_in_file(res)
+                    tracker._closed_today = [c for c in tracker._closed_today if c.get('Trade_ID') != res.get('Trade_ID')]
+                    tracker._closed_today.append(dict(res))
+                    for k in tracker._trade_keys(res):
+                        if tracker.active_trades.get(k, {}).get('Trade_ID') == res.get('Trade_ID'):
+                            tracker.active_trades.pop(k, None)
+                new = f"{res['Exit_Reason']} @ {res['Exit_Price']} at {res['Exit_Time']} | PnL {res['PnL_Pts']:+.2f}"
+                out.append({"contract": name, "result": "closed", "why": new, "was": old})
+            else:
+                px = round(bars[-1][4], 2)
+                pnl = round((px - e) if buy else (e - px), 2)
+                walk.update({'Current_Price': px, 'PnL_Pts': pnl, 'Live_PnL': pnl,
+                             'Max_Pts': round(max(0.0, (walk['Trade_High'] - e) if buy else (e - walk['Trade_Low'])), 2)})
+                live = live_by_id.get(r.get('Trade_ID'))
+                if live is not None:
+                    live.update({k: walk[k] for k in ('SL', 'Initial_SL', 'Target_Hit', 'Trade_High', 'Trade_Low', 'Max_Pts',
+                                                      'Status', 'Exit_Price', 'Exit_Time', 'Exit_Reason', 'Current_Price',
+                                                      'PnL_Pts', 'Live_PnL')})
+                    walk = live
+                else:
+                    for k in list(tracker.active_trades.keys()):
+                        if tracker.active_trades[k].get('Trade_ID') == walk.get('Trade_ID'):
+                            tracker.active_trades.pop(k, None)
+                    for k in tracker._trade_keys(walk):
+                        tracker.active_trades[k] = walk
+                tracker._update_trade_in_file(walk)
+                tracker._closed_today = [c for c in tracker._closed_today if c.get('Trade_ID') != walk.get('Trade_ID')]
+                for k in [k for k in tracker._closed_keys_today if opt in k and stk in k and r.get('Action') in k and day in k]:
+                    tracker._closed_keys_today.discard(k)
+                for k in [k for k in tracker._sl_hit_count if opt in k and stk in k and day in k]:
+                    tracker._sl_hit_count.pop(k, None)
+                out.append({"contract": name, "result": "open",
+                            "why": f"open with SL {ll} (LL kept), {walk['Target_Hit']} target(s) reached "
+                                   f"(high {walk['Trade_High']}), now {px} | PnL {pnl:+.2f}", "was": old})
+            with self.lock:
+                for key in ((opt, stk, exp, r.get('Action')), (opt, stk, exp), (opt, stk)):
+                    self.strategy_states.pop(key, None)
+        changed = [o for o in out if o.get("was") and o["result"] in ("open", "closed")]
+        if changed:
+            path = os.path.join(DATA_DIR, "replaced_exits.csv")
+            new_file = not os.path.exists(path)
+            try:
+                with open(path, "a", newline="") as f:
+                    w = csv.writer(f)
+                    if new_file:
+                        w.writerow(["When", "Trade", "Old exit", "Old price", "Old time", "Old PnL", "New"])
+                    for o in changed:
+                        w.writerow([now.strftime("%Y-%m-%d %H:%M:%S"), o["contract"], *o["was"], f"{o['result']}: {o['why']}"])
+            except Exception as ex:
+                print(f"[REDO EXITS] could not keep replaced_exits.csv: {ex}")
+        tracker._save_snapshot()
+        self._last_ft_sync_ts = 0.0
+        for o in out:
+            catch_up_log(f"[REDO EXITS] {symbol} {o['contract']}: {o['result']}: {o['why']}"
+                         + (f" (was {o['was'][0]} @ {o['was'][1]} {o['was'][2]})" if o.get("was") else ""))
+        if not out:
+            catch_up_log(f"[REDO EXITS] {symbol}: no trade to walk again today")
+        return out
+
     def catch_up_async(self, symbol: str, wait_s: int = 180):
         """Run catch_up_missed_entries in the background once the strike levels are loaded."""
         if getattr(self, "_catch_up_running", False):
@@ -6774,6 +6920,10 @@ class FeedEngine:
                         break
                     time.sleep(5)
                 done = self.catch_up_missed_entries(symbol)
+                try:
+                    self.redo_exits_ll(symbol)       # SL kept at the LL / HH where it no longer trails
+                except Exception as e:
+                    catch_up_log(f"[REDO EXITS] note: {e}")
                 catch_up_log(f"[CATCH-UP] {symbol}: {len(done)} setup(s) that fired before START added from their entry price"
                       if done else f"[CATCH-UP] {symbol}: no setup fired before START")
                 # Strikes whose levels arrive later (AJ, 28 Dec: Crude 7550 / 7900 CE had no levels
@@ -9890,6 +10040,12 @@ class ControlPanel:
                 disp_signal = f"🎯 T2 HIT (+80% Booked) | SL: {sl_str} -> T3: {t3_str}"
             elif "Target 3" in trade_st:
                 disp_signal = "🏆 T3 HIT — All Targets Hit"
+            elif "Trailing" in trade_st:
+                # a trailed SL closes the trade in profit (AJ, 28 Dec: it read as a loss)
+                sl_v_f = _safe_float(sl_v)
+                _tp = (sl_v_f - ep_v) if is_buy else (ep_v - sl_v_f)
+                disp_signal = (f"🏁 TRAILING SL HIT ({sl_str}) — profit locked {_tp:+.2f}" if ep_v and sl_v_f
+                               else f"🏁 TRAILING SL HIT ({sl_str}) — profit locked")
             elif "SL" in trade_st:
                 disp_signal = f"🛑 SL HIT ({sl_str}) — Trade Closed"
             elif sig_t and any(k in m5_t for k in ("SWEEP", "RECLAIM", "REJECT", "RETEST", "FAVOR", "CONFIRMED")):
@@ -9930,6 +10086,7 @@ class ControlPanel:
                 "Target 2 Hit": "🎯 T2 Hit",
                 "Target 3 Hit": "🏆 T3 Hit",
                 "SL Hit":       "🛑 SL Hit",
+                "Trailing SL Hit": "🏁 Trailing SL Hit (profit)",
             }
             disp_trade_st = trade_st_map.get(trade_st, trade_st)
 
@@ -9942,8 +10099,8 @@ class ControlPanel:
             # Row tag for high-contrast color coding
             if trade_st == "Active":
                 row_tag = "active_buy" if is_buy else "active_sell"
-            elif "Target" in trade_st:
-                row_tag = "target"
+            elif "Target" in trade_st or "Trailing" in trade_st:
+                row_tag = "target"        # a trailed SL exit is a win, not a loss row
             elif "SL" in trade_st:
                 row_tag = "sl"
             elif any(k in m5_t for k in ("CONFIRMED", "RECLAIM", "REJECT", "TRADING_IN_FAVOR", "SWEEP")):

@@ -312,8 +312,10 @@ function rowInfo(r) {
   const v = r.v, tag = r.tag || "", status = String(v.Status || "");
   const buy = /BUY/.test(v.Side || "");
   const hits = /T5|Target 5/.test(status) ? 5 : /T4|Target 4/.test(status) ? 4 : /T3|Target 3|All Targets/.test(status) ? 3 : /T2|Target 2/.test(status) ? 2 : /T1|Target 1/.test(status) ? 1 : 0;
-  const isSL = tag === "sl" || /SL Hit|SL HIT/.test(status);
-  const isExit = /Exit|Closed|Square/i.test(status);
+  // a trailed SL closes in profit (AJ, 28 Dec): a win, not a loss
+  const isTrail = /Trailing SL|TRAILING SL/.test(status) || /TRAILING SL/.test(String(v.Signal || ""));
+  const isSL = !isTrail && (tag === "sl" || /SL Hit|SL HIT/.test(status));
+  const isExit = isTrail || /Exit|Closed|Square/i.test(status);
   const live = tag === "active_buy" || tag === "active_sell";
   const trade = live || tag === "target" || isSL || (hits > 0);
   const closed = isSL || isExit || hits >= 3;
@@ -323,7 +325,7 @@ function rowInfo(r) {
   const move = entry > 0 && ltp > 0 ? (buy ? ltp - entry : entry - ltp) : null;
   const gap = entry > 0 && ltp > 0 ? (ltp - entry) / entry * 100 : null;   // LTP vs planned entry
   const zone = String(v["Trading Zone"] || "");
-  return {v, tag, status, buy, hits, isSL, live, trade, closed, setup, entry, ltp, sl, tg, move, gap,
+  return {v, tag, status, buy, hits, isSL, isTrail, live, trade, closed, setup, entry, ltp, sl, tg, move, gap,
     is15: /15M/.test(zone), is1h: /1H/.test(zone), isP: /🔷/.test(String(v.Strike)) || /🔷P/.test(zone)};
 }
 
@@ -412,7 +414,8 @@ function renderLive(s, infos) {
         {h: statusPill(i), c: "l", title: i.v.Signal || ""},
         {h: f2(i.entry)},
         {h: `<span class="big">${f2(i.ltp)}</span>`, tick: i.ltp},
-        {h: i.move === null || i.closed ? "-" : `<span class="big ${i.move >= 0 ? "up" : "dn"}">${signed(i.move)}</span><span class="sub ${i.move >= 0 ? "up" : "dn"}">${signed(pct, 1)}%</span>`},
+        {h: i.isTrail && i.closed && i.entry > 0 && i.sl > 0 ? `<span class="big up">${signed(i.buy ? i.sl - i.entry : i.entry - i.sl)}</span><span class="sub up">locked</span>`
+          : i.move === null || i.closed ? "-" : `<span class="big ${i.move >= 0 ? "up" : "dn"}">${signed(i.move)}</span><span class="sub ${i.move >= 0 ? "up" : "dn"}">${signed(pct, 1)}%</span>`},
         {h: esc(i.v.SL || "-")},
         {h: risk === null ? "-" : `<span class="${risk >= 0 ? "" : "dn"}">${risk.toFixed(2)}</span>`},
         {h: nxv > 0 ? `T${nx} <b>${nxv.toFixed(2)}</b>${i.ltp > 0 ? `<span class="sub">${(i.buy ? nxv - i.ltp : i.ltp - nxv).toFixed(2)} away</span>` : ""}` : "-"},

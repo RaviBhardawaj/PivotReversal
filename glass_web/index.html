@@ -246,7 +246,7 @@
   <section class="card mt14"><div class="card-h"><h3 id="rp-t-title">Trades</h3><span class="small" id="rp-t-note"></span></div>
     <div class="tablewrap"><table class="mono rp"><thead><tr><th class="l">Day</th><th class="l">Time</th><th class="l">Contract</th><th class="l">Setup</th><th>Entry</th><th>SL</th><th>Exit / LTP</th><th class="l">Exit</th><th>Best</th><th>Points</th></tr></thead><tbody id="rp-trades"></tbody></table></div>
   </section>
-  <p class="small">Forward test, 1 lot, option points (BUY: exit minus entry). Read from each symbol's trade file on this Mac, so it survives restarts.
+  <p class="small">Forward test, option points per lot (BUY: exit minus entry). From 29 Dec a paper trade is 5 lots (one closes at each of T1 to T4); its points are the 5 lots' total divided by 5, so days compare on the same scale. Read from each symbol's trade file on this Mac, so it survives restarts.
     A redone exit replaces its trade row and is counted once; ABANDONED and REMOVED trades are not counted.</p>
 </div></div>
 

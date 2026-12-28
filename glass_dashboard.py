@@ -275,6 +275,7 @@ class GlassDashboard:
             "market_open": bool(m.is_live_market_open()),
             "feed_running": bool(getattr(feed, "running", False)),
             "launcher_running": bool(launcher_pids()),
+            "user_stopped": bool(getattr(self, "user_stopped", False)),
             "closed_prices": getattr(feed, "closed_note", ""),
             "mapper": getattr(feed, "mapper_note", ""),
             "spot": {"symbol": sym, "price": spot, "zone": zone, "direction": mkt_dir.get("direction", ""),
@@ -370,8 +371,11 @@ class GlassDashboard:
             a.start_feed()
             return {"ok": True}
         res = self.on_tk(run)
-        if (res or {}).get("ok") and not os.getenv("PIVOT_SYMBOL"):
-            start_peers()          # one START for NIFTY and Crude (AJ, 28 Dec)
+        if (res or {}).get("ok"):
+            self.user_stopped = False
+            if not os.getenv("PIVOT_SYMBOL"):
+                start_peers()          # one START for NIFTY and Crude (AJ, 28 Dec)
+                keep_peers_running(self)
         return res
 
     def _strike_zones_state(self, sym, mtf):
@@ -419,6 +423,7 @@ class GlassDashboard:
         def run():
             self.app.stop_feed()
             return {"ok": True}
+        self.user_stopped = True       # STOP pressed: the NIFTY page does not start it again
         return self.on_tk(run)
 
     def set_filters(self, body):
@@ -1120,7 +1125,7 @@ def _make_handler(dash):
 MARKET_LABELS = {"CRUDEOIL": "CRUDE OIL"}
 
 
-def start_peers(tries: int = 12, wait_s: float = 10.0):
+def start_peers(tries: int = 90, wait_s: float = 10.0):
     """START on the NIFTY dashboard also starts the Crude Oil engine (GLASS_PEERS): no separate
     START for Crude. Retried while that engine is still loading (no expiry yet); a peer that is
     already running is left as it is. GLASS_START_PEERS=0 turns it off."""
@@ -1152,6 +1157,57 @@ def start_peers(tries: int = 12, wait_s: float = 10.0):
 
     for p in peers:
         threading.Thread(target=run, args=(p,), daemon=True).start()
+
+
+_KEEPER = {"on": False}
+
+
+def keep_peers_running(dash, every_s: float = 30.0):
+    """While NIFTY's scanner runs, the Crude Oil engine runs too (AJ, 28 Dec: after the 11:15
+    update its engine came back but was never started, so no Crude entries all afternoon). Every
+    30 s: a peer that is up but not running, and was not stopped with its own STOP, is started.
+    GLASS_START_PEERS=0 turns it off."""
+    if _KEEPER["on"] or os.getenv("GLASS_START_PEERS", "1") == "0":
+        return
+    _KEEPER["on"] = True
+    try:
+        peers = [p for p in json.loads(os.getenv("GLASS_PEERS", "[]") or "[]") if isinstance(p, dict) and p.get("url")]
+    except ValueError:
+        peers = []
+
+    def nifty_running():
+        try:
+            return bool(dash.m.feed.running)
+        except Exception:
+            return False
+
+    def run():
+        import urllib.request
+        while True:
+            time.sleep(every_s)
+            if not nifty_running():
+                continue
+            for p in peers:
+                base = p["url"].rstrip("/")
+                try:
+                    with urllib.request.urlopen(base + "/api/state", timeout=15) as r:
+                        st = json.loads(r.read() or b"{}")
+                except Exception:
+                    continue          # the Crude engine is still loading or restarting
+                if not st.get("ready") or st.get("stop_enabled") or st.get("user_stopped") \
+                        or not st.get("start_enabled") or not (st.get("controls") or {}).get("expiry"):
+                    continue
+                try:
+                    req = urllib.request.Request(base + "/api/start", data=b"{}", method="POST",
+                                                 headers={"Content-Type": "application/json"})
+                    with urllib.request.urlopen(req, timeout=40) as r:
+                        res = json.loads(r.read() or b"{}")
+                    print(f"[START] {p.get('label', base)} was not running: "
+                          f"{'started' if res.get('ok') else res.get('error', '')}")
+                except Exception as e:
+                    print(f"[START] {p.get('label', base)}: start failed ({str(e)[:80]})")
+
+    threading.Thread(target=run, name="keep-peers", daemon=True).start()
 
 
 def markets_info():

@@ -7686,6 +7686,7 @@ class FeedEngine:
                             "category":     "CE_SUP" if opt_type == "CE" else "PE_SUP",
                             "status":       signal_buy,
                             "m5_state":     st_buy.state,
+                            "trigger":      st_buy.trigger_level,
                             "trade_status": st_buy.trade_status,
                             "ll":           eff_ll,
                             "hh":           hh_buy,
@@ -9661,7 +9662,8 @@ class ControlPanel:
             if is_buy:
                 s2_raw = w.get("s2", 0)
                 s1_raw = w.get("s1", 0)
-                is_s1_buy = (s2_raw <= 0.05 or "S1" in m5_t or "S1" in sig_t)
+                # "S1 then S2": the plan shows S1 while S1 is the first try (AJ, 28 Dec)
+                is_s1_buy = (s2_raw <= 0.05 or "S1" in m5_t or "S1" in sig_t or w.get("trigger") == "S1")
                 planned_ep = round(s1_raw if is_s1_buy else s2_raw, 2)
                 lvl_label = "S1" if is_s1_buy else "S2"
                 s2_note = (" [S2<=0]" if s2_raw <= 0.05 else " [S1 first]") if is_s1_buy else ""

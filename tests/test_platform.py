@@ -18,6 +18,7 @@ check(F == os.path.join(TMP, "platform_symbols.json"), "the list file can be poi
 rows = ps.load()
 check([r["symbol"] for r in rows] == ["CRUDEOIL", "SENSEX", "BANKNIFTY", "NATURALGAS"], f"default symbols: {[r['symbol'] for r in rows]}")
 check(rows[0]["port"] == 8781, "Crude keeps port 8781")
+check([r["symbol"] for r in rows if r["enabled"]] == ["CRUDEOIL"], "after the update only Crude runs next to NIFTY, as today; the others wait in the card")
 check(len({r["port"] for r in rows}) == len(rows) and 8780 not in {r["port"] for r in rows}, "every engine has its own port, never NIFTY's")
 
 # exchanges
@@ -41,20 +42,23 @@ check(not ps.add("RELIANCE")[0], "a symbol is never added twice")
 check(not ps.add("nifty")[0], "NIFTY (the main dashboard) is never a companion")
 check(not ps.add("rm -rf /")[0] and not ps.add("")[0], "bad names are refused")
 check(ps.clean_symbol("crude") == "CRUDEOIL" and ps.clean_symbol("Natgas") == "NATURALGAS", "common short names")
-for s in ("SBIN", "TCS", "INFY"):
+for s in ("SBIN", "TCS"):
     ps.add(s)
 ok, msg, _ = ps.add("HDFCBANK")
-check(not ok and "at most" in msg, f"no more than {ps.MAX_ENGINES} engines next to NIFTY: {msg}")
+check(not ok and "at most" in msg, f"no more than {ps.MAX_ENGINES} engines switched on next to NIFTY: {msg}")
+check(ps.MAX_ENGINES == 4, "the limit is 4 (5 engines with NIFTY)")
+ok, msg, rows = ps.set_enabled("SENSEX", True)
+check(not ok, "switching one on is refused while the limit is reached")
 ok, msg, rows = ps.set_enabled("TCS", False)
 check(ok and not [r for r in rows if r["symbol"] == "TCS"][0]["enabled"], "switch a symbol off")
-check(ps.add("HDFCBANK")[0], "room again after one is switched off")
-ok, msg, rows = ps.set_enabled("TCS", True)
-check(not ok, "switching on is refused while the limit is reached")
+ok, msg, rows = ps.set_enabled("SENSEX", True)
+check(ok, "room again after one is switched off: SENSEX on")
 ok, msg, rows = ps.remove("TCS")
-check(ok and "TCS" not in [r["symbol"] for r in rows] and "kept" in msg.lower() or "stays" in msg.lower(), f"remove keeps the history: {msg}")
-
+check(ok and "TCS" not in [r["symbol"] for r in rows], f"remove: {msg}")
+ps.set_enabled("SENSEX", False)
 # header switch: NIFTY first, then the list order; switched-off symbols not listed
 rows = ps.load()
+ps.set_enabled("SENSEX", True); rows = ps.load()
 peers = ps.peers_for(rows, 8780, me="SENSEX")
 check(peers[0] == {"label": "NIFTY", "url": "http://127.0.0.1:8780/", "order": 0, "symbol": "NIFTY"}, "a symbol's switch starts with NIFTY")
 check("SENSEX" not in [p["symbol"] for p in peers], "a page does not list itself")

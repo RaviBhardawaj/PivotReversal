@@ -22,16 +22,18 @@ FILE = os.getenv("PIVOT_PLATFORM_FILE") or os.path.join(BASE_DIR, "platform_symb
 MAIN_SYMBOL = "NIFTY"
 MAIN_PORT = 8780
 FIRST_PORT = 8781
-MAX_ENGINES = 8          # companions next to NIFTY; each is a full engine (about 150-300 MB)
+MAX_ENGINES = 4          # engines switched on next to NIFTY: each is a full engine (about 150-300 MB, its own
+                         # Angel login and price subscriptions), so 5 in all on a MacBook Air. Hundreds of
+                         # symbols need the shared many-symbol engine (next release).
 
 # Symbols on the old setup: Crude keeps its folder, sheet tabs and port exactly as before
 LEGACY = {"CRUDEOIL": {"port": 8781, "data_dir": os.path.join("instances", "CRUDEOIL"), "sheet": "CRUDE"}}
 
 DEFAULT = [
     {"symbol": "CRUDEOIL", "port": 8781, "enabled": True},
-    {"symbol": "SENSEX", "port": 8782, "enabled": True},
-    {"symbol": "BANKNIFTY", "port": 8783, "enabled": True},
-    {"symbol": "NATURALGAS", "port": 8784, "enabled": True},
+    {"symbol": "SENSEX", "port": 8782, "enabled": False},      # listed, switched on in the Symbols card
+    {"symbol": "BANKNIFTY", "port": 8783, "enabled": False},
+    {"symbol": "NATURALGAS", "port": 8784, "enabled": False},
 ]
 
 LABELS = {"CRUDEOIL": "CRUDE OIL", "NATURALGAS": "NATURAL GAS"}

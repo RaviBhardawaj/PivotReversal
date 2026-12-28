@@ -194,7 +194,7 @@
   // today's recorded trades (the trade file): a closed row shows its booked points, not the live price
   const keyOf = (t) => `${parseFloat(t.strike)}|${t.type}|${t.side}`;
   function booked(i) {
-    const ts = ((i.mkt || S || {}).today_trades || []).filter((t) => t.status === "CLOSED" && keyOf(t) === `${parseFloat(strikeNum(i.v.Strike))}|${i.v.Type}|${i.buy ? "BUY" : "SELL"}`);
+    const ts = (i.tr || (i.mkt || S || {}).today_trades || []).filter((t) => t.status === "CLOSED" && keyOf(t) === `${parseFloat(strikeNum(i.v.Strike))}|${i.v.Type}|${i.buy ? "BUY" : "SELL"}`);
     return ts.length ? {pts: ts.reduce((a, t) => a + (Number(t.pts) || 0), 0), n: ts.length, kind: ts[0].kind} : null;
   }
   function stageOf(i) {
@@ -204,13 +204,21 @@
     return "wait";
   }
   const tfOf = (i) => (i.is1h && !i.is15 ? "1H" : "15M");
-  function passes(i) {
-    if (!filt.size) return true;
+  const hasOf = (i) => ({type: [i.v.Type], side: [i.buy ? "BUY" : "SELL"], tf: [i.is15 ? "15M" : "", i.is1h ? "1H" : "", i.fut ? "FUT" : ""],
+    stage: [i.stage], sym: [i.symKey || ""], inst: [i.fut ? "FUT" : "OPT"]});
+  // every chosen group must match (one of its values); skip: leave that group out (the chip counts)
+  function passes(i, skip) {
     const want = {};
-    for (const f of filt) { const [g, v] = f.split("|"); (want[g] = want[g] || []).push(v); }
-    const has = {type: [i.v.Type], side: [i.buy ? "BUY" : "SELL"], tf: [i.is15 ? "15M" : "", i.is1h ? "1H" : ""], stage: [i.stage]};
+    for (const f of filt) { const [g, v] = f.split("|"); if (g !== skip && (allOn() || (g !== "sym" && g !== "inst"))) (want[g] = want[g] || []).push(v); }
+    const has = hasOf(i);
     return Object.entries(want).every(([g, vs]) => vs.some((v) => has[g].includes(v)));
   }
+  const FILT_ALL = () => {
+    const ms = ((PLAT.data || {}).markets || []).filter((m) => m.enabled).map((m) => ["sym", m.symbol, m.label || m.symbol]);
+    for (const f of (((PLAT.data || {}).futures || {}).rows || [])) if (!ms.some(([, v]) => v === f.symbol)) ms.push(["sym", f.symbol, `${f.symbol} FUT`]);
+    const fs = (((PLAT.data || {}).futures || {}).rows || []).length ? [["inst", "OPT", "Options"], ["inst", "FUT", "Futures"]] : [];
+    return [...ms, ...fs, ["stage", "wait", "Waiting"], ...FILT.filter(([g]) => g !== "tf"), ["stage", "done", "Closed"], ["tf", "15M"], ["tf", "1H"]];
+  };
   const posOf = (i) => !i.self ? null : (((S || {}).orders || {}).positions || []).find((p) => p.can_exit && String(p.strike) === strikeNum(i.v.Strike) && p.type === i.v.Type);
 
   function line(i) {
@@ -244,8 +252,8 @@
     const st = i.stage === "trade" ? (i.hits ? `T${i.hits} hit` : (i.move || 0) >= 0 ? "In profit" : "In loss") : i.stage === "done" ? (String(i.status).replace(/^[^\w]+/u, "").replace(/\s*Closed$/, "") || "Closed") + " · closed"
       : i.setup ? (i.v["5M State"] || "Setup forming") : i.stage === "near" ? "Near entry" : "Waiting";
     return `<div class="ck-r ${i.stage}${i.stage === "trade" && (i.move || 0) < 0 ? " loss" : ""}${k === sel ? " sel" : ""}" data-row="${esc(k)}" role="button" tabindex="0">
-      <span class="pk${picked.has(k) ? " on" : ""}" data-pick="${esc(k)}" role="checkbox" aria-checked="${picked.has(k)}" aria-label="Select ${esc(strikeNum(i.v.Strike))} ${esc(i.v.Type)}"></span>
-      <span class="who">${i.sym ? `<span class="sym">${esc(i.sym)}</span>` : ""}<b>${esc(strikeNum(i.v.Strike))} ${esc(i.v.Type)}</b><small><span class="tag ${i.buy ? "buy" : "sell"}">${i.buy ? "BUY" : "SELL"}</span>${i.is15 ? '<span class="tag tf">15M</span>' : ""}${i.is1h ? '<span class="tag tf">1H</span>' : ""}${i.isP ? '<span class="tag p">P</span>' : ""}<span class="exp">${esc(i.v.Expiry || "")}</span></small></span>
+      <span class="pk${picked.has(k) ? " on" : ""}" data-pick="${esc(k)}" role="checkbox" aria-checked="${picked.has(k)}" aria-label="Select ${esc(nameOf(i))}"></span>
+      <span class="who">${i.sym ? `<span class="sym">${esc(i.sym)}</span>` : ""}<b>${esc(nameOf(i))}</b><small><span class="tag ${i.buy ? "buy" : "sell"}">${i.buy ? "BUY" : "SELL"}</span>${i.is15 ? '<span class="tag tf">15M</span>' : ""}${i.is1h ? '<span class="tag tf">1H</span>' : ""}${i.isP ? '<span class="tag p">P</span>' : ""}<span class="exp">${esc(i.v.Expiry || "")}</span></small></span>
       <span class="what"><span class="stg"><i></i>${esc(st)}</span><small title="${esc(i.v.Signal || "")}">${esc(i.v.Signal || "-")}</small>
         <small class="nt">${i.stage === "trade" ? nextT(i) : i.stage === "done" ? `Entry ${px(i.entry)} · ${i.r.rec ? "exit" : "now"} ${px(i.ltp)}` : `Entry ${px(i.entry)} · SL ${px(i.sl || fnum(i.v.LL))}`}</small></span>
       <span class="ln">${line(i)}</span>
@@ -265,9 +273,10 @@
     for (const [g, n, sub] of GROUPS) {
       const rows = list.filter((i) => i.stage === g);
       if (!rows.length) continue;
-      h += `<div class="ck-gh ${g}"><b>${n}</b><span>${sub}</span><em>${rows.length}</em></div>` + rows.map(rowHTML).join("");
+      const nn = g === "done" && allOn() && allDay === "last" ? `Last trading day · ${lastDate() || "-"}` : n;
+      h += `<div class="ck-gh ${g}"><b>${nn}</b><span>${sub}</span><em>${rows.length}</em></div>` + rows.map(rowHTML).join("");
     }
-    if (!h && allOn()) h = `<div class="ck-empty">No open or closed trades today on any running symbol.</div>`;
+    if (!h && allOn()) h = `<div class="ck-empty">${infos.length ? "No rows match these filters." : "No setups or trades from any running symbol yet."}</div>`;
     if (!h) h = `<div class="ck-empty">${!s.feed_running ? `The live scanner is stopped. <button class="btn go" data-ck="startall">▶ Start live scanner (all symbols)</button>` : infos.length ? "No rows match these filters." : "No strikes yet."}</div>`;
     const el = q("#ck-rows");
     if (el._h !== h) { el._h = h; el.innerHTML = h; }
@@ -275,8 +284,14 @@
     paintSel(list);
   }
   function paintFilt() {
-    const h = `<button class="ch${filt.size ? "" : " a"}" data-filt="">All</button>` +
-      FILT.map(([g, v, n]) => `<button class="ch${filt.has(g + "|" + v) ? " a" : ""}" data-filt="${g}|${v}" aria-pressed="${filt.has(g + "|" + v)}">${n || v}</button>`).join("");
+    const all = allOn(), list = all ? FILT_ALL() : FILT, mine = [...filt].filter((f) => all || !/^(sym|inst)\|/.test(f));
+    // in ALL each chip shows how many rows it would show with the other filters as they are
+    const cnt = (g, v) => infos.filter((i) => passes(i, g) && hasOf(i)[g].includes(v)).length;
+    let prev = "";
+    const h = `<button class="ch${mine.length ? "" : " a"}" data-filt="">All${all ? ` <i>${infos.length}</i>` : ""}</button>` +
+      list.map(([g, v, n]) => { const sep = all && prev && prev !== g && (g === "sym" || prev === "sym" || g === "inst" || prev === "inst") ? '<span class="ck-fsep"></span>' : ""; prev = g;
+        return `${sep}<button class="ch${filt.has(g + "|" + v) ? " a" : ""}" data-filt="${g}|${v}" aria-pressed="${filt.has(g + "|" + v)}">${esc(n || v)}${all ? ` <i>${cnt(g, v)}</i>` : ""}</button>`; }).join("") +
+      (all ? dayPick() : "");
     if (q("#ck-filt")._h !== h) { q("#ck-filt")._h = h; q("#ck-filt").innerHTML = h; }
   }
   function paintSel(list) {
@@ -315,7 +330,7 @@
       ? `<div class="r"><span class="stg ${cls(i.move)}"><i></i>${(i.move || 0) >= 0 ? "In profit" : "In loss"}</span><b class="${cls(i.move)}">${i.move === null ? "-" : sg(i.move) + " pts"}</b>${pos && pos.entry ? `<small class="${cls(pos.pnl)}">${rs(pos.pnl)}</small>` : ""}</div>`
       : `<div class="r"><span class="stg"><i></i>${i.stage === "near" ? "Near entry" : "Waiting"}</span><b>${i.gap === null ? "-" : Math.abs(i.gap).toFixed(1) + "%"}</b><small>to entry ${px(i.entry)}</small></div>`;
     const h = `
-      <div class="ck-dh"><div><span class="sym">${esc(i.sym || (s.controls || {}).symbol || "")} · ${esc(v.Expiry || "")}</span><h2>${esc(strikeNum(v.Strike))} ${esc(v.Type)} <span class="tag ${i.buy ? "buy" : "sell"}">${i.buy ? "BUY" : "SELL"}</span>${i.is15 ? '<span class="tag tf">15M</span>' : ""}${i.is1h ? '<span class="tag tf">1H</span>' : ""}</h2></div>
+      <div class="ck-dh"><div><span class="sym">${esc(i.sym || (s.controls || {}).symbol || "")} · ${esc(v.Expiry || "")}</span><h2>${esc(nameOf(i))} <span class="tag ${i.buy ? "buy" : "sell"}">${i.buy ? "BUY" : "SELL"}</span>${i.is15 ? '<span class="tag tf">15M</span>' : ""}${i.is1h ? '<span class="tag tf">1H</span>' : ""}</h2></div>
         <button class="btn icon ck-dx" data-ck="dclose" aria-label="Close">✕</button></div>
       <div class="ck-hero"><div class="l"><span>Last price</span><b>${px(i.ltp)}</b></div>${hero}</div>
       <div class="ck-big">${line(i)}</div>
@@ -324,7 +339,9 @@
       <div class="ck-why"><div><span>Signal</span><b>${esc(v.Signal || "-")}</b></div><div><span>5M state</span><b>${esc(v["5M State"] || "-")}</b></div>
         <div><span>Zone</span><b>${esc(String(v["Trading Zone"] || "-").replace(/\[[^\]]*\]\s*/g, ""))}</b></div><div><span>LL / HH</span><b>${esc(v.LL || "-")} / ${esc(v.HH || "-")}</b></div>
         <div><span>OI · Vol</span><b>${esc(v.OI || "-")} · ${esc(v.Vol || "-")}</b></div><div><span>Order</span><b>${esc(v.Order || (pos ? pos.state : "-"))}</b></div></div>
-      ${!i.self ? `<div class="ck-other">This trade runs on the ${esc(i.sym)} engine. Edit, exit, entry level and strike zones are on its own page.
+      ${i.fut ? `<div class="ck-other">This future runs on the Futures watchlist (TEST). Its BUY / SELL levels and trades are there.
+        <button class="btn" data-drawer="futures">Open Futures watchlist (F) →</button></div>`
+      : !i.self ? `<div class="ck-other">This row runs on the ${esc(i.sym)} engine. Edit, exit, entry level and strike zones are on its own page.
         <a class="btn" href="${esc(i.mkt.url || "#")}" target="_self">Open ${esc(i.sym)} →</a></div>` : `
       <div class="ck-tk">${pos ? `<button class="btn" data-ck="edit" data-id="${esc(pos.id)}">Edit SL / target</button><button class="btn kill" data-ck="exit" data-id="${esc(pos.id)}">Exit at market</button>`
         : `<button class="btn" data-ck="manual">Manual order…</button>${i.r.rec ? `<span class="small">From today's trade record: this strike is no longer on the watchlist.</span>` : `<button class="btn" data-ck="del">🗑 Delete strike</button>`}`}</div>
@@ -347,9 +364,14 @@
   function paintTop(s) {
     let o = s.orders || {}, dp = s.day_points || {};
     if (allOn()) {
-      const ms = (PLAT.data.markets || []).filter((m) => m.up), sum = (f) => ms.reduce((a, m) => a + (Number(f(m)) || 0), 0);
-      dp = {total_pts: Math.round(sum((m) => (m.day_points || {}).total_pts) * 100) / 100};
-      o = Object.assign({}, o, {pnl_rs: sum((m) => (m.orders || {}).pnl_rs), trades: sum((m) => (m.orders || {}).trades), max_trades: 0, max_loss_rs: 0});
+      // the points and trade count of the rows the filters show (open: live points; closed: booked)
+      const shown = infos.filter((i) => passes(i)), tr = shown.filter((i) => i.stage === "trade" || i.stage === "done");
+      const ptsOf = (i) => i.stage === "done" ? ((booked(i) || {}).pts || 0) : (i.move || 0);
+      const syms = new Set(shown.map((i) => i.symKey)), ms = (PLAT.data.markets || []).filter((m) => m.up && syms.has(m.symbol));
+      const n = tr.reduce((a, i) => a + (i.stage === "done" ? ((booked(i) || {}).n || 1) : 1), 0);
+      dp = {total_pts: Math.round(tr.reduce((a, i) => a + ptsOf(i), 0) * 100) / 100};
+      o = Object.assign({}, o, {pnl_rs: allDay === "last" ? undefined : ms.reduce((a, m) => a + (Number((m.orders || {}).pnl_rs) || 0), 0),
+        trades: n, max_trades: 0, max_loss_rs: 0});
     }
     const set = (id, t, c) => { const e = document.getElementById(id); if (e.textContent !== t) e.textContent = t; if (c !== undefined) e.className = c; };
     const pts = Number(dp.total_pts) || 0;
@@ -358,10 +380,12 @@
     set("ck-pts", sg(pts), cls(pts));
     const sp = q("#ck-spark"); const sh = spark(); if (sp._h !== sh) { sp._h = sh; sp.innerHTML = sh; sp.setAttribute("class", cls(pts)); }
     set("ck-pnl", o.pnl_rs === undefined ? "--" : rs(o.pnl_rs), cls(o.pnl_rs));
-    set("ck-open", String(infos.filter((i) => i.stage === "trade").length));
+    set("ck-open", String(infos.filter((i) => i.stage === "trade" && (!allOn() || passes(i))).length));
     // trades today; the daily limit is the broker-order limit (max trades per day in Settings)
     set("ck-trades", String(o.trades ?? 0));
-    { const l = q("#ck-trades-l"), h = o.max_trades ? `Trades today<span class="lim"> · limit ${o.max_trades}</span>` : "Trades today"; if (l && l.innerHTML !== h) l.innerHTML = h; }
+    if (allOn()) { const l = q("#ck-pts").parentElement.querySelector("span"); const t = allDay === "last" ? "Points · last trading day" : filt.size ? "Points · shown rows" : "Day points"; if (l && l.textContent !== t) l.textContent = t; }
+    { const l = q("#ck-trades-l"), h = allOn() ? (allDay === "last" ? "Trades · last day" : filt.size ? "Trades · shown" : "Trades today")
+        : o.max_trades ? `Trades today<span class="lim"> · limit ${o.max_trades}</span>` : "Trades today"; if (l && l.innerHTML !== h) l.innerHTML = h; }
     const tk = document.getElementById("ck-trades").parentElement;
     tk.title = o.source === "TEST_TRADES" ? `Forward-test trades recorded today. The limit of ${o.max_trades || "-"} is for orders (Settings: max trades per day).` : `Orders today, of the ${o.max_trades || "-"} allowed per day (Settings).`;
     set("ck-loss", o.max_loss_rs ? rs(Math.max(0, o.max_loss_rs + Math.min(0, o.pnl_rs || 0))) : "no limit");
@@ -416,17 +440,65 @@
     return (rows || []).filter((r) => !replaced.has(rowKey(r))).concat(rec);
   }
   const recInfo = (i) => { if (i.r.rec) { i.trade = true; i.closed = !/Active/.test(i.status); } i.stage = stageOf(i); return i; };
+  let allDay = store.get("allday", "today");
+  // each symbol's own last trading day (an MCX day can differ from an NSE one)
+  const niceDay = (d) => d ? new Date(d + "T00:00").toLocaleDateString("en-IN", {day: "numeric", month: "short"}) : "";
+  const lastDays = () => [...new Set(((PLAT.data || {}).markets || []).filter((m) => m.up).map((m) => (m.last_day || {}).date || "").filter(Boolean))].sort().reverse();
+  const lastDate = () => lastDays().map(niceDay).join(", ");
+  const todayCount = () => ((PLAT.data || {}).markets || []).reduce((a, m) => a + ((m.today_trades || []).length)
+    + (m.rows || []).filter((r) => { const i = rowInfo(r); return i.trade; }).length, 0);
+  function dayPick() {
+    if (!lastDays().length) return "";
+    return `<span class="ck-day" role="group" aria-label="Trades of"><button class="${allDay === "today" ? "a" : ""}" data-allday="today">Today${todayCount() ? "" : " · none yet"}</button><button class="${allDay === "last" ? "a" : ""}" data-allday="last">Last trading day · ${esc(lastDate())}</button></span>`;
+  }
   function allInfos() {
-    const out = [];
+    const out = [], last = allDay === "last" && lastDays().length > 0;
     for (const m of PLAT.data.markets || []) {
       if (!m.up) continue;
-      for (const r of withRecords(m.rows, m.today_trades)) {
+      // the last trading day: today's setups as they are, and that day's closed trades from the record
+      const trades = last ? ((m.last_day || {}).trades || []) : m.today_trades;
+      const rows = last ? (m.rows || []).filter((r) => !openNow(r) && !rowInfo(r).closed).concat(recordRows([], trades)) : withRecords(m.rows, trades);
+      for (const r of rows) {
         const rr = Object.assign({}, r, {k: `${m.symbol}|${r.k || ((r.v || {}).Strike + (r.v || {}).Type + (r.v || {}).Side)}`});
-        out.push(recInfo(Object.assign(rowInfo(rr), {r: rr, sym: m.label || m.symbol, mkt: m, self: !!m.self})));
+        out.push(recInfo(Object.assign(rowInfo(rr), {r: rr, sym: m.label || m.symbol, symKey: m.symbol, mkt: m, self: !!m.self, tr: trades})));
       }
     }
+    return out.concat(futInfos(!!last));
+  }
+  // the Futures watchlist (TEST): each future's planned BUY / SELL with its levels, its open trade and
+  // today's closed ones, as rows of the same list
+  function futInfos(lastDay) {
+    const F = (PLAT.data || {}).futures || {}, out = [];
+    const mkt = {label: "Futures", symbol: "FUT", url: "", self: false, fut: true, feed_running: !!F.up};
+    for (const f of F.rows || []) {
+      const sides = new Map();
+      for (const o of f.orders || []) if (!sides.has(o.side)) sides.set(o.side, o);
+      if (f.open && !sides.has(f.open.side)) sides.set(f.open.side, null);
+      const mk = (k, v, tag, extra) => out.push(Object.assign(rowInfo({k, tag, v}), {r: {k, tag, v, rec: !!(extra || {}).rec}, fut: true, label: f.symbol,
+        sym: `${f.symbol} · futures`, symKey: f.symbol, mkt, self: false, tr: f.trades || []}, extra || {}));
+      const tgs = (a) => Object.fromEntries((a || []).map((t, j) => [`T${j + 1}`, t || ""]));
+      for (const [side, o] of sides) {
+        if (lastDay) continue;
+        const st = (side === "BUY" ? f.buy : f.sell) || {}, op = f.open && f.open.side === side ? f.open : null, buy = side === "BUY";
+        const v = Object.assign({Strike: f.symbol, Type: "FUT", Side: buy ? "🟢 BUY" : "🔴 SELL", Expiry: f.expiry || "", LTP: f.ltp,
+          "Trading Zone": "FUT", Signal: st.signal || (o ? `Plan ${side} @ ${o.level}` : ""),
+          Status: op ? (op.hit ? `Target ${op.hit} Hit` : "Active") : "Waiting",
+          Entry: op ? op.entry : o && o.entry, SL: op ? op.sl : o && o.sl}, tgs(op ? op.targets : o && o.targets));
+        const tag = op ? (buy ? "active_buy" : "active_sell") : /CONFIRMED|RECLAIM|SWEEP/.test(st.state || "") ? (buy ? "ready_buy" : "ready_sell") : "";
+        const i = mk(`FUT|${f.symbol}|${side}`, v, tag);
+      }
+      if (lastDay) continue;
+      for (const t of (f.trades || []).filter((t) => t.status === "CLOSED")) {
+        const buy = t.side === "BUY";
+        mk(`FUT|${f.symbol}|${t.id}`, {Strike: f.symbol, Type: "FUT", Side: buy ? "🟢 BUY" : "🔴 SELL", Expiry: f.expiry || "", LTP: t.exit,
+          "Trading Zone": "FUT", Signal: t.reason || "", Status: /SL/.test(t.kind || "") && !/Trailing/.test(t.kind || "") ? "SL Hit" : (t.kind || "Exit"),
+          Entry: t.entry, SL: t.sl}, "", {rec: true, tr: [t]});
+      }
+    }
+    for (const i of out) { if (i.r.rec) { i.trade = true; i.closed = true; } i.stage = stageOf(i); }
     return out;
   }
+  const nameOf = (i) => i.fut ? `${i.label} FUT` : `${strikeNum(i.v.Strike)} ${i.v.Type}`;
   // Open trades on an engine whose live scanner is stopped: listed from the record, but nobody watches
   // their SL, targets or square-off until the scanner runs again. Say so plainly, above the list.
   function paintWatchWarn(s) {
@@ -435,13 +507,22 @@
     const off = [];
     for (const i of infos) {
       if (i.stage !== "trade") continue;
+      if (i.fut) continue;                                   // the futures watchlist says its own state (F)
       const running = i.mkt ? i.mkt.feed_running : s.feed_running;
       if (running) continue;
       const name = i.sym || (s.controls || {}).symbol || "This symbol", g = off.find((x) => x.name === name);
       g ? g.n++ : off.push({name, n: 1, self: i.mkt ? !!i.mkt.self : true, url: (i.mkt || {}).url});
     }
-    const h = off.map((g) => `<div class="ck-warn"><b>Live scanner is off on ${esc(g.name)}.</b> Its ${g.n} open trade${g.n > 1 ? "s are" : " is"} not being watched: no SL, target or square-off until the scanner runs.
-      <button class="btn go" data-ck="startall">▶ Start live scanner (all symbols)</button></div>`).join("");
+    let miss = "";
+    if (allOn()) {
+      const ms = (PLAT.data.markets || []).filter((m) => m.enabled && !m.up);
+      if (ms.length) miss = `<div class="ck-warn miss"><b>Data missing from ${ms.map((m) => esc(m.label || m.symbol)).join(", ")}.</b> ${ms.map((m) => `${esc(m.label || m.symbol)}: ${esc(m.error || "not answering")}`).join(" · ")}. Their setups and trades are not in this list until they answer.</div>`;
+      const F = PLAT.data.futures;
+      if (F && !F.up && (F.rows || []).length === 0 && F.note && !/Add a future/.test(F.note)) miss += `<div class="ck-warn miss"><b>Futures data missing.</b> ${esc(F.note)}</div>`;
+    }
+    const nOff = off.reduce((a, g) => a + g.n, 0);
+    const h = miss + (off.length ? `<div class="ck-warn"><b>Live scanner is off on ${off.map((g) => esc(g.name)).join(", ")}.</b> ${nOff} open trade${nOff > 1 ? "s are" : " is"} not being watched: no SL, target or square-off until the scanner runs.
+      <button class="btn sm go" data-ck="startall">▶ Start live scanner (all symbols)</button></div>` : "");
     if (box.innerHTML !== h) box.innerHTML = h;
   }
   window.cockpitRender = function (s) {
@@ -478,6 +559,7 @@
       if (k === "exit") await exitMany(rows.map(posOf).filter(Boolean).map((p) => p.id));
       if (S) cockpitRender(S); return;
     }
+    if ((b = c("[data-allday]"))) { allDay = b.dataset.allday; store.set("allday", allDay); if (S) cockpitRender(S); return; }
     if ((b = c("[data-filt]"))) {
       const v = b.dataset.filt;
       if (!v) filt.clear(); else filt.has(v) ? filt.delete(v) : filt.add(v);

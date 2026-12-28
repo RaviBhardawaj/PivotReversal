@@ -257,3 +257,15 @@ body.ck-all .ck-r .pk{display:none}body.ck-all .ck-r{padding-left:18px}
 .scn-c.stopped,.scn-c.off,.scn-c.blocked,.scn-c.error{border-color:rgba(248,113,113,.5)}.scn-c.stopped i,.scn-c.off i,.scn-c.blocked i,.scn-c.error i{color:#f87171}
 .scn-c.waiting i,.scn-c.loading i,.scn-c.starting i{color:#fbbf24}
 .scn-why{flex-basis:100%;opacity:.7}
+/* ALL: chip counts, group separators, the day switch, missing data */
+.ck-filt .ch i{font-style:normal;font:600 10.5px var(--mono);color:var(--dim);margin-left:4px}
+.ck-filt .ch.a i{color:inherit;opacity:.75}
+.ck-fsep{width:1px;align-self:stretch;background:var(--line2);margin:2px 4px}
+.ck-day{display:inline-flex;gap:2px;padding:3px;border:1px solid var(--line2);border-radius:10px;background:var(--pane2);margin-left:auto}
+.ck-day button{border:0;background:none;color:var(--mut);padding:5px 10px;border-radius:7px;font:600 11.5px var(--ui);cursor:pointer;white-space:nowrap}
+.ck-day button.a{background:var(--sel);color:var(--tx);box-shadow:inset 0 0 0 1px var(--c)}
+.ck-warn.miss{border-color:rgba(250,204,21,.5);background:rgba(250,204,21,.08)}
+.ck-warn.miss b{color:#fde68a}
+.ck-warn{padding:8px 12px}.ck-warn .btn.sm{min-height:28px;padding:4px 10px}
+@media (max-width:900px){body.ck #mkt-switch{max-width:100%;overflow-x:auto;scrollbar-width:none}body.ck #ck-sub{min-width:0;max-width:100%}}
+.ck-r{overflow:hidden}

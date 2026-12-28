@@ -9,7 +9,7 @@ async function platPoll() {
   if (PLAT.busy || document.hidden) return;
   PLAT.busy = true;
   try {
-    const r = await api("/api/platform");
+    const r = await api(PLAT.all ? "/api/platform?full=1" : "/api/platform");
     if (r && r.ok) { PLAT.data = r; renderSymbolsCard(); renderGen(); if (PLAT.all && S) render(S); }
   } catch (e) { /* the next round tries again */ }
   PLAT.busy = false;

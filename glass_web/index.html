@@ -398,6 +398,11 @@
     <p class="small">Keys are saved only in the .env file next to the app.</p>
   </div>
   <div class="tabpane" data-pane="orders" hidden>
+    <div class="trailbox" id="s-trail">
+      <label class="inl"><input type="checkbox" id="s-trail-on"> <b>Trailing SL</b> (every symbol, paper and Dhan orders)</label>
+      <div class="small">On: T1 hit → SL moves to entry, T2 → T1, T3 → T2, T4 → T3, and the Dhan SL order follows. Off: the SL stays the LL / HH. Applies at once, also to open trades; a SL that already moved is never moved back.</div>
+      <div class="small" id="s-trail-msg"></div>
+    </div>
     <div class="sgrid" id="s-orders"></div>
     <div class="row mt"><button class="btn go" id="s-osave">Save</button><span class="small" id="s-omsg"></span></div>
   </div>

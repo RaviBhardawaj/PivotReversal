@@ -57,3 +57,6 @@ futures_lab/
 diagnose_report.txt
 
 platform_symbols.json
+
+# trailing SL switch (Settings -> Orders), shared by every symbol
+trail_sl_switch.json

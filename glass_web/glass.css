@@ -150,6 +150,7 @@ tr:hover .del{color:var(--r2);border-color:rgba(248,113,113,.4)}.del:hover{backg
 .sgrid{display:grid;grid-template-columns:240px 1fr;gap:8px 12px;align-items:center}
 .sgrid .cell{display:flex;gap:10px;flex-wrap:wrap;align-items:center}
 .sgrid .cell input[type=number],.sgrid .cell input[type=text]{width:120px}
+.trailbox{border:1px solid rgba(255,255,255,.18);border-radius:10px;padding:10px 12px;margin-bottom:12px;display:flex;flex-direction:column;gap:4px}
 .sgrid .cell input.wide{width:260px}
 .sgrid label.inl{display:inline-flex;gap:5px;align-items:center;margin:0;color:var(--tx);font-size:12.5px}
 .preview{background:rgba(0,0,0,.25);border:1px solid var(--line);border-radius:10px;padding:10px 12px;font-size:12px;max-height:260px;overflow:auto;white-space:pre;margin-top:6px}

@@ -889,6 +889,7 @@ async function openSettings() {
   if (SET.ok === false) { $("s-bmsg").textContent = SET.error || "Settings not available"; return; }
   setBroker = SET.broker && SET.brokers[SET.broker] ? SET.broker : "DHAN";
   drawBrokers(); drawOrders(); drawStrikes();
+  $("s-trail-on").checked = !!SET.trail_sl; $("s-trail-msg").textContent = "";
   $("s-bmsg").textContent = SET.status_msg || "";
 }
 function drawBrokers() {
@@ -933,6 +934,14 @@ $("s-osave").addEventListener("click", async () => {
   });
   const r = await api("/api/settings/save", body);
   $("s-omsg").textContent = r.message || r.error || "";
+});
+
+$("s-trail-on").addEventListener("change", async (e) => {
+  const want = e.target.checked;
+  $("s-trail-msg").textContent = "Saving…";
+  const r = await api("/api/settings/trail", {on: want});
+  e.target.checked = r.ok === false ? !want : !!r.on;
+  $("s-trail-msg").textContent = r.message || r.error || "";
 });
 
 function strikeSel() {

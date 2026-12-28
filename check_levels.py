@@ -6,6 +6,8 @@ For each strike in strike_pivot_cache.json it fetches the same day's candle agai
   - Angel daily candle (when the Angel key works)
 and recomputes the Fibonacci pivots. Writes level_check_report.csv. Places no orders,
 prints no keys. Run: python3 check_levels.py   (or double-click check_levels.command)"""
+if __name__ == "__main__":     # python3 in Terminal may lack the app's packages: use the app's Python
+    import app_python; app_python.use_app_python()
 import os, sys, csv, json, time
 
 HERE = os.path.dirname(os.path.abspath(__file__))

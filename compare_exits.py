@@ -8,6 +8,8 @@ Current exit: 1 lot, SL at the LL / HH, closes at T5, square-off 30 min before t
 
     python3 compare_exits.py CRUDEOIL            # today
     python3 compare_exits.py NIFTY 2026-12-26"""
+if __name__ == "__main__":     # python3 in Terminal may lack the app's packages: use the app's Python
+    import app_python; app_python.use_app_python()
 import os, sys, csv, importlib.util
 from datetime import datetime
 

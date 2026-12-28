@@ -27,6 +27,9 @@
 # switch in the header; Crude's engine runs next to NIFTY's on port 8781 with its own trades and orders).
 # Web version removed (28 Dec): the app runs on this Mac only; old web files and .env web settings
 # are moved to the backup folder.
+# Production clean-up (28 Dec): the old option-chain window's launchers (run.sh, run_option_chain.command)
+# and finished one-off fix scripts are moved to the backup; main.py (a placeholder for the old cloud
+# server) is no longer installed. User scripts find the app's Python themselves (app_python.py).
 # Every replaced file is backed up first; advanced_strategy* files are moved to the backup.
 set -e
 APP="${APP:-$HOME/Downloads/Pivot Reversal Strategy}"
@@ -53,6 +56,7 @@ while IFS= read -r -d '' f; do
   case "$f" in
     "PIVOT PROJECT FINAL BACKUP"/*|windows_install/*|.github/*|.vscode/*|LiveOptionChain.app/*|*.bat|.git/*) continue;;
     .env|credentials.json|token.pickle) continue;;
+    main.py) continue;;            # placeholder for the old cloud server only: not part of the Mac app
     *.csv|*.pkl|*.pickle|*.log|*.pyc|*__pycache__/*|instances/*|reports/*|_backup_*|.DS_Store) continue;;   # your data stays
   esac
   case "$f" in *.json) [ -e "$APP/$f" ] && continue;; esac
@@ -119,6 +123,12 @@ if pgrep -f "$LOOPS" >/dev/null || pgrep -f "[Pp]ython.*Options-angel_live-ok.py
   pkill -9 -f "[Pp]ython.*Options-angel_live-ok.py" 2>/dev/null || true
   echo "Closed the old Python launcher and its restart loop. Use the Glass dashboard from now on."
 fi
+
+# Production clean-up (28 Dec): the old window's launchers and finished one-off fix scripts.
+# Moved after the launcher is closed, so a running run.sh loop is stopped first.
+for f in run.sh run_option_chain.command redo_today_s1.py backfill_missed_entries.py tests/test_backfill_expiries.py; do
+  [ -e "$f" ] && mv "$f" "$BK/" && echo "Moved $f to $BK/ (no longer used)"
+done
 
 # Restart the dashboard.
 if pgrep -f "glass_server.py" >/dev/null || pgrep -f "run_glass_dashboard.command" >/dev/null; then

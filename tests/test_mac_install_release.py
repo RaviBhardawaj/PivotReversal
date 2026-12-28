@@ -76,6 +76,13 @@ check(not os.path.exists(os.path.join(APP, "platform_symbols.json")), "no symbol
 check("pkill -f glass_server.py" in calls(), "the running dashboard is restarted (run_glass_dashboard brings it back in 5 s)")
 bk = [d for d in os.listdir(APP) if d.startswith("_backup_")]
 check(bk and os.path.isfile(os.path.join(APP, bk[0], "Options-angel_live-ok.py")), f"today's files backed up first ({bk})")
+# production clean-up: the old window's launchers and finished one-off scripts go to the backup,
+# main.py (old cloud server placeholder) is not installed, the user-script helper is
+check(os.path.isfile(os.path.join(APP, "app_python.py")), "installed: app_python.py")
+check(not os.path.exists(os.path.join(APP, "main.py")), "main.py (old cloud server) not installed")
+for f in ("run.sh", "run_option_chain.command", "redo_today_s1.py", "backfill_missed_entries.py"):
+    if os.path.exists(os.path.join(old, f)):
+        check(not os.path.exists(os.path.join(APP, f)) and os.path.isfile(os.path.join(APP, bk[0], f)), f"moved to the backup: {f}")
 
 # the new version cleared the loss limit (as it does on first start)
 for p in (os.path.join(APP, "order_settings.json"), os.path.join(APP, "instances", "CRUDEOIL", "order_settings.json")):

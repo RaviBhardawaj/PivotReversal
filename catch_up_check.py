@@ -11,6 +11,8 @@ It never makes a new Dhan or Angel One login: it only uses the token the running
     python3 catch_up_check.py CRUDEOIL CE 7550 7900  # only these
     python3 catch_up_check.py NIFTY PE
 """
+if __name__ == "__main__":     # python3 in Terminal may lack the app's packages: use the app's Python
+    import app_python; app_python.use_app_python()
 import os, sys, csv, importlib.util
 from datetime import datetime
 

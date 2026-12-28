@@ -33,8 +33,8 @@ placement through Dhan.
 | `brokers/` | Order engine and broker adapters (`angel.py`, `dhan.py`, `xts.py`) |
 | `eod_planner.py` | End-of-day planner that builds the next day's pivot plan |
 | `glass_server.py`, `glass_dashboard.py`, `headless_tk.py`, `glass_web/`, `run_glass_dashboard.command` | Glass dashboard: the project's own web dashboard on http://127.0.0.1:8780, run on its own |
-| `run_option_chain.command`, `run.sh` | Launchers (macOS / shell) |
-| `LiveOptionChain.app` | macOS launcher app |
+| `app_python.py` | Lets the user scripts (`python3 prune_history.py`, ...) find the app's own Python |
+| `main.py` | Placeholder for the old cloud server only (not installed on the Mac); delete it once that server is gone |
 | `dhan_login.py` | Stand-alone Dhan PIN + TOTP login helper |
 | `entry_logic.md` | Strategy notes |
 | `Fibonacci_Pivot_Reversal_Strategy.pdf` | Strategy spec |
@@ -48,7 +48,7 @@ cd "Pivot Reversal Strategy"
 bash setup_mac.command          # installs packages, SSL certificates, creates .env
 open -e .env                    # fill in your Dhan and Angel One keys
 bash setup_mac.command          # again: runs the Dhan API check with your keys
-./run_glass_dashboard.command   # or ./run_option_chain.command
+./run_glass_dashboard.command
 ```
 
 To update later: `git pull`, then start the app again.
@@ -83,7 +83,6 @@ Run the same line again to update; replaced files are backed up and your `.json`
 | Windows launcher | Mac equivalent |
 |---|---|
 | `Start Glass Dashboard.bat` (Desktop: Trap Reversal) | `run_glass_dashboard.command` |
-| `Start Option Chain.bat` | `run_option_chain.command` / `run.sh` |
 | `Dhan API Check.bat` | `dhan_api_check.command` |
 | `Test Connections.bat` | `test_connections.command` |
 | `Diagnose Strikes.bat` (why strikes do not map: clock, logins, instrument list, candles) | `python3 diagnose_strikes.py` |

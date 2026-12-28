@@ -10,6 +10,8 @@ Run during market hours (09:15-15:25 IST, Mon-Fri):
     double-click live_order_check.command, or
     python3 live_order_check.py [--place ANGEL|DHAN|XTS]
 """
+if __name__ == "__main__":     # python3 in Terminal may lack the app's packages: use the app's Python
+    import app_python; app_python.use_app_python()
 
 import os
 import sys

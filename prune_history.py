@@ -19,6 +19,8 @@ Run from the app folder:  python3 prune_history.py                 (keep from 20
    files: that is also why the app can't put the old rows back.
 Places no orders and needs no broker login.
 """
+if __name__ == "__main__":     # python3 in Terminal may lack the app's packages: use the app's Python
+    import app_python; app_python.use_app_python()
 import csv
 import glob
 import os

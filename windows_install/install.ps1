@@ -111,6 +111,7 @@ Get-ChildItem -Path $Src.FullName -Recurse -File -Force | ForEach-Object {
     $top = $rel.Split([char[]]@('\', '/'))[0]
     if ($Skip -contains $top) { return }
     if ($rel -like '*.command' -or $rel -like '*.sh') { return }
+    if ($rel -eq 'main.py') { return }          # placeholder for the old cloud server, not part of the app
     $dst = Join-Path $App $rel
     if (Test-Path $dst) {
         if ($rel -like '*.json') { return }     # your own settings stay as they are
@@ -121,6 +122,16 @@ Get-ChildItem -Path $Src.FullName -Recurse -File -Force | ForEach-Object {
     New-Item -ItemType Directory -Force -Path (Split-Path $dst) | Out-Null
     Copy-Item -LiteralPath $_.FullName -Destination $dst -Force
     $n++
+}
+# Production clean-up (28 Dec): files no longer in the app go to the backup folder
+foreach ($old in @('Start Option Chain.bat', 'main.py', 'redo_today_s1.py', 'backfill_missed_entries.py', 'tests\test_backfill_expiries.py')) {
+    $o = Join-Path $App $old
+    if (Test-Path -LiteralPath $o) {
+        $b = Join-Path $Bk $old
+        New-Item -ItemType Directory -Force -Path (Split-Path $b) | Out-Null
+        Move-Item -LiteralPath $o -Destination $b -Force
+        Say "Moved $old to the backup folder (no longer used)"
+    }
 }
 Remove-Item -Recurse -Force $Tmp -ErrorAction SilentlyContinue
 Say "Installed $n files into: $App"

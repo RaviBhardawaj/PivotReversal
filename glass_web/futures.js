@@ -82,6 +82,17 @@
     }).join("") || `<tr class="empty"><td colspan="13">No future yet: type a symbol above and press Add. Each one starts in TEST.</td></tr>`;
     if ($("fu-body")._h !== html) { $("fu-body")._h = html; $("fu-body").innerHTML = html; }
 
+    const plan = [];
+    for (const r of rows) for (const o of r.orders || []) plan.push(Object.assign({r}, o));
+    $("fu-plan-n").textContent = plan.length;
+    $("fu-plan-at").textContent = d.generated_at ? `· generated ${d.generated_at}` : "";
+    const ph = plan.map((o) => `<tr><td class="l"><b>${esc(NAMES[o.r.symbol] || o.r.symbol)}</b> <span class="sub">${esc(o.r.expiry)}</span></td>
+      <td class="l small">${esc(o.r.session || "")}</td>
+      <td class="l"><span class="tag ${o.side === "SELL" ? "sell" : "buy"}">${esc(o.side)}</span></td><td class="l">${esc(o.level)}</td>
+      <td><b>${n2(o.entry)}</b></td><td>${n2(o.sl)}</td>${o.targets.map((t) => `<td>${t ? n2(t) : "-"}</td>`).join("")}</tr>`).join("")
+      || `<tr class="empty"><td colspan="11">${rows.length ? "No orders: BUY and SELL are Off, or the levels are not in yet. Press Generate orders." : "Add a future above."}</td></tr>`;
+    if ($("fu-plan")._h !== ph) { $("fu-plan")._h = ph; $("fu-plan").innerHTML = ph; }
+
     const all = [];
     for (const r of rows) for (const t of r.trades || []) all.push(Object.assign({lot: r.lot}, t));
     all.sort((a, b) => String(b.entry_time).localeCompare(String(a.entry_time)));
@@ -117,6 +128,14 @@
     if (r.ok) $("fu-add").value = "";
   }
   $("fu-addb").addEventListener("click", add);
+  $("fu-gen").addEventListener("click", async () => {
+    const b = $("fu-gen"); b.disabled = true;
+    try {
+      const r = await api("/api/futures/generate", {});
+      toast(r.message || r.error || "Done", !r.ok);
+      for (const ms of [800, 3000, 8000]) setTimeout(poll, ms);
+    } finally { setTimeout(() => { b.disabled = false; }, 3000); }
+  });
   $("fu-add").addEventListener("keydown", (e) => { if (e.key === "Enter") add(); });
   $("fu-buy").addEventListener("change", () => change({action: "levels", buy: $("fu-buy").value}));
   $("fu-sell").addEventListener("change", () => change({action: "levels", sell: $("fu-sell").value}));

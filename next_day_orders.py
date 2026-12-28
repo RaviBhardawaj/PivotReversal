@@ -174,6 +174,8 @@ def build_plan(symbol: str, target_date: str, expiry: str, mtf: dict, focus: dic
                        "focus_ce": sorted(set(f15.get("ce_strikes", [])) | set(f1h.get("ce_strikes", [])))},
         "reference_levels": {"daily_fib": mtf.get("Daily", {}), "weekly_fib": mtf.get("Weekly", {})},
         "entry_levels": dict(entry_levels),
+        # the strikes the orders were built for: a change of entry levels rebuilds on the same ones
+        "focus_pairs": {tf: [list(x) for x in (focus.get(tf) or {}).get("buy_pairs", []) or []] for tf in ("15M", "1H")},
         "missing_levels": missing,
         "setups": setups,
     }

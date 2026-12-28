@@ -104,12 +104,17 @@
     <button class="btn go sm" id="fu-addb">Add</button>
     <label class="small">BUY at <select id="fu-buy" class="auto sm"><option value="S1">S1</option><option value="S2">S2</option><option value="S1S2">S1 → S2</option><option value="OFF">Off</option></select></label>
     <label class="small">SELL at <select id="fu-sell" class="auto sm"><option value="R1">R1</option><option value="R2">R2</option><option value="R1R2">R1 → R2</option><option value="OFF">Off</option></select></label>
+    <button class="btn sm" id="fu-gen" title="Fetch every future's levels again and list its planned BUY / SELL orders. TEST only: no trade is opened and open trades are not touched.">Generate orders</button>
     <span class="small" id="fu-feed"></span>
   </div>
   <div class="tablewrap flat mt"><table class="mono lt fu">
     <thead><tr><th class="l">Future</th><th>LTP</th><th>Chg</th><th>S1</th><th>P</th><th>R1</th><th class="l">Zone</th><th class="l">BUY setup</th><th class="l">SELL setup</th><th class="l">Test trade</th><th>Today pts</th><th>Today ₹</th><th></th></tr></thead>
     <tbody id="fu-body"><tr class="empty"><td colspan="13">Loading…</td></tr></tbody>
   </table></div>
+  <details class="mt" id="fu-plan-d" open><summary class="small">Planned orders <span class="mono" id="fu-plan-n">0</span> <span id="fu-plan-at"></span> · entry at the level, planned SL at the next level (live: the sweep's LL / HH), TEST only</summary>
+    <div class="tablewrap flat mt"><table class="mono lt"><thead><tr><th class="l">Future</th><th class="l">Session</th><th class="l">Side</th><th class="l">Level</th><th>Entry</th><th>SL</th><th>T1</th><th>T2</th><th>T3</th><th>T4</th><th>T5</th></tr></thead>
+      <tbody id="fu-plan"></tbody></table></div>
+  </details>
   <details class="mt" id="fu-tr-d"><summary class="small">Today's futures test trades <span class="mono" id="fu-tr-n">0</span> · all days in 📊 Report → Futures</summary>
     <div class="tablewrap flat mt"><table class="mono lt"><thead><tr><th class="l">Time</th><th class="l">Future</th><th class="l">Side</th><th>Entry</th><th>SL</th><th>Exit / LTP</th><th class="l">Exit</th><th>Best</th><th>Points</th><th>₹</th></tr></thead>
       <tbody id="fu-tr"></tbody></table></div>
@@ -126,6 +131,8 @@
   <summary class="el-sum"><h3 class="m0">Entry levels</h3><span class="mono el-now" id="el-now"></span><span class="small el-hint"><span class="el-show">Change ▾</span><span class="el-hide">Hide ▴</span></span></summary>
   <div class="small mt">Applies from the next setup · open trades keep their entry, SL and targets</div>
   <div class="el-grid mt" id="el-body"></div>
+  <div class="el-all mt small" id="el-all" hidden><span id="el-all-now"></span>
+    <button class="btn sm" id="el-apply-all" title="Saves this page's entry levels on every symbol (each keeps its own file)">Use these levels on every symbol</button></div>
 </details>
 
 <details class="card mt14 el-card" id="pl-card">

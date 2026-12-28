@@ -141,6 +141,10 @@ strategy on its own price, as paper trades only (nothing is sent to Dhan):
   from the instrument list (Angel `tick_size`; Dhan `SEM_TICK_SIZE` for Dhan orders), so the screen, the entry / SL /
   target checks, the trade record and the order use the same tradable price. A level moves by at most half a tick;
   the exact pivots are kept under `raw` in the level files.
+- Generate orders (Futures watchlist): fetches every future's levels again and lists its planned BUY / SELL orders
+  (entry at the level, planned SL at the next level, T1-T5) for the session; TEST only, no trade is opened.
+- Entry levels are kept per symbol. The Entry levels card shows each running symbol's SELL setting, and
+  "Use these levels on every symbol" saves this page's levels on all of them.
 - SELL "R1 → R2" (options and futures), the mirror of BUY "S1 → S2": R1 first; once price reaches R2 the R1 setup
   is dropped and R2 is the level for the rest of the day (the one re-entry after an R1 SL comes from R2).
 - All futures run in one light process (`futures_lab.py`, started by the dashboard while the list has a future) on the

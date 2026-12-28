@@ -4981,6 +4981,21 @@ def load_next_day_plan(symbol: str, now: datetime = None) -> dict:
     return replan_for_entry_levels(plan, sym)
 
 
+def _strike_step_of(strikes: dict) -> int:
+    """The strike step of a symbol from its own strike levels (the largest step every strike is on),
+    so a stock's plan never falls back to NIFTY's 50 when the instrument list is not loaded."""
+    try:
+        from math import gcd
+        ks = sorted({int(round(_safe_float(v.get("strike")))) for v in (strikes or {}).values()
+                     if isinstance(v, dict) and _safe_float(v.get("strike")) > 0})
+        g = 0
+        for a, b in zip(ks, ks[1:]):
+            g = gcd(g, b - a)
+        return g
+    except Exception:
+        return 0
+
+
 def replan_for_entry_levels(plan: dict, symbol: str) -> dict:
     """A stored plan keeps the entry levels it was built with. When they have changed since (AJ,
     28 Dec: SELL switched on after the close, and the next session's plan still had no SELL
@@ -4998,10 +5013,17 @@ def replan_for_entry_levels(plan: dict, symbol: str) -> dict:
             if d.get("symbol") == symbol and d.get("basis_key") == basis and d.get("strikes"):
                 strikes = d["strikes"]
                 break
-        mtf = {"15-Min": plan.get("levels_15m") or {}, "1-Hour": plan.get("levels_1h") or {}}
-        if not strikes or not _safe_float(mtf["15-Min"].get("P")) or not _safe_float(mtf["1-Hour"].get("P")):
+        if not strikes:
             return plan
-        focus = select_daily_4_focus_strikes(mtf, get_symbol_step(symbol, get_symbol_exchange(symbol)))
+        fp = plan.get("focus_pairs")
+        if isinstance(fp, dict) and any(fp.values()):
+            focus = {tf: {"buy_pairs": [tuple(x) for x in (fp.get(tf) or [])]} for tf in ("15M", "1H")}
+        else:      # a plan from before 29 Dec: the same strikes again from its index levels
+            mtf = {"15-Min": plan.get("levels_15m") or {}, "1-Hour": plan.get("levels_1h") or {}}
+            if not _safe_float(mtf["15-Min"].get("P")) or not _safe_float(mtf["1-Hour"].get("P")):
+                return plan
+            focus = select_daily_4_focus_strikes(mtf, _strike_step_of(strikes) or
+                                                 get_symbol_step(symbol, get_symbol_exchange(symbol)))
         setups, missing = next_day_orders.build_setups(symbol, target, plan.get("expiry") or "", focus,
                                                        drop_expired(strikes, datetime.now().date()), el)
         plan = dict(plan, setups=setups, missing_levels=missing, entry_levels=dict(el))

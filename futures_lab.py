@@ -87,6 +87,19 @@ class FutureRow:
     def to_price(self, v):
         return self.m.tick_px(v + self.off, tick=self.c.get("tick") or 0.05) if v else 0.0
 
+    def plan(self, buy, sell):
+        """The planned orders on this future's levels, worked out in the setups' price space (as the
+        live setups do: with RANGE bands the T5 extension is a share of the range, not 5% of the
+        price) and turned back into the future's own prices on its tick."""
+        if not self.tpiv:
+            return []
+        out = []
+        for o in fw.plan_orders(self.tpiv, buy, sell, 0.0001):
+            o = dict(o, entry=self.to_price(o["entry"]), sl=self.to_price(o["sl"]),
+                     targets=[self.to_price(t) if t else 0.0 for t in o["targets"]])
+            out.append(o)
+        return out
+
     def new_states(self, now):
         """Fresh BUY / SELL setups (start, a new day): each picks up today's trade from the tracker."""
         m, exp = self.m, self.c["expiry"]
@@ -294,7 +307,9 @@ class FuturesLab:
                 want = self.m.tcal.prev_trading_day(self.m.pivot_session_date(now, r.ex), r.ex).isoformat()
                 stale = r.piv is None or r.piv_day < want or (
                     "1-min" in r.piv_src and time.time() - r.piv_at > ONE_MIN_RECHECK_S)
-                if not stale or (r.piv is None and time.time() - r.piv_at < LEVEL_RETRY_S and r.piv_err):
+                force = getattr(r, "force", False)
+                r.force = False
+                if not force and (not stale or (r.piv is None and time.time() - r.piv_at < LEVEL_RETRY_S and r.piv_err)):
                     continue
                 try:
                     c, src, day = self.future_candle(r, now)
@@ -484,6 +499,18 @@ class FuturesLab:
                 traceback.print_exc()
                 time.sleep(1)
 
+    def generate(self):
+        """Generate orders (dashboard button): fetch every future's levels again now and list its
+        planned BUY / SELL orders. Only levels are refreshed: a setup on the same levels keeps
+        running, open test trades keep their entry, SL and targets, and nothing opens a trade."""
+        with self.lock:
+            rows = list(self.rows.values())
+            for r in rows:
+                r.force = True
+        self.gen_at = datetime.now().strftime("%H:%M:%S")
+        return {"ok": True, "message": f"Futures: refreshing the levels and orders of {len(rows)} future(s) — "
+                                       f"they show in Planned orders within a few seconds (TEST only)"}
+
     # ── what the dashboard shows ──
     def state(self):
         import trade_report
@@ -526,6 +553,8 @@ class FuturesLab:
                     "sell": {"state": st_s.state, "status": st_s.trade_status, "level": st_s.trigger_level,
                              "signal": st_s.signal if not r.off else "", "hh": r.to_price(st_s.hh) if "CONFIRMED" not in st_s.state else 0.0},
                     "bands": r.bands, "offset": r.off,
+                    "session": self.m.pivot_session_date(now, r.ex).isoformat(),
+                    "orders": r.plan(self.watch["buy"], self.watch["sell"]),
                     "open": open_t,
                     "today": {"trades": dp["trades"], "closed": dp["closed"], "wins": dp["wins"], "losses": dp["losses"],
                               "total_pts": dp["total_pts"], "rs": round(lots_rs, 2)},
@@ -535,7 +564,7 @@ class FuturesLab:
                  if any(s["symbol"] == x["symbol"] for s in self.watch["symbols"]) else 99)
         return {"ok": True, "up": True, "test": True, "time": now.strftime("%H:%M:%S"),
                 "feed": self.feed_state, "feed_note": self.feed_note, "buy": self.watch["buy"], "sell": self.watch["sell"],
-                "bands": self.watch["bands"],
+                "bands": self.watch["bands"], "generated_at": getattr(self, "gen_at", ""),
                 "watchlist": self.watch, "missing": dict(self.missing), "rows": out,
                 "scrip": self.m.Session.scrip_df is not None}
 
@@ -555,6 +584,22 @@ class FuturesLab:
                     body = lab.state() if self.path.startswith("/state") else {"ok": True}
                     data = json.dumps(body, default=str).encode()
                     code = 200
+                except Exception as e:
+                    traceback.print_exc()
+                    data, code = json.dumps({"ok": False, "error": str(e)}).encode(), 500
+                try:
+                    self.send_response(code)
+                    self.send_header("Content-Type", "application/json")
+                    self.send_header("Content-Length", str(len(data)))
+                    self.end_headers()
+                    self.wfile.write(data)
+                except (BrokenPipeError, ConnectionResetError):
+                    pass
+
+            def do_POST(self):
+                try:
+                    body = lab.generate() if self.path.startswith("/generate") else {"ok": False, "error": "Not found"}
+                    data, code = json.dumps(body).encode(), 200
                 except Exception as e:
                     traceback.print_exc()
                     data, code = json.dumps({"ok": False, "error": str(e)}).encode(), 500

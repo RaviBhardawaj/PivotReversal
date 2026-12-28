@@ -30,3 +30,14 @@ assert st.day_low == 68.0, st.day_low
 st.update_tick(90.0, piv, datetime(2026, 12, 29, 9, 16), opt_high=92.0, opt_low=88.0)
 assert (st.day_low, st.day_high) == (88.0, 92.0), (st.day_low, st.day_high)
 print("PASS LL / HH are today's session low and high")
+
+# the packet's day low / high count once the session is a few minutes old (a restart mid-session
+# keeps the real day low), never at 09:15 or before the day's first trade
+t10 = datetime(2026, 12, 28, 10, 0)
+msg = {"last_traded_timestamp": datetime(2026, 12, 28, 9, 59, 58).timestamp()}
+assert app.session_range_ok(msg, 100.0, 57.9, 107.3, now=t10)
+assert not app.session_range_ok(msg, 100.0, 57.9, 107.3, now=datetime(2026, 12, 28, 9, 16))
+old = {"last_traded_timestamp": datetime(2026, 12, 26, 15, 29).timestamp()}
+assert not app.session_range_ok(old, 100.0, 57.9, 107.3, now=t10)
+assert not app.session_range_ok(msg, 100.0, 101.0, 107.3, now=t10)     # price outside the range
+print("PASS the exchange day range is used after a restart")

@@ -23,7 +23,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs, urlparse
 
 import deleted_strikes   # dashboard deletes, kept on disk until restored
-import insights_runner   # strike highlights, liquidity sweeps, daily report, AI analyst
+import insights_runner   # strike highlights, liquidity sweeps, daily report
 import trade_report      # day's points and the all-symbol points report (trade files on disk)
 
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
@@ -271,6 +271,7 @@ class GlassDashboard:
             orders["max_lots"] = eng.settings.get("max_lots")
             orders["buy_only"] = bool(eng.settings.get("option_buying_only", True))
             orders["positions"] = eng.positions_view()
+            self._test_figures(orders, eng, sym, (snap.get("controls") or {}).get("exchange") or "NFO")
         except Exception as e:
             orders = {"error": str(e)}
         with self.notes_lock:
@@ -324,6 +325,29 @@ class GlassDashboard:
             "day_points": self.day_points(),
         })
         return snap
+
+    def _test_figures(self, orders, eng, sym, exch):
+        """TEST mode (broker OFF) with no simulated order today: the top boxes show today's
+        forward-test trades instead of zeros (P&L = points x lot size x lots). LIVE mode, or TEST
+        mode once the engine has simulated orders, keeps the order engine's own figures."""
+        orders["source"] = "LIVE" if not orders.get("test_mode") else "TEST_ORDERS"
+        if not orders.get("test_mode") or int(orders.get("trades") or 0) > 0:
+            return
+        d, active = self._own_trades()
+        trades = trade_report.day_trades(d, active)
+        try:
+            lot = int(self.m.get_symbol_lot_size(sym, exch) or 1)
+        except Exception:
+            lot = 1
+        rs = 0.0
+        for t in trades:
+            try:
+                lots = eng._lots_for(t["tf"])
+            except Exception:
+                lots = 1
+            rs += float(t["pts"] or 0) * lot * lots
+        orders.update(source="TEST_TRADES", trades=len(trades), pnl_rs=round(rs, 2),
+                      open=sum(1 for t in trades if t["status"] == "OPEN"), lot_size=lot)
 
     # ── points: today's total for this engine, and the report over every symbol ──
     def _own_trades(self):
@@ -550,6 +574,7 @@ class GlassDashboard:
         sp = st.get("spot") or {}
         return {"up": True, "feed_running": bool(st.get("feed_running")), "market_open": bool(st.get("market_open")),
                 "test_mode": bool(o.get("test_mode")), "auto_trade": bool(o.get("auto")),
+                "orders": {k: o.get(k) for k in ("trades", "open", "pnl_rs", "source", "max_trades")},
                 "entry_levels": st.get("entry_levels") or {}, "day_points": st.get("day_points") or {},
                 "spot": {"symbol": sp.get("symbol", ""), "price": sp.get("price", 0), "zone": sp.get("zone", "")},
                 "rows": rows}
@@ -648,37 +673,9 @@ class GlassDashboard:
         threading.Thread(target=run, name="generate-all", daemon=True).start()
         return {"ok": True, "message": f"Building the next-day plan for {len(jobs)} symbols, one after the other"}
 
-    # ── setup insights: daily report and AI analyst ──
-    def ai_state(self):
-        ins = self.insights
-        st = ins.status()
-        rep = ins.latest_report()
-        st["report"] = rep
-        return st
-
-    def ai_ask(self, body):
-        ins = self.insights
-        if not ai_key_ok():
-            return {"ok": False, "error": "Add your Anthropic API key first (AI analyst, Settings)."}
-        q = str(body.get("question") or "").strip()[:500]
-        trig = "Asked from the dashboard" + (f": {q}" if q else ": what reversal setups are forming now?")
-        if not ins.analyst.ask(ins.snapshot, trig):
-            return {"ok": False, "error": "The AI is already working on a request"}
-        return {"ok": True, "message": "Asked the AI. Suggestions appear in the AI analyst panel in about 20-40 seconds."}
-
-    def ai_key(self, body):
-        key = str(body.get("key") or "").strip()
-        if key and not key.startswith("sk-ant-"):
-            return {"ok": False, "error": "That does not look like an Anthropic API key (it starts with sk-ant-)"}
-        self.m._write_env({"ANTHROPIC_API_KEY": key})
-        return {"ok": True, "message": "API key saved" if key else "API key removed"}
-
-    def ai_auto(self, body):
-        self.m._write_env({"AI_ANALYST": "1" if body.get("on") else "0"})
-        return {"ok": True, "message": "Automatic AI runs " + ("on" if body.get("on") else "off")}
-
+    # ── setup insights: daily report (also written by itself at 15:35) ──
     def report_build(self, body):
-        path, rep = self.insights.build_report(with_ai=bool(body.get("ai")))
+        path, rep = self.insights.build_report()
         return {"ok": True, "message": f"Daily report saved: reports/{os.path.basename(path)}", "report": rep}
 
     # ── actions: each calls the launcher's own handler on the Tk thread ──
@@ -1373,10 +1370,6 @@ class GlassDashboard:
         return self._done(f"Restored {r['restored']} strike(s)", restored=r["restored"])
 
 
-def ai_key_ok():
-    return bool((os.getenv("ANTHROPIC_API_KEY") or "").strip())
-
-
 def _make_handler(dash):
     class Handler(BaseHTTPRequestHandler):
         server_version = "GlassDashboard/1.0"
@@ -1416,8 +1409,6 @@ def _make_handler(dash):
                     return self._send(200, dash.mapped_strikes_get())
                 if u.path == "/api/orders/recent":
                     return self._send(200, dash.recent_orders())
-                if u.path == "/api/ai":
-                    return self._send(200, dash.ai_state())
                 if u.path == "/api/report":
                     return self._send(200, dash.report(q))
                 if u.path == "/api/health":
@@ -1487,9 +1478,6 @@ def _make_handler(dash):
                 "/api/strikes/delete-expiry": lambda: dash.strikes_delete_expiry(body),
                 "/api/strikes/restore": lambda: dash.strikes_restore(body),
                 "/api/strikes/regenerate": lambda: dash.strikes_regenerate(body),
-                "/api/ai/ask": lambda: dash.ai_ask(body),
-                "/api/ai/key": lambda: dash.ai_key(body),
-                "/api/ai/auto": lambda: dash.ai_auto(body),
                 "/api/report/build": lambda: dash.report_build(body),
                 "/api/platform/change": lambda: dash.platform_change(body),
                 "/api/platform/generate-all": lambda: dash.generate_all(body),

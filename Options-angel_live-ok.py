@@ -6654,7 +6654,7 @@ class FeedEngine:
                 trade.update({k: res[k] for k in ('Trade_High', 'Trade_Low', 'Max_Pts', 'Target_Hit', 'SL', 'Exit_Price',
                                                   'Exit_Time', 'Exit_Reason', 'PnL_Pts', 'Live_PnL', 'Status') if k in res})
                 tracker.close_replayed(trade)
-                catch_up_log(f"⏪ [CATCH-UP] BUY {opt} {stk} {exp} [{tf}] @ {entry} at {trade['Entry_Time']}: "
+                catch_up_log(f"⏪ [CATCH-UP] BUY {opt} {stk} {exp} [{tf}] {st.trigger_level or ''} @ {trade['Entry_Price']} SL {trade.get('Initial_SL') or trade['SL']} at {trade['Entry_Time']}: "
                       f"already closed, {trade['Exit_Reason']} @ {trade['Exit_Price']} | PnL {trade['PnL_Pts']:+.2f}")
             else:
                 last = bars[-1][4]
@@ -6662,11 +6662,11 @@ class FeedEngine:
                     if k in walk:
                         trade[k] = walk[k]
                 trade['Current_Price'] = round(last, 2)
-                trade['Live_PnL'] = trade['PnL_Pts'] = round(last - entry, 2)
+                trade['Live_PnL'] = trade['PnL_Pts'] = round(last - trade['Entry_Price'], 2)
                 trade['Max_Pts'] = round(max(0.0, trade.get('Trade_High', entry) - entry), 2)
                 tracker._update_trade_in_file(trade)
                 tracker._save_snapshot()
-                catch_up_log(f"⏪ [CATCH-UP] BUY {opt} {stk} {exp} [{tf}] @ {entry} at {trade['Entry_Time']} added to live trades "
+                catch_up_log(f"⏪ [CATCH-UP] BUY {opt} {stk} {exp} [{tf}] {st.trigger_level or ''} @ {trade['Entry_Price']} SL {trade.get('Initial_SL') or trade['SL']} at {trade['Entry_Time']} added to live trades "
                       f"(SL {trade['SL']}, T1 {tg[0]}, now {last}) - no broker order")
             with self.lock:     # the live state picks the trade up (seed_state) instead of a fresh setup
                 for key in ((opt, stk, exp, "BUY"), (opt, stk, exp), (opt, stk)):

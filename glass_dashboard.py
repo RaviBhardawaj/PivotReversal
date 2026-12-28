@@ -419,6 +419,22 @@ class GlassDashboard:
         msg = " · ".join(f"{k} {'BUY' if k != 'SELL' else ''} {names.get(v, v)}".replace("  ", " ") for k, v in new.items())
         return {"ok": True, "entry_levels": new, "message": f"Entry levels saved: {msg}. Applies from the next setup."}
 
+    def catch_up(self, body):
+        """Replay today's candles for the contracts asked for and record any trade the rules
+        took (paper, CAUGHT UP). body: {"contracts": [{"type": "CE", "strike": 7550,
+        "expiry": "15JAN2027", "levels": {"P": .., "S1": .., "S2": ..}}]}"""
+        m = self.m
+        sym = (os.getenv("PIVOT_SYMBOL") or self.app.symbol_var.get() or "NIFTY").strip().upper()
+        out = []
+        for c in (body or {}).get("contracts", []) or []:
+            try:
+                r = m.feed.catch_up_contract(sym, c.get("type"), c.get("strike"),
+                                             c.get("expiry") or self.app.expiry_var.get(), levels=c.get("levels"))
+            except Exception as e:
+                r = {"result": "skip", "why": f"error: {e}"}
+            out.append({"contract": f"{c.get('type')} {c.get('strike')}", **r})
+        return {"ok": True, "results": out}
+
     def stop(self):
         def run():
             self.app.stop_feed()
@@ -1048,9 +1064,14 @@ def _make_handler(dash):
                 if u.path == "/api/markets":
                     return self._send(200, markets_info())
                 return self._static(u.path)
+            except (BrokenPipeError, ConnectionResetError):
+                return          # the page was closed or reloaded mid-reply: nothing to report
             except Exception as e:
                 traceback.print_exc()
-                return self._send(500, {"ok": False, "error": str(e)})
+                try:
+                    return self._send(500, {"ok": False, "error": str(e)})
+                except (BrokenPipeError, ConnectionResetError):
+                    return
 
         def do_POST(self):
             if not self._local_only():
@@ -1064,6 +1085,7 @@ def _make_handler(dash):
             routes = {
                 "/api/controls": lambda: dash.set_controls(body),
                 "/api/start": dash.start,
+                "/api/catch-up": lambda: dash.catch_up(body),
                 "/api/stop": dash.stop,
                 "/api/filters": lambda: dash.set_filters(body),
                 "/api/entry-levels": lambda: dash.entry_levels(body),
@@ -1107,9 +1129,14 @@ def _make_handler(dash):
                 return self._send(404, {"ok": False, "error": "Not found"})
             try:
                 return self._send(200, fn())
+            except (BrokenPipeError, ConnectionResetError):
+                return          # the page was closed or reloaded mid-reply: nothing to report
             except Exception as e:
                 traceback.print_exc()
-                return self._send(500, {"ok": False, "error": str(e)})
+                try:
+                    return self._send(500, {"ok": False, "error": str(e)})
+                except (BrokenPipeError, ConnectionResetError):
+                    return
 
         def _static(self, path):
             rel = "index.html" if path in ("", "/") else path.lstrip("/")
@@ -1239,6 +1266,13 @@ def start(app, module, port=None):
     dash = GlassDashboard(app, module)
     try:
         srv = ThreadingHTTPServer(("127.0.0.1", port), _make_handler(dash))
+        _orig_err = srv.handle_error
+
+        def _quiet_err(request, client_address, _orig=_orig_err):
+            if isinstance(sys.exc_info()[1], (BrokenPipeError, ConnectionResetError)):
+                return          # browser closed the connection: no traceback in the log
+            _orig(request, client_address)
+        srv.handle_error = _quiet_err
     except OSError as e:
         print(f"[GLASS] ⚠️ Port {port} is busy ({e}). Is the glass dashboard already running? "
               f"Set GLASS_DASHBOARD_PORT to use another port.")

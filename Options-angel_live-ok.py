@@ -4737,6 +4737,17 @@ def above_entry_plan(piv: dict, opt_type: str, price: float = 0.0):
     return lvl, entry, s3, tg[:5]
 
 
+def catch_up_log(msg: str):
+    """Print a catch-up line and keep it in catch_up.log in the data folder (AJ, 28 Dec), so the
+    result per strike can be read without searching the Terminal window."""
+    print(msg)
+    try:
+        with open(os.path.join(DATA_DIR, "catch_up.log"), "a", encoding="utf-8") as f:
+            f.write(f"{datetime.now():%Y-%m-%d %H:%M:%S} {msg}\n")
+    except OSError:
+        pass
+
+
 class FeedEngine:
     def __init__(self):
         self.live_data          = {}
@@ -6519,12 +6530,12 @@ class FeedEngine:
             if not piv:
                 if not getattr(self, "_cu_nolevel_logged", set()) >= {(opt, stk, exp)}:
                     self._cu_nolevel_logged = getattr(self, "_cu_nolevel_logged", set()) | {(opt, stk, exp)}
-                    print(f"[CATCH-UP] {opt} {stk} {exp}: no levels yet, caught up once they are in")
+                    catch_up_log(f"[CATCH-UP] {opt} {stk} {exp}: no levels yet, caught up once they are in")
                 continue
             try:
                 bars = fetch_bars(symbol, exp, stk, opt, day, tok, getattr(self, "exchange", None))
             except Exception as e:
-                print(f"[CATCH-UP] {opt} {stk} {exp}: 1-min candles unavailable ({str(e)[:120]})")
+                catch_up_log(f"[CATCH-UP] {opt} {stk} {exp}: 1-min candles unavailable ({str(e)[:120]})")
                 bars = []
             o_t = market_open_time()
             bars = [b for b in (bars or []) if b[0].strftime("%Y-%m-%d") == day
@@ -6564,6 +6575,8 @@ class FeedEngine:
                     break
             note = CATCH_UP_NOTE
             if fire_i is None or not st.targets:
+                catch_up_log(f"[CATCH-UP] {opt} {stk} {exp}: no setup fired in the candles "
+                             f"{bars[0][0]:%H:%M}-{bars[-1][0]:%H:%M} (low {min(b[3] for b in bars)}, ends {st.state})")
                 # no setup today: a strike already above its entry level joins from that price
                 plan = above_entry_plan(piv, opt, bars[-1][4]) if CATCH_UP_ABOVE_ENTRY else None
                 if not plan:
@@ -6609,7 +6622,7 @@ class FeedEngine:
                 trade.update({k: res[k] for k in ('Trade_High', 'Trade_Low', 'Max_Pts', 'Target_Hit', 'SL', 'Exit_Price',
                                                   'Exit_Time', 'Exit_Reason', 'PnL_Pts', 'Live_PnL', 'Status') if k in res})
                 tracker.close_replayed(trade)
-                print(f"⏪ [CATCH-UP] BUY {opt} {stk} {exp} [{tf}] @ {entry} at {trade['Entry_Time']}: "
+                catch_up_log(f"⏪ [CATCH-UP] BUY {opt} {stk} {exp} [{tf}] @ {entry} at {trade['Entry_Time']}: "
                       f"already closed, {trade['Exit_Reason']} @ {trade['Exit_Price']} | PnL {trade['PnL_Pts']:+.2f}")
             else:
                 last = bars[-1][4]
@@ -6621,7 +6634,7 @@ class FeedEngine:
                 trade['Max_Pts'] = round(max(0.0, trade.get('Trade_High', entry) - entry), 2)
                 tracker._update_trade_in_file(trade)
                 tracker._save_snapshot()
-                print(f"⏪ [CATCH-UP] BUY {opt} {stk} {exp} [{tf}] @ {entry} at {trade['Entry_Time']} added to live trades "
+                catch_up_log(f"⏪ [CATCH-UP] BUY {opt} {stk} {exp} [{tf}] @ {entry} at {trade['Entry_Time']} added to live trades "
                       f"(SL {trade['SL']}, T1 {tg[0]}, now {last}) - no broker order")
             with self.lock:     # the live state picks the trade up (seed_state) instead of a fresh setup
                 for key in ((opt, stk, exp, "BUY"), (opt, stk, exp), (opt, stk)):
@@ -6630,6 +6643,101 @@ class FeedEngine:
         if done:
             self._last_ft_sync_ts = 0.0
         return done
+
+    def catch_up_contract(self, symbol, opt, stk, exp, levels=None, now=None, fetch_bars=None) -> dict:
+        """One contract's catch-up, asked for by hand (AJ, 28 Dec: Crude 7550 / 7900 CE). Same
+        replay as catch_up_missed_entries (1-minute candles from the open through the
+        StrategyStrikeState rules), without the watchlist filters. levels: {"P", "S1", "S2", ...}
+        when the app has none for it (P + S1 are enough: the rest follow the Fibonacci pivots).
+        A trade it records is paper only (no broker order), marked CAUGHT UP. Returns
+        {"result": "added" | "closed" | "none" | "skip", "why": ..., "trade": {...}}."""
+        now = now or datetime.now()
+        fetch_bars = fetch_bars or option_minute_bars
+        day = now.strftime("%Y-%m-%d")
+        opt, stk, exp = str(opt).upper(), int(stk), str(exp or "").upper()
+        tracker = self.forward_tracker
+        tok = next((t for t, m in self.token_to_meta.items() if m.get("opt_type") == opt
+                    and int(m.get("strike") or 0) == stk and (m.get("expiry", "") or "") == exp), "")
+        if tracker.has_trade_today(symbol, opt, stk, exp, "BUY", day):
+            return {"result": "skip", "why": "already has a trade today"}
+        piv = (self.strike_pivots.get(str(tok)) if tok else None) or self.strike_pivots.get((opt, stk, exp))
+        if not piv and levels:
+            g = {k.upper(): _safe_float(v) for k, v in levels.items()}
+            p, s1 = g.get("P", 0), g.get("S1", 0)
+            if p > s1 > 0:
+                rng = (p - s1) / 0.382
+                piv = {"P": p, "S1": s1, "S2": g.get("S2") or round(p - 0.618 * rng, 2), "S3": round(p - rng, 2),
+                       "R1": round(p + 0.382 * rng, 2), "R2": round(p + 0.618 * rng, 2), "R3": round(p + rng, 2)}
+        if not piv:
+            return {"result": "skip", "why": "no levels for this contract"}
+        try:
+            bars = fetch_bars(symbol, exp, stk, opt, day, tok, getattr(self, "exchange", None))
+        except Exception as e:
+            return {"result": "skip", "why": f"1-min candles unavailable: {str(e)[:160]}"}
+        o_t = market_open_time()
+        bars = [b for b in (bars or []) if b[0].strftime("%Y-%m-%d") == day and o_t <= b[0].time() and b[0] <= now]
+        if not bars:
+            return {"result": "skip", "why": "no 1-min candles today"}
+        st = StrategyStrikeState(opt, stk, expiry=exp, mode="BUY")
+        dh = dl = 0.0
+        fire_i, fire_px, steps, last = None, 0.0, [], st.state
+        for i, (t, o, h, l, c) in enumerate(bars):
+            dh = max(dh, h)
+            dl = l if not dl else min(dl, l)
+            for px in ((o, l, h, c) if c >= o else (o, h, l, c)):
+                st.update_tick(px, piv, t, opt_high=dh, opt_low=dl)
+                if st.state != last:
+                    steps.append(f"{t:%H:%M} {px} {st.state}")
+                    last = st.state
+                if st.state == "CONFIRMED_BUY":
+                    fire_px = px
+                    break
+            if st.state == "CONFIRMED_BUY":
+                fire_i = i
+                break
+        if fire_i is None or not st.targets:
+            return {"result": "none", "steps": steps[-12:],
+                    "why": f"no setup fired {bars[0][0]:%H:%M}-{bars[-1][0]:%H:%M} (day low {min(b[3] for b in bars)}, "
+                           f"S1 {piv.get('S1')}, S2 {piv.get('S2')}; ends {st.state}: {str(st.signal)[:120]})"}
+        t_fire = bars[fire_i][0]
+        entry = round(st.entry_price or fire_px, 2)
+        tg = (list(st.targets) + [0.0] * 5)[:5]
+        sl_px = st.entry_sl or st.sl
+        trade = tracker.log_entry(symbol, opt, stk, "BUY", entry, sl_px, *tg, opt_piv=piv,
+                                  timeframe="15M / 1H", token=str(tok), exchange=getattr(self, "exchange", "NFO"),
+                                  expiry=exp, place_order=False)
+        if not trade:
+            return {"result": "skip", "why": "the trade log refused it (see the log line above)", "steps": steps[-12:]}
+        trade['Entry_Time'] = t_fire.strftime('%H:%M:%S')
+        trade['Order_ID'] = f"CAUGHT UP by hand: entry {t_fire:%H:%M} (rule replay of 1-min candles, no broker order)"
+        trade['Entry_Reason'] = f"BUY {st.trigger_level or ''} Reclaim - caught up by hand"
+        walk = dict(trade)
+        res = replay_trade_bars(walk, bars[fire_i:], eod=trade_square_off_time(trade))
+        if res:
+            trade.update({k: res[k] for k in ('Trade_High', 'Trade_Low', 'Max_Pts', 'Target_Hit', 'SL', 'Exit_Price',
+                                              'Exit_Time', 'Exit_Reason', 'PnL_Pts', 'Live_PnL', 'Status') if k in res})
+            tracker.close_replayed(trade)
+            out = "closed"
+        else:
+            lastpx = bars[-1][4]
+            for k in ('Trade_High', 'Trade_Low', 'Target_Hit', 'SL', 'Status'):
+                if k in walk:
+                    trade[k] = walk[k]
+            trade['Current_Price'] = round(lastpx, 2)
+            trade['Live_PnL'] = trade['PnL_Pts'] = round(lastpx - entry, 2)
+            trade['Max_Pts'] = round(max(0.0, trade.get('Trade_High', entry) - entry), 2)
+            tracker._update_trade_in_file(trade)
+            tracker._save_snapshot()
+            out = "added"
+        with self.lock:
+            for key in ((opt, stk, exp, "BUY"), (opt, stk, exp), (opt, stk)):
+                self.strategy_states.pop(key, None)
+        self._last_ft_sync_ts = 0.0
+        keep = ('Entry_Time', 'Entry_Price', 'SL', 'Target_1', 'Target_2', 'Target_3', 'Target_4', 'Target_5',
+                'Status', 'Exit_Price', 'Exit_Time', 'Exit_Reason', 'PnL_Pts')
+        r = {"result": out, "trade": {k: trade.get(k) for k in keep}, "steps": steps[-12:]}
+        catch_up_log(f"[CATCH-UP] {opt} {stk} {exp} by hand: {out} {r['trade']}")
+        return r
 
     def catch_up_async(self, symbol: str, wait_s: int = 180):
         """Run catch_up_missed_entries in the background once the strike levels are loaded."""
@@ -6646,7 +6754,7 @@ class FeedEngine:
                         break
                     time.sleep(5)
                 done = self.catch_up_missed_entries(symbol)
-                print(f"[CATCH-UP] {symbol}: {len(done)} setup(s) that fired before START added from their entry price"
+                catch_up_log(f"[CATCH-UP] {symbol}: {len(done)} setup(s) that fired before START added from their entry price"
                       if done else f"[CATCH-UP] {symbol}: no setup fired before START")
                 # Strikes whose levels arrive later (AJ, 28 Dec: Crude 7550 / 7900 CE had no levels
                 # yet when the catch-up ran, so it skipped them) are caught up as soon as their levels
@@ -6664,12 +6772,12 @@ class FeedEngine:
                     now_have = _have()
                     if now_have - seen:
                         more = self.catch_up_missed_entries(symbol)
-                        print(f"[CATCH-UP] {symbol}: levels came in for {len(now_have - seen)} more strike(s): "
+                        catch_up_log(f"[CATCH-UP] {symbol}: levels came in for {len(now_have - seen)} more strike(s): "
                               f"{len(more)} setup(s) added" if more else
                               f"[CATCH-UP] {symbol}: levels came in for {len(now_have - seen)} more strike(s): no setup had fired")
                         seen = now_have
             except Exception as e:
-                print(f"[CATCH-UP] note: {e}")
+                catch_up_log(f"[CATCH-UP] note: {e}")
             finally:
                 self._catch_up_running = False
         threading.Thread(target=_run, daemon=True).start()

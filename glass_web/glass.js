@@ -618,9 +618,75 @@ const EL_RULE = {
   R1: "Same structure at R1. SL = HH. Targets P, S1, S2, S3, S3 − 5%.",
   OFF: "No new entries on this side.",
 };
+// ── unsaved choices: entry levels and strike zones wait in the save bar until Save (AJ, 28 Dec) ──
+const PEND = {el: null, sz: null};
+function pendingCount() {
+  let n = 0;
+  if (PEND.el && S) for (const k of ["CE", "PE", "SELL"]) if (PEND.el[k] !== (S.entry_levels || {})[k]) n++;
+  if (PEND.sz && S && S.strike_zones) for (const tf of ["15M", "1H"]) for (const side of ["CE", "PE"])
+    if (((PEND.sz[tf] || {})[side] || []).join() !== (((S.strike_zones.zones || {})[tf] || {})[side] || []).join()) n++;
+  return n;
+}
+function renderSaveBar() {
+  let bar = $("savebar");
+  if (!bar) {
+    bar = document.createElement("div"); bar.id = "savebar"; bar.className = "savebar"; bar.setAttribute("role", "status");
+    bar.innerHTML = `<b id="sb-n"></b><span class="small">Entry levels and strike zones change from the next setup once saved.</span>` +
+      `<button class="btn" id="sb-discard">Discard</button><button class="btn go" id="sb-save">Save changes</button>`;
+    document.body.appendChild(bar);
+    $("sb-discard").addEventListener("click", discardPending);
+    $("sb-save").addEventListener("click", savePending);
+  }
+  const n = pendingCount();
+  if (!n) { PEND.el = PEND.sz = null; }
+  bar.hidden = !n;
+  $("sb-n").textContent = `${n} unsaved change${n === 1 ? "" : "s"}`;
+}
+function discardPending() { PEND.el = PEND.sz = null; if (S) { renderEntryLevels(S); renderStrikeZones(S); } renderSaveBar(); window.dispatchEvent(new Event("pending-change")); }
+async function savePending() {
+  const el = PEND.el, sz = PEND.sz, msgs = [];
+  $("sb-save").disabled = true;
+  try {
+    if (el) {
+      const diff = {}; for (const k of ["CE", "PE", "SELL"]) if (el[k] !== (S.entry_levels || {})[k]) diff[k] = el[k];
+      if (Object.keys(diff).length) {
+        const r = await api("/api/entry-levels", diff);
+        if (r.ok === false) { toast(r.error || "Entry levels not saved", true); return; }
+        localEL = {...(S.entry_levels || {}), ...diff}; holdFor("el", 4000); msgs.push(r.message);
+      }
+    }
+    if (sz) {
+      const r = await api("/api/strike-zones", sz);
+      if (r.ok === false) { toast(r.error || "Strike zones not saved", true); return; }
+      localSZ = sz; holdFor("sz", 4000); msgs.push(r.message);
+    }
+    PEND.el = PEND.sz = null;
+    toast("✓ Saved. " + msgs.filter(Boolean).join(" "));
+    renderSaveBar(); window.dispatchEvent(new Event("pending-change")); poll();
+  } finally { $("sb-save").disabled = false; }
+}
+// entry level: one per side (the engine trades one level per side)
+function pickEntryLevel(side, v) {
+  if (!S) return;
+  PEND.el = {...(S.entry_levels || {}), ...(PEND.el || {}), [side]: v};
+  renderEntryLevels(S); renderSaveBar(); window.dispatchEvent(new Event("pending-change"));
+}
+// strike zones: several per timeframe and side
+function toggleStrikeZone(tf, side, z) {
+  if (!S || !S.strike_zones) return;
+  const base = JSON.parse(JSON.stringify(PEND.sz || localSZ || S.strike_zones.zones));
+  const set = new Set((base[tf] || {})[side] || []);
+  if (set.has(z)) set.delete(z); else set.add(z);
+  base[tf] = base[tf] || {};
+  base[tf][side] = (S.strike_zones.choices || []).filter((x) => set.has(x));
+  PEND.sz = base;
+  renderStrikeZones(S); renderSaveBar(); window.dispatchEvent(new Event("pending-change"));
+}
+window.addEventListener("beforeunload", (e) => { if (pendingCount()) { e.preventDefault(); e.returnValue = ""; } });
+
 let localEL = null;
 function renderEntryLevels(s) {
-  const cur = (localEL && held("el")) ? localEL : (s.entry_levels || {});
+  const cur = PEND.el || ((localEL && held("el")) ? localEL : (s.entry_levels || {}));
   if (!(localEL && held("el"))) localEL = null;
   let h = "";
   for (const side of ["CE", "PE", "SELL"]) {
@@ -640,11 +706,7 @@ if (pref("el_open", "0") === "1") $("el-card").open = true;
 $("el-card").addEventListener("toggle", () => setPref("el_open", $("el-card").open ? "1" : "0"));
 $("el-body").addEventListener("click", (e) => {
   const b = e.target.closest("button[data-el]"); if (!b || !S) return;
-  const side = b.dataset.el, v = b.dataset.v;
-  if ((S.entry_levels || {})[side] === v && !localEL) return;
-  localEL = {...(S.entry_levels || {}), ...(localEL || {}), [side]: v}; holdFor("el", 4000);
-  renderEntryLevels(S);
-  act("/api/entry-levels", {[side]: v});
+  pickEntryLevel(b.dataset.el, b.dataset.v);
 });
 
 // ── strike zones (which index zones give the traded strikes, per timeframe and side) ──
@@ -652,7 +714,7 @@ let localSZ = null;
 function renderStrikeZones(s) {
   const sz = s.strike_zones || {};
   if (!sz.zones) return;
-  const cur = (localSZ && held("sz")) ? localSZ : sz.zones;
+  const cur = PEND.sz || ((localSZ && held("sz")) ? localSZ : sz.zones);
   if (!(localSZ && held("sz"))) localSZ = null;
   const choices = sz.choices || ["S3", "S2", "S1", "P", "R1", "R2", "R3"];
   let h = "";
@@ -676,14 +738,7 @@ if (pref("sz_open", "0") === "1") $("sz-card").open = true;
 $("sz-card").addEventListener("toggle", () => setPref("sz_open", $("sz-card").open ? "1" : "0"));
 $("sz-body").addEventListener("click", (e) => {
   const b = e.target.closest("button[data-sz-tf]"); if (!b || !S || !S.strike_zones) return;
-  const tf = b.dataset.szTf, side = b.dataset.szSide, z = b.dataset.v;
-  const base = JSON.parse(JSON.stringify(localSZ || S.strike_zones.zones));
-  const set = new Set((base[tf] || {})[side] || []);
-  if (set.has(z)) set.delete(z); else set.add(z);
-  base[tf][side] = (S.strike_zones.choices || []).filter((x) => set.has(x));
-  localSZ = base; holdFor("sz", 4000);
-  renderStrikeZones(S);
-  act("/api/strike-zones", {[tf]: {[side]: base[tf][side]}});
+  toggleStrikeZone(b.dataset.szTf, b.dataset.szSide, b.dataset.v);
 });
 
 function render(s) {
@@ -691,6 +746,8 @@ function render(s) {
   renderHeader(s); renderControls(s.controls); renderUnderlying(s); renderOrders(s.orders);
   renderPositions(s); renderManualForm(s);
   renderPivots(s.pivots); renderEntryLevels(s); renderStrikeZones(s); renderFilters(s); renderDash(s); renderTools(s); renderNotes(s);
+  renderSaveBar();
+  if (typeof window.cockpitRender === "function") window.cockpitRender(s);
 }
 
 let failures = 0;

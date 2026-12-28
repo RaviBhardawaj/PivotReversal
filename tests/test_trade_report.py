@@ -83,6 +83,22 @@ assert len(r["trades"]) == 1 and r["trades"][0]["pts"] == 30.0
 assert tr.build(base, days=1, side="SELL", now=NOW)["kpis"]["trades"] == 0
 print("C periods, symbol / side / setup filters, daily cumulative and drawdown: OK")
 
+# C2. several values per filter, date range, and the new instrument / mode fields
+r = tr.build(base, days=0, symbol="NIFTY,CRUDEOIL", kind="SL,Target 5", now=NOW)
+assert sorted(t["kind"] for t in r["trades"]) == ["SL", "SL", "Target 5", "Target 5"], [t["kind"] for t in r["trades"]]
+assert r["filters"] == {"symbol": ["CRUDEOIL", "NIFTY"], "kind": ["SL", "TARGET 5"]}
+r = tr.build(base, days=0, status=["OPEN"], now=NOW)
+assert {t["status"] for t in r["trades"]} == {"OPEN"} and r["kpis"]["open"] == 2
+r = tr.build(base, days=0, date_from=YDAY, date_to=YDAY, now=NOW)
+assert {t["date"] for t in r["trades"]} == {YDAY} and r["kpis"]["trades"] == 2
+assert all(t["inst"] == "Options" and t["mode"] == "TEST" for t in tr.build(base, days=0, now=NOW)["trades"])
+assert tr.build(base, days=0, mode="LIVE", now=NOW)["kpis"]["trades"] == 0
+assert "Options" in tr.build(base, days=0, now=NOW)["options"]["inst"]
+assert tr._norm({"Type": "FUT", "Order_ID": "1234567"}, "CLOSED", "NIFTY", False)["inst"] == "Futures"
+assert tr._norm({"Type": "CE", "Order_ID": "1234567"}, "CLOSED", "NIFTY", False)["mode"] == "LIVE"
+assert tr._norm({"Type": "CE", "Order_ID": "TEST4"}, "CLOSED", "NIFTY", False)["mode"] == "TEST"
+print("C2 multi-value filters, date range, instrument and mode: OK")
+
 # D. Paper Lab symbols (paper_lab/<SYMBOL>/) join the report with source LAB
 write(os.path.join(base, "paper_lab", "SENSEX"), [row("SENSEX_CE_85000_01JAN2027_20261228_1", TODAY, "10:00:00", "SENSEX", "CE", 85000, 300, 320, "Target 1 Hit", 20)])
 r = tr.build(base, days=1, now=NOW)

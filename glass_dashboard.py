@@ -369,8 +369,10 @@ class GlassDashboard:
     def report(self, q):
         d, active = self._own_trades()
         days = int(q.get("days") or 1) if str(q.get("days") or "1").lstrip("-").isdigit() else 1
+        more = {k: q.get(k, "") for k in trade_report.MULTI if k not in ("symbol", "side", "tf")}
         return trade_report.build(trade_report.BASE_DIR, days=days, symbol=q.get("symbol", ""), side=q.get("side", ""),
-                                  tf=q.get("tf", ""), own_dir=d, own_active=active)
+                                  tf=q.get("tf", ""), own_dir=d, own_active=active,
+                                  date_from=q.get("from", ""), date_to=q.get("to", ""), **more)
 
     # ── one platform: every symbol's engine, the ALL view and Generate for ALL (AJ, 28 Dec) ──
     def next_day_build(self, body=None):

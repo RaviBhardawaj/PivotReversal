@@ -5,6 +5,7 @@
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <title>Trap Reversal</title>
 <link rel="stylesheet" href="/glass.css">
+<link rel="stylesheet" href="/cockpit.css">
 </head>
 <body>
 <div class="wrap">
@@ -178,14 +179,16 @@
 <!-- modals -->
 <div class="modal" id="m-report" hidden><div class="glass dialog wide">
   <div class="dlg-h"><h2>📊 Points report <span class="small" id="rp-gen"></span></h2><button class="btn icon" data-close aria-label="Close">✕</button></div>
-  <div class="rp-bar">
-    <span class="fg" id="rp-days"><span class="g">Period</span>
-      <button class="chip a" data-days="1">Today</button><button class="chip" data-days="7">7 days</button><button class="chip" data-days="30">30 days</button><button class="chip" data-days="90">90 days</button><button class="chip" data-days="0">All</button></span>
-    <span class="fg" id="rp-syms"></span>
-    <span class="fg" id="rp-side"><span class="g">Side</span><button class="chip a" data-side="">All</button><button class="chip" data-side="BUY">BUY</button><button class="chip" data-side="SELL">SELL</button></span>
-    <span class="fg" id="rp-tf"><span class="g">Setup</span><button class="chip a" data-tf="">All</button><button class="chip" data-tf="15M">15M</button><button class="chip" data-tf="1H">1H</button></span>
+  <div class="rp-bar" id="rp-bar">
+    <span class="seg" id="rp-days" role="group" aria-label="Period">
+      <button class="chip a" data-days="1">Today</button><button class="chip" data-days="7">7 days</button><button class="chip" data-days="30">30 days</button><button class="chip" data-days="90">90 days</button><button class="chip" data-days="0">All</button><button class="chip" data-days="custom">Custom</button></span>
+    <span class="rp-dates" id="rp-dates" hidden><label>From <input type="date" id="rp-from"></label><label>To <input type="date" id="rp-to"></label></span>
+    <span class="rp-menus" id="rp-menus"></span>
+    <span class="grow"></span>
+    <button class="btn sm" id="rp-save" title="Open the report with these filters next time">Save view</button>
     <button class="btn sm" id="rp-csv">⬇ CSV</button>
   </div>
+  <div class="rp-active" id="rp-active"></div>
   <div class="rp-kpis" id="rp-kpis"></div>
   <div class="grid rp2 mt14">
     <section class="card"><div class="card-h"><h3>Points curve</h3><span class="small">closed trades in exit order; the dot is today's running points</span></div><div id="rp-curve" class="rp-curve"></div></section>
@@ -201,7 +204,7 @@
       <div class="tablewrap flat"><table class="mono rp"><thead><tr><th class="l">Side</th><th class="l">Setup</th><th>Trades</th><th>Win %</th><th>Closed</th><th>Running</th><th>Total</th></tr></thead><tbody id="rp-setup"></tbody></table></div></section>
   </div>
   <section class="card mt14"><div class="card-h"><h3 id="rp-t-title">Trades</h3><span class="small" id="rp-t-note"></span></div>
-    <div class="tablewrap"><table class="mono rp"><thead><tr><th class="l">Day</th><th class="l">Time</th><th class="l">Contract</th><th class="l">Setup</th><th>Entry</th><th>SL</th><th>Exit / LTP</th><th class="l">Exit</th><th>Best</th><th>Points</th></tr></thead><tbody id="rp-trades"></tbody></table></div>
+    <div class="tablewrap"><table class="mono rp"><thead id="rp-thead"><tr><th class="l" data-sort="date">Day</th><th class="l" data-sort="entry_time">Time</th><th class="l" data-sort="symbol">Contract</th><th class="l" data-sort="tf">Setup</th><th data-sort="entry">Entry</th><th data-sort="sl">SL</th><th data-sort="exit">Exit / LTP</th><th class="l" data-sort="kind">Exit</th><th data-sort="max_pts">Best</th><th data-sort="pts">Points</th></tr></thead><tbody id="rp-trades"></tbody></table></div>
   </section>
   <p class="small">Forward test, option points per lot (BUY: exit minus entry). From 29 Dec a paper trade is 5 lots (one closes at each of T1 to T4); its points are the 5 lots' total divided by 5, so days compare on the same scale. Read from each symbol's trade file on this Mac, so it survives restarts.
     A redone exit replaces its trade row and is counted once; ABANDONED and REMOVED trades are not counted.</p>
@@ -376,5 +379,6 @@
 <script src="/report.js"></script>
 <script src="/platform.js"></script>
 <script src="/fold.js"></script>
+<script src="/cockpit.js"></script>
 </body>
 </html>

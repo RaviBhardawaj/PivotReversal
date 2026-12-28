@@ -34,11 +34,16 @@ LOT_EXIT_FROM = "2026-12-29"
 LOTS = 5
 
 
+def real_order(r):
+    """True when the trade had a real broker order (LIVE); paper / caught-up / no-order rows are TEST."""
+    oid = str(r.get("Order_ID") or "").lower()
+    return bool(oid) and not (oid.startswith(("no order", "backfilled", "removed", "caught up")) or "no broker order" in oid)
+
+
 def lot_info(r, live):
     """(lots, lots_open, booked lot-points) of a trade row; (1, 0/1, 0) for a one-lot trade."""
     day = str(r.get("Date") or "")
-    oid = str(r.get("Order_ID") or "").lower()
-    real = bool(oid) and not (oid.startswith(("no order", "backfilled", "removed", "caught up")) or "no broker order" in oid)
+    real = real_order(r)
     if day < LOT_EXIT_FROM or real:
         return 1, (1 if live else 0), 0.0
     if r.get("Lots") not in (None, "") and r.get("Lots_Open") not in (None, ""):
@@ -153,6 +158,9 @@ def _norm(r, status, folder_symbol, caught, source="APP"):
         "kind": exit_kind(r.get("Exit_Reason"), "CLOSED" if not live else "ACTIVE"),
         "max_pts": round(_f(r.get("Max_Pts")), 2), "pts": round(pts, 2),
         "status": "OPEN" if live else "CLOSED", "caught_up": bool(caught), "source": source,
+        "inst": "Futures" if str(r.get("Type") or "").upper().startswith("FUT") else "Options",
+        # LIVE: a real broker order; TEST: paper, caught up, no order, or a TEST-mode order id (TEST1 …)
+        "mode": "LIVE" if real_order(r) and not str(r.get("Order_ID") or "").upper().startswith("TEST") else "TEST",
     }
 
 
@@ -253,18 +261,36 @@ def _group(trades, key):
     return g
 
 
-def build(base_dir=BASE_DIR, days=1, symbol="", side="", tf="", own_dir=None, own_active=None, now=None, limit=600):
+def _many(v):
+    """A filter value as a set: "NIFTY,SENSEX", ["NIFTY"] or "" (= no filter)."""
+    if isinstance(v, (list, tuple, set)):
+        items = v
+    else:
+        items = str(v or "").split(",")
+    return {str(x).strip().upper() for x in items if str(x).strip()}
+
+
+# filters that take several values; each is matched against the trade field of the same name
+MULTI = ("symbol", "side", "tf", "type", "kind", "status", "mode", "inst")
+
+
+def build(base_dir=BASE_DIR, days=1, symbol="", side="", tf="", own_dir=None, own_active=None, now=None, limit=600,
+          date_from="", date_to="", **more):
     """The report: KPIs, per symbol, per day, by exit, by side and timeframe, equity curve, trades.
-    days: 1 = today, N = the last N calendar days, 0 = everything."""
+    days: 1 = today, N = the last N calendar days, 0 = everything; date_from / date_to (YYYY-MM-DD)
+    replace days when given. Every filter in MULTI takes one value or several (comma list)."""
     now = now or datetime.now()
     today = now.strftime("%Y-%m-%d")
     every = load_trades(base_dir, own_dir, own_active, today)
     symbols = sorted({t["symbol"] for t in every if t["symbol"]})
     since = (now - timedelta(days=max(int(days), 1) - 1)).strftime("%Y-%m-%d") if int(days or 0) > 0 else ""
-    ts = [t for t in every if (not since or t["date"] >= since)
-          and (not symbol or t["symbol"] == symbol.upper())
-          and (not side or t["side"] == side.upper())
-          and (not tf or t["tf"] == tf.upper())]
+    until = ""
+    if date_from or date_to:
+        since, until = str(date_from or "")[:10], str(date_to or "")[:10]
+    want = {k: _many(v) for k, v in dict(more, symbol=symbol, side=side, tf=tf).items() if k in MULTI}
+    want = {k: v for k, v in want.items() if v}
+    ts = [t for t in every if (not since or t["date"] >= since) and (not until or t["date"] <= until)
+          and all(str(t.get(k, "")).upper() in v for k, v in want.items())]
 
     by_symbol = []
     for sym, g in sorted(_group(ts, lambda t: t["symbol"]).items()):
@@ -307,7 +333,8 @@ def build(base_dir=BASE_DIR, days=1, symbol="", side="", tf="", own_dir=None, ow
     k["days"] = len(by_day)
     k["green_days"] = sum(1 for d in by_day if d["total_pts"] > 0)
     return {"ok": True, "generated": now.strftime("%Y-%m-%d %H:%M:%S"), "today": today, "days": int(days or 0),
-            "filters": {"symbol": symbol.upper(), "side": side.upper(), "tf": tf.upper()},
+            "filters": {k: sorted(v) for k, v in want.items()}, "date_from": since, "date_to": until,
+            "options": {k: sorted({str(t.get(k, "")) for t in every if t.get(k, "") != ""}) for k in MULTI},
             "symbols": symbols, "kpis": k, "by_symbol": by_symbol, "by_day": by_day, "by_exit": by_exit,
             "by_setup": by_setup, "equity": eq, "open_pts": k["running_pts"],
             "trades": ts[:limit], "more": max(0, len(ts) - limit)}

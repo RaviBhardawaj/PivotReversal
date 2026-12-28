@@ -247,7 +247,7 @@
       <span class="pk${picked.has(k) ? " on" : ""}" data-pick="${esc(k)}" role="checkbox" aria-checked="${picked.has(k)}" aria-label="Select ${esc(strikeNum(i.v.Strike))} ${esc(i.v.Type)}"></span>
       <span class="who">${i.sym ? `<span class="sym">${esc(i.sym)}</span>` : ""}<b>${esc(strikeNum(i.v.Strike))} ${esc(i.v.Type)}</b><small><span class="tag ${i.buy ? "buy" : "sell"}">${i.buy ? "BUY" : "SELL"}</span>${i.is15 ? '<span class="tag tf">15M</span>' : ""}${i.is1h ? '<span class="tag tf">1H</span>' : ""}${i.isP ? '<span class="tag p">P</span>' : ""}<span class="exp">${esc(i.v.Expiry || "")}</span></small></span>
       <span class="what"><span class="stg"><i></i>${esc(st)}</span><small title="${esc(i.v.Signal || "")}">${esc(i.v.Signal || "-")}</small>
-        <small class="nt">${i.stage === "trade" ? nextT(i) : i.stage === "done" ? `Entry ${px(i.entry)} · now ${px(i.ltp)}` : `Entry ${px(i.entry)} · SL ${px(i.sl || fnum(i.v.LL))}`}</small></span>
+        <small class="nt">${i.stage === "trade" ? nextT(i) : i.stage === "done" ? `Entry ${px(i.entry)} · ${i.r.rec ? "exit" : "now"} ${px(i.ltp)}` : `Entry ${px(i.entry)} · SL ${px(i.sl || fnum(i.v.LL))}`}</small></span>
       <span class="ln">${line(i)}</span>
       <span class="rt">${right}</span></div>`;
   }
@@ -327,7 +327,7 @@
       ${!i.self ? `<div class="ck-other">This trade runs on the ${esc(i.sym)} engine. Edit, exit, entry level and strike zones are on its own page.
         <a class="btn" href="${esc(i.mkt.url || "#")}" target="_self">Open ${esc(i.sym)} →</a></div>` : `
       <div class="ck-tk">${pos ? `<button class="btn" data-ck="edit" data-id="${esc(pos.id)}">Edit SL / target</button><button class="btn kill" data-ck="exit" data-id="${esc(pos.id)}">Exit at market</button>`
-        : `<button class="btn" data-ck="manual">Manual order…</button><button class="btn" data-ck="del">🗑 Delete strike</button>`}</div>
+        : `<button class="btn" data-ck="manual">Manual order…</button>${i.r.rec ? `<span class="small">From today's trade record: this strike is no longer on the watchlist.</span>` : `<button class="btn" data-ck="del">🗑 Delete strike</button>`}`}</div>
       <div class="ck-card"><div class="lbl">Entry level · ${side === "SELL" ? "SELL (CE & PE)" : side + " BUY"} <span class="note">one per side, as the engine trades</span></div>
         <div class="ck-seg2">${elOpts.map(([k, l]) => `<button class="${curEL === k ? "a" : ""}" data-elv="${side}|${k}" aria-pressed="${curEL === k}">${esc(l)}</button>`).join("")}</div>
         <div class="note">${esc(EL_RULE[curEL] || "")}</div>
@@ -386,21 +386,43 @@
   }
   // ALL (the symbol switch): every running symbol's open and closed trades in one list
   const allOn = () => typeof PLAT !== "undefined" && PLAT.all && PLAT.data;
+  // Today's trades from the saved trade record that have no row on screen (the engine restarted, the
+  // strike left the watchlist, or the market is closed) get a row of their own, so no trade goes missing.
+  const rowKey = (r) => `${parseFloat(strikeNum((r.v || {}).Strike))}|${(r.v || {}).Type}|${/BUY/.test((r.v || {}).Side || "") ? "BUY" : "SELL"}`;
+  function recordRows(rows, trades) {
+    const have = new Set((rows || []).map(rowKey)), groups = new Map();
+    for (const t of trades || []) {
+      if (t.inst === "FUT" || !t.strike) continue;                 // futures have their own watchlist (F)
+      const k = keyOf(t); if (have.has(k)) continue;
+      const g = groups.get(k) || []; g.push(t); groups.set(k, g);
+    }
+    const out = [];
+    for (const [k, ts] of groups) {
+      const open = ts.find((t) => t.status === "OPEN"), t = open || ts[ts.length - 1], buy = t.side === "BUY";
+      const status = open ? "Active (from the trade record)"
+        : /SL/.test(t.kind || "") && !/Trailing/.test(t.kind || "") ? "SL Hit" : (t.kind || "Exit");   // recInfo marks it closed
+      out.push({k: `rec|${k}`, rec: true, tag: open ? (buy ? "active_buy" : "active_sell") : "",
+        v: {Strike: t.strike, Type: t.type, Side: buy ? "🟢 BUY" : "🔴 SELL", Status: status, Entry: t.entry, SL: t.sl,
+          LTP: t.exit, Expiry: t.expiry || "", "Trading Zone": t.tf === "1H" ? "1H" : "15M", Signal: t.reason || ""}});
+    }
+    return out;
+  }
+  const withRecords = (rows, trades) => (rows || []).concat(recordRows(rows, trades));
+  const recInfo = (i) => { if (i.r.rec) { i.trade = true; i.closed = !/Active/.test(i.status); } i.stage = stageOf(i); return i; };
   function allInfos() {
     const out = [];
     for (const m of PLAT.data.markets || []) {
       if (!m.up) continue;
-      for (const r of m.rows || []) {
+      for (const r of withRecords(m.rows, m.today_trades)) {
         const rr = Object.assign({}, r, {k: `${m.symbol}|${r.k || ((r.v || {}).Strike + (r.v || {}).Type + (r.v || {}).Side)}`});
-        const i = Object.assign(rowInfo(rr), {r: rr, sym: m.label || m.symbol, mkt: m, self: !!m.self});
-        i.stage = stageOf(i); out.push(i);
+        out.push(recInfo(Object.assign(rowInfo(rr), {r: rr, sym: m.label || m.symbol, mkt: m, self: !!m.self})));
       }
     }
     return out;
   }
   window.cockpitRender = function (s) {
     infos = allOn() ? allInfos()
-      : (s.rows || []).map((r) => { const i = Object.assign(rowInfo(r), {r, self: true}); i.stage = stageOf(i); return i; });
+      : withRecords(s.rows, s.today_trades).map((r) => recInfo(Object.assign(rowInfo(r), {r, self: true})));
     document.body.classList.toggle("ck-all", !!allOn());
     if (!sel && infos.length && innerWidth >= 900) sel = (infos.find((i) => i.stage === "trade") || infos[0]).r.k;
     paintFilt(); paintList(s); paintDetail(s); paintTop(s); paintTiles(s);

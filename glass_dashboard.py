@@ -332,7 +332,8 @@ class GlassDashboard:
         booked points (from the trade file) instead of its live price."""
         try:
             d, active = self._own_trades()
-            return [{k: t.get(k) for k in ("strike", "type", "side", "tf", "pts", "status", "kind", "entry", "exit", "exit_time")}
+            return [{k: t.get(k) for k in ("id", "strike", "type", "side", "tf", "pts", "status", "kind", "reason", "entry", "sl",
+                                                 "exit", "entry_time", "exit_time", "expiry", "inst")}
                     for t in trade_report.day_trades(d, active)]
         except Exception:
             return []

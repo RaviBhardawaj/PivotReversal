@@ -110,7 +110,18 @@ def main():
         lo_i = min(range(len(bars)), key=lambda i: bars[i][3])
         print(head + f"\n   candles {bars[0][0]:%H:%M}-{bars[-1][0]:%H:%M} | day low {bars[lo_i][3]} at "
                      f"{bars[lo_i][0]:%H:%M} | high {max(b[2] for b in bars)} | last {bars[-1][4]}")
+        for b in bars[:8]:                 # the opening candles: did the entry price trade? (AJ, 28 Dec)
+            print(f"   {b[0]:%H:%M}  O {b[1]:>8}  H {b[2]:>8}  L {b[3]:>8}  C {b[4]:>8}")
         for r in had:
+            e = app._safe_float(r.get("Entry_Price"))
+            try:
+                et = datetime.strptime(f"{day} {r.get('Entry_Time')}", "%Y-%m-%d %H:%M:%S").replace(second=0)
+                eb = next((b for b in bars if b[0].replace(tzinfo=None) == et), None)
+            except Exception:
+                eb = None
+            if eb:
+                print(f"   entry candle {eb[0]:%H:%M}: L {eb[3]} H {eb[2]} -> entry {e} "
+                      f"{'TRADED in this candle' if eb[3] <= e <= eb[2] else 'did NOT trade in this candle'}")
             print(f"   already in the trade file: {r['Entry_Time']} entry {r['Entry_Price']} SL {r['SL']} "
                   f"{r['Status']} {r.get('Exit_Reason', '')} ({r.get('Order_ID', '')[:40]})")
         if had:

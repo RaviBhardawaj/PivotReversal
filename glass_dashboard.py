@@ -435,6 +435,14 @@ class GlassDashboard:
             out.append({"contract": f"{c.get('type')} {c.get('strike')}", **r})
         return {"ok": True, "results": out}
 
+    def redo_exits(self, body=None):
+        """Walk today's paper trades again with the SL kept at the LL / HH (Crude, AJ 28 Dec)."""
+        sym = (os.getenv("PIVOT_SYMBOL") or self.app.symbol_var.get() or "NIFTY").strip().upper()
+        try:
+            return {"ok": True, "results": self.m.feed.redo_exits_ll(sym)}
+        except Exception as e:
+            return {"ok": False, "error": str(e)}
+
     def stop(self):
         def run():
             self.app.stop_feed()
@@ -1086,6 +1094,7 @@ def _make_handler(dash):
                 "/api/controls": lambda: dash.set_controls(body),
                 "/api/start": dash.start,
                 "/api/catch-up": lambda: dash.catch_up(body),
+                "/api/redo-exits": lambda: dash.redo_exits(body),
                 "/api/stop": dash.stop,
                 "/api/filters": lambda: dash.set_filters(body),
                 "/api/entry-levels": lambda: dash.entry_levels(body),

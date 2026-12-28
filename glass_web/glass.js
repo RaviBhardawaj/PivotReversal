@@ -132,9 +132,9 @@ function renderOrders(o) {
   $("b-mode").classList.toggle("test", test);
   $("b-mode").title = test ? "Broker OFF: orders are simulated on live prices, nothing goes to Dhan. Click to switch the broker ON (real orders)."
     : "Broker ON: orders go to Dhan. Click to switch the broker OFF (TEST, simulated on live prices).";
-  $("test-banner").hidden = !test && !o.broker_note;
-  $("test-banner").textContent = o.broker_note ? o.broker_note
-    : "TEST MODE (broker OFF): orders run like live but are simulated on live prices. Nothing goes to Dhan.";
+  // TEST is shown by the amber BROKER OFF · TEST button alone; the banner only carries a broker problem
+  $("test-banner").hidden = !o.broker_note;
+  $("test-banner").textContent = o.broker_note || "";
   if (o.broker_note) $("o-note").textContent = o.broker_note.slice(0, 160);
 }
 

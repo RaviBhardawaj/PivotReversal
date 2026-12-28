@@ -9,12 +9,15 @@ import pandas as pd
 import tkinter as tk
 from tkinter import ttk, messagebox
 from dotenv import load_dotenv
-from SmartApi import SmartConnect
-from SmartApi.smartWebSocketV2 import SmartWebSocketV2
 import logging as _logging, logzero as _logzero
 # SmartApi logs every refused request with its full headers (API key, public IP, MAC address):
 # keep those out of the app's log. Angel's error message still reaches the app's own lines.
+# Silenced before SmartApi is imported (AJ, 28 Dec): its import looks up this Mac's IP and logs
+# "Exception while retriving IP Address" when that fails, though it then always uses fixed values
+# (its `finally` sets them), so the message never changed prices or orders.
 _logzero.loglevel(_logging.CRITICAL)
+from SmartApi import SmartConnect
+from SmartApi.smartWebSocketV2 import SmartWebSocketV2
 from datetime import datetime, date, timedelta
 from datetime import time as dt_time
 import gspread

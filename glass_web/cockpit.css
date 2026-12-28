@@ -146,7 +146,7 @@ kbd{font:600 10.5px var(--mono);border:1px solid var(--line2);border-bottom-widt
 .ck-keys button:first-child{margin-left:auto}.ck-keys button:last-child{margin-right:auto}
 .ck-keys button{display:inline-flex;flex:none;align-items:center;gap:7px;border:0;background:none;color:var(--mut);font:500 12.5px var(--ui);padding:6px 10px;border-radius:8px;cursor:pointer;white-space:nowrap}
 .ck-keys button:hover,.ck-keys button.a{background:var(--pane2);color:var(--tx)}
-.ck-drw{position:fixed;top:var(--ckh);right:0;bottom:52px;width:min(1180px,100%);z-index:42;background:#090a0d;border-left:1px solid var(--line2);box-shadow:-30px 0 80px rgba(0,0,0,.6);overflow:auto;animation:ckin .18s ease-out}
+.ck-drw{position:fixed;top:var(--ckh);right:0;bottom:52px;width:min(1440px,100%);z-index:42;background:#090a0d;border-left:1px solid var(--line2);box-shadow:-30px 0 80px rgba(0,0,0,.6);overflow:auto;animation:ckin .18s ease-out}
 .ck-drw-h{position:sticky;top:0;z-index:2;display:flex;align-items:center;gap:12px;padding:12px 18px;background:#090a0d;border-bottom:1px solid var(--line)}
 .ck-drw-h h3{margin:0 auto 0 0;font:650 16px var(--ui)}
 .ck-drw-b{padding:14px 18px 30px;display:grid;gap:14px}.ck-drw-b>*{margin-top:0!important}
@@ -212,3 +212,36 @@ body.ck .card h3{color:#c8ccd4}
 .rp-kpis .kpi>b{display:flex;flex-wrap:wrap;gap:0 10px;font-size:clamp(16px,1.5vw,21px);min-width:0}
 .rp-kpis .kpi>b span{margin-right:0}
 .rp-kpis .kpi>span,.rp-kpis .kpi>i{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+
+/* one scroll per column on a laptop: the list and the detail panel scroll on their own, the page does not
+   (no second scrollbar at the window edge); phones keep one normal page scroll */
+@media (min-width:901px){
+  body.ck{height:100vh;overflow:hidden;padding-bottom:0}
+  #ck{height:100vh;display:flex;flex-direction:column;min-height:0}
+  .ck-head{flex:none}
+  .ck-body{flex:1;min-height:0;height:auto;padding-bottom:52px}
+  .ck-list{overflow-y:auto;min-height:0;scrollbar-width:thin;scrollbar-color:#2a2f38 transparent}
+  .ck-d{position:relative;top:0;height:auto;min-height:0;overflow-y:auto;scrollbar-width:thin;scrollbar-color:#2a2f38 transparent;padding-top:0}
+}
+/* the picked row's title stays in view while its panel scrolls */
+.ck-dh{position:sticky;top:0;z-index:2;background:#090a0d;padding:16px 0 8px;margin:0}
+@media (max-width:900px){.ck-dh{background:#090a0d;padding-top:4px}}
+.ck-notes{padding:0}.ck-notes>*{margin:0 0 8px}
+/* Upcoming, Futures and Add symbol: always on screen above the list */
+.ck-tiles{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:8px;margin-bottom:12px}
+.ck-tile{display:grid;gap:2px;text-align:left;border:1px solid var(--line);background:var(--card);border-radius:12px;padding:10px 14px;cursor:pointer;color:var(--tx);min-width:0}
+.ck-tile:hover{border-color:var(--c)}
+.ck-tile span{font:600 11.5px var(--ui);color:var(--mut);display:flex;gap:6px;align-items:center}
+.ck-tile b{font:650 16px var(--ui);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.ck-tile small{font-size:11.5px;color:var(--mut);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.ck-tile.add{border-style:dashed;border-color:#3a4150}.ck-tile.add b{color:var(--c)}
+.ck-sub .ck-addsym{color:var(--c);border-color:rgba(154,174,255,.45)}
+.ck-sub{flex-wrap:wrap;padding-top:2px}
+.ck-keys .bd{font:600 10px var(--mono);font-style:normal;background:var(--c);color:#0b0d12;border-radius:6px;padding:0 5px;margin-left:2px}
+@media (max-width:900px){.ck-tiles{grid-template-columns:1fr 1fr}.ck-tile.add{grid-column:1/-1}}
+.ck-r .who .sym{display:block;font:600 10.5px var(--ui);letter-spacing:.06em;color:var(--c);margin-bottom:1px}
+.ck-other{display:grid;gap:10px;margin-top:12px;padding:14px;border:1px dashed var(--line2);border-radius:12px;color:var(--mut);font-size:12.5px}
+.ck-other .btn{justify-self:start}
+body.ck-all .ck-sel{display:none}
+body.ck-all .ck-r .pk{display:none}body.ck-all .ck-r{padding-left:18px}
+@media (max-width:900px){#ck-trades-l .lim{display:none}}

@@ -39,7 +39,7 @@
     <div class="ck-k main"><span>Day points</span><b id="ck-pts">--</b><svg id="ck-spark" viewBox="0 0 100 26" preserveAspectRatio="none" aria-hidden="true"></svg></div>
     <div class="ck-k"><span>Day P&amp;L</span><b id="ck-pnl">--</b></div>
     <div class="ck-k"><span>Open</span><b id="ck-open">--</b></div>
-    <div class="ck-k"><span>Trades</span><b id="ck-trades">--</b></div>
+    <div class="ck-k"><span id="ck-trades-l">Trades today</span><b id="ck-trades">--</b></div>
     <div class="ck-k"><span>Loss left</span><b id="ck-loss">--</b></div>
     <div class="ck-k"><span id="ck-sym">Spot</span><b id="ck-spot">--</b></div>
     <div class="ck-ctl">
@@ -50,11 +50,16 @@
       <button class="btn kill ck-stop" data-ck="stop">STOP</button>
     </div>
   </header>
-  <div class="ck-sub" id="ck-sub"></div>
+  <div class="ck-sub" id="ck-sub"><button class="btn sm ck-addsym" data-ck="addsym">＋ Add symbol</button><button class="btn sm" data-drawer="futures">Futures watchlist</button></div>
   </div>
-  <div class="ck-notes" id="ck-notes"></div>
   <div class="ck-body">
     <main class="ck-list">
+      <div class="ck-notes" id="ck-notes"></div>
+      <div class="ck-tiles" id="ck-tiles">
+        <button class="ck-tile" data-drawer="upcoming"><span>Upcoming trades</span><b id="ck-t-up">--</b><small id="ck-t-up2">setups waiting to trigger, every symbol</small></button>
+        <button class="ck-tile" data-drawer="futures"><span>Futures watchlist <i class="tag test">TEST</i></span><b id="ck-t-fu">--</b><small id="ck-t-fu2">add a future to test it</small></button>
+        <button class="ck-tile add" data-ck="addsym"><span>Symbols</span><b>＋ Add symbol</b><small>index, stock or MCX: same strategy</small></button>
+      </div>
       <div class="ck-f">
         <div class="ck-chips" id="ck-filt" role="group" aria-label="Filter: pick several"></div>
         <button class="ck-kbtn" data-drawer="cmd"><span>Search functions</span><kbd>K</kbd></button>
@@ -75,7 +80,9 @@
   // live status pills and the market switch move into the top strip (glass.js keeps updating them by id)
   for (const id of ["pill-market", "pill-feed", "o-conn", "pill-clock"]) { const e = document.getElementById(id); if (e) q("#ck-pills").appendChild(e); }
   // the symbol switch (NIFTY · CRUDE OIL · … · ALL · ＋) gets its own row under the strip, so it never pushes the strip off the page
-  const mk = document.getElementById("mkt-switch"); if (mk) q("#ck-sub").appendChild(mk);
+  const mk = document.getElementById("mkt-switch"); if (mk) q("#ck-sub").prepend(mk);
+  // the switch's own "＋" opens the Symbols drawer here (on the classic page it scrolls to the card)
+  document.addEventListener("click", (e) => { if (e.target.closest("#mkt-switch [data-plus]")) openDrawer("symbols"); }, true);
   // the header's real height (one or two rows, any zoom) places the detail panel, drawers and the report below it
   const head = q("#ck-head");
   const setH = () => document.documentElement.style.setProperty("--ckh", head.offsetHeight + "px");
@@ -84,6 +91,8 @@
 
   // ── drawers: the existing sections, moved in and back out ──
   const DRAW = {
+    upcoming: ["U", "Upcoming", ["up-card"]],
+    futures: ["F", "Futures", ["fu-card"]],
     watch: ["W", "Watchlist", ["wl-card"]],
     orders: ["O", "Orders", ["live-card", "ord-card"]],
     zones: ["Z", "Strike zones", ["sz-card"]],
@@ -122,7 +131,17 @@
   function paintKeys() {
     q("#ck-keys").innerHTML = [["cmd", "K", "Search"], ...Object.entries(DRAW).map(([k, [key, n]]) => [k, key, n]),
       ...Object.entries(ACTS).map(([k, [key, n]]) => [k, key, n])]
-      .map(([k, key, n]) => `<button data-drawer="${k}" class="${drawer === k ? "a" : ""}"><kbd>${key}</kbd>${n}</button>`).join("");
+      .map(([k, key, n]) => `<button data-drawer="${k}" class="${drawer === k ? "a" : ""}"><kbd>${key}</kbd>${n}${BADGE[k] ? `<em class="bd" id="ck-bd-${k}"></em>` : ""}</button>`).join("");
+    paintBadges();
+  }
+  // live counts on the Upcoming and Futures keys, read from their cards
+  const BADGE = {upcoming: "up-count", futures: "fu-count"};
+  function paintBadges() {
+    for (const [k, id] of Object.entries(BADGE)) {
+      const src = document.getElementById(id), b = document.getElementById("ck-bd-" + k);
+      if (!src || !b) continue;
+      const t = src.textContent.trim(); if (b.textContent !== t) b.textContent = t; b.hidden = !t || t === "0";
+    }
   }
   paintKeys();
 
@@ -138,6 +157,8 @@
     ["Start live scanner", () => document.getElementById("b-start").click()],
     ["Stop live scanner", () => document.getElementById("b-stop").click()],
     ["Place a manual order", () => { openDrawer("orders"); setTimeout(() => document.getElementById("mo-contract").focus(), 50); }],
+    ["Add a symbol", () => shell.querySelector("[data-ck=addsym]").click()],
+    ["Add a future (futures watchlist)", () => { openDrawer("futures"); setTimeout(() => { const e = document.getElementById("fu-add"); if (e) e.focus(); }, 50); }],
     ["Classic view (the old page)", () => { store.set("view", "classic"); location.reload(); }],
     ["STOP everything", () => document.getElementById("b-kill").click()],
   ];
@@ -170,6 +191,12 @@
   let infos = [], last = "";
   const dayHist = [];
 
+  // today's recorded trades (the trade file): a closed row shows its booked points, not the live price
+  const keyOf = (t) => `${parseFloat(t.strike)}|${t.type}|${t.side}`;
+  function booked(i) {
+    const ts = ((i.mkt || S || {}).today_trades || []).filter((t) => t.status === "CLOSED" && keyOf(t) === `${parseFloat(strikeNum(i.v.Strike))}|${i.v.Type}|${i.buy ? "BUY" : "SELL"}`);
+    return ts.length ? {pts: ts.reduce((a, t) => a + (Number(t.pts) || 0), 0), n: ts.length, kind: ts[0].kind} : null;
+  }
   function stageOf(i) {
     if (i.trade && !i.closed) return "trade";
     if (i.trade && i.closed) return "done";
@@ -184,7 +211,7 @@
     const has = {type: [i.v.Type], side: [i.buy ? "BUY" : "SELL"], tf: [i.is15 ? "15M" : "", i.is1h ? "1H" : ""], stage: [i.stage]};
     return Object.entries(want).every(([g, vs]) => vs.some((v) => has[g].includes(v)));
   }
-  const posOf = (i) => (((S || {}).orders || {}).positions || []).find((p) => p.can_exit && String(p.strike) === strikeNum(i.v.Strike) && p.type === i.v.Type);
+  const posOf = (i) => !i.self ? null : (((S || {}).orders || {}).positions || []).find((p) => p.can_exit && String(p.strike) === strikeNum(i.v.Strike) && p.type === i.v.Type);
 
   function line(i) {
     // SL · Entry · T1..T5 evenly spaced; the dot is the LTP, placed between its two neighbours
@@ -208,16 +235,19 @@
 
   function rowHTML(i) {
     const k = i.r.k, pos = posOf(i);
-    const right = i.stage === "trade" || i.stage === "done"
-      ? `<b class="big ${cls(i.move)}">${i.move === null ? "-" : sg(i.move)}</b><small>${pos && pos.entry ? `<span class="${cls(pos.pnl)}">${rs(pos.pnl)}</span>` : i.stage === "done" ? "closed" : "pts"}</small>`
+    const bk = i.stage === "done" ? booked(i) : null;
+    const right = i.stage === "done"
+      ? (bk ? `<b class="big ${cls(bk.pts)}">${sg(bk.pts)}</b><small>booked${bk.n > 1 ? ` · ${bk.n} trades` : ""}</small>` : `<b class="big">-</b><small>closed</small>`)
+      : i.stage === "trade"
+      ? `<b class="big ${cls(i.move)}">${i.move === null ? "-" : sg(i.move)}</b><small>${pos && pos.entry ? `<span class="${cls(pos.pnl)}">${rs(pos.pnl)}</span>` : "pts"}</small>`
       : `<b class="big">${i.gap === null ? "-" : Math.abs(i.gap).toFixed(1)}<i>%</i></b><small>to entry</small>`;
-    const st = i.stage === "trade" ? (i.hits ? `T${i.hits} hit` : (i.move || 0) >= 0 ? "In profit" : "In loss") : i.stage === "done" ? String(i.status).replace(/^[^\w]+/u, "") || "Closed"
+    const st = i.stage === "trade" ? (i.hits ? `T${i.hits} hit` : (i.move || 0) >= 0 ? "In profit" : "In loss") : i.stage === "done" ? (String(i.status).replace(/^[^\w]+/u, "").replace(/\s*Closed$/, "") || "Closed") + " · closed"
       : i.setup ? (i.v["5M State"] || "Setup forming") : i.stage === "near" ? "Near entry" : "Waiting";
     return `<div class="ck-r ${i.stage}${i.stage === "trade" && (i.move || 0) < 0 ? " loss" : ""}${k === sel ? " sel" : ""}" data-row="${esc(k)}" role="button" tabindex="0">
       <span class="pk${picked.has(k) ? " on" : ""}" data-pick="${esc(k)}" role="checkbox" aria-checked="${picked.has(k)}" aria-label="Select ${esc(strikeNum(i.v.Strike))} ${esc(i.v.Type)}"></span>
-      <span class="who"><b>${esc(strikeNum(i.v.Strike))} ${esc(i.v.Type)}</b><small><span class="tag ${i.buy ? "buy" : "sell"}">${i.buy ? "BUY" : "SELL"}</span>${i.is15 ? '<span class="tag tf">15M</span>' : ""}${i.is1h ? '<span class="tag tf">1H</span>' : ""}${i.isP ? '<span class="tag p">P</span>' : ""}<span class="exp">${esc(i.v.Expiry || "")}</span></small></span>
+      <span class="who">${i.sym ? `<span class="sym">${esc(i.sym)}</span>` : ""}<b>${esc(strikeNum(i.v.Strike))} ${esc(i.v.Type)}</b><small><span class="tag ${i.buy ? "buy" : "sell"}">${i.buy ? "BUY" : "SELL"}</span>${i.is15 ? '<span class="tag tf">15M</span>' : ""}${i.is1h ? '<span class="tag tf">1H</span>' : ""}${i.isP ? '<span class="tag p">P</span>' : ""}<span class="exp">${esc(i.v.Expiry || "")}</span></small></span>
       <span class="what"><span class="stg"><i></i>${esc(st)}</span><small title="${esc(i.v.Signal || "")}">${esc(i.v.Signal || "-")}</small>
-        <small class="nt">${i.stage === "trade" ? nextT(i) : `Entry ${px(i.entry)} · SL ${px(i.sl || fnum(i.v.LL))}`}</small></span>
+        <small class="nt">${i.stage === "trade" ? nextT(i) : i.stage === "done" ? `Entry ${px(i.entry)} · now ${px(i.ltp)}` : `Entry ${px(i.entry)} · SL ${px(i.sl || fnum(i.v.LL))}`}</small></span>
       <span class="ln">${line(i)}</span>
       <span class="rt">${right}</span></div>`;
   }
@@ -237,6 +267,7 @@
       if (!rows.length) continue;
       h += `<div class="ck-gh ${g}"><b>${n}</b><span>${sub}</span><em>${rows.length}</em></div>` + rows.map(rowHTML).join("");
     }
+    if (!h && allOn()) h = `<div class="ck-empty">No open or closed trades today on any running symbol.</div>`;
     if (!h) h = `<div class="ck-empty">${!s.feed_running ? `The live scanner is stopped. <button class="btn go" data-ck="start">▶ Start live scanner</button>` : infos.length ? "No rows match these filters." : "No strikes yet."}</div>`;
     const el = q("#ck-rows");
     if (el._h !== h) { el._h = h; el.innerHTML = h; }
@@ -277,11 +308,14 @@
     const tf = tfOf(i), zSide = v.Type === "PE" ? "PE" : "CE";
     const zones = ((PEND.sz || (s.strike_zones || {}).zones || {})[tf] || {})[zSide] || [];
     const zStrikes = ((s.strike_zones || {}).strikes || {})[tf] || {};
-    const hero = i.stage === "trade" || i.stage === "done"
-      ? `<div class="r"><span class="stg ${cls(i.move)}"><i></i>${i.stage === "done" ? "Closed" : (i.move || 0) >= 0 ? "In profit" : "In loss"}</span><b class="${cls(i.move)}">${i.move === null ? "-" : sg(i.move) + " pts"}</b>${pos && pos.entry ? `<small class="${cls(pos.pnl)}">${rs(pos.pnl)}</small>` : ""}</div>`
+    const bk = i.stage === "done" ? booked(i) : null;
+    const hero = i.stage === "done"
+      ? `<div class="r"><span class="stg"><i></i>Closed · ${esc(String(i.status).replace(/^[^\w]+/u, "").replace(/\s*Closed$/, ""))}</span><b class="${cls(bk ? bk.pts : 0)}">${bk ? sg(bk.pts) + " pts" : "-"}</b><small>booked, from today's trade record</small></div>`
+      : i.stage === "trade"
+      ? `<div class="r"><span class="stg ${cls(i.move)}"><i></i>${(i.move || 0) >= 0 ? "In profit" : "In loss"}</span><b class="${cls(i.move)}">${i.move === null ? "-" : sg(i.move) + " pts"}</b>${pos && pos.entry ? `<small class="${cls(pos.pnl)}">${rs(pos.pnl)}</small>` : ""}</div>`
       : `<div class="r"><span class="stg"><i></i>${i.stage === "near" ? "Near entry" : "Waiting"}</span><b>${i.gap === null ? "-" : Math.abs(i.gap).toFixed(1) + "%"}</b><small>to entry ${px(i.entry)}</small></div>`;
     const h = `
-      <div class="ck-dh"><div><span class="sym">${esc((s.controls || {}).symbol || "")} · ${esc(v.Expiry || "")}</span><h2>${esc(strikeNum(v.Strike))} ${esc(v.Type)} <span class="tag ${i.buy ? "buy" : "sell"}">${i.buy ? "BUY" : "SELL"}</span>${i.is15 ? '<span class="tag tf">15M</span>' : ""}${i.is1h ? '<span class="tag tf">1H</span>' : ""}</h2></div>
+      <div class="ck-dh"><div><span class="sym">${esc(i.sym || (s.controls || {}).symbol || "")} · ${esc(v.Expiry || "")}</span><h2>${esc(strikeNum(v.Strike))} ${esc(v.Type)} <span class="tag ${i.buy ? "buy" : "sell"}">${i.buy ? "BUY" : "SELL"}</span>${i.is15 ? '<span class="tag tf">15M</span>' : ""}${i.is1h ? '<span class="tag tf">1H</span>' : ""}</h2></div>
         <button class="btn icon ck-dx" data-ck="dclose" aria-label="Close">✕</button></div>
       <div class="ck-hero"><div class="l"><span>Last price</span><b>${px(i.ltp)}</b></div>${hero}</div>
       <div class="ck-big">${line(i)}</div>
@@ -290,6 +324,8 @@
       <div class="ck-why"><div><span>Signal</span><b>${esc(v.Signal || "-")}</b></div><div><span>5M state</span><b>${esc(v["5M State"] || "-")}</b></div>
         <div><span>Zone</span><b>${esc(String(v["Trading Zone"] || "-").replace(/\[[^\]]*\]\s*/g, ""))}</b></div><div><span>LL / HH</span><b>${esc(v.LL || "-")} / ${esc(v.HH || "-")}</b></div>
         <div><span>OI · Vol</span><b>${esc(v.OI || "-")} · ${esc(v.Vol || "-")}</b></div><div><span>Order</span><b>${esc(v.Order || (pos ? pos.state : "-"))}</b></div></div>
+      ${!i.self ? `<div class="ck-other">This trade runs on the ${esc(i.sym)} engine. Edit, exit, entry level and strike zones are on its own page.
+        <a class="btn" href="${esc(i.mkt.url || "#")}" target="_self">Open ${esc(i.sym)} →</a></div>` : `
       <div class="ck-tk">${pos ? `<button class="btn" data-ck="edit" data-id="${esc(pos.id)}">Edit SL / target</button><button class="btn kill" data-ck="exit" data-id="${esc(pos.id)}">Exit at market</button>`
         : `<button class="btn" data-ck="manual">Manual order…</button><button class="btn" data-ck="del">🗑 Delete strike</button>`}</div>
       <div class="ck-card"><div class="lbl">Entry level · ${side === "SELL" ? "SELL (CE & PE)" : side + " BUY"} <span class="note">one per side, as the engine trades</span></div>
@@ -297,8 +333,9 @@
         <div class="note">${esc(EL_RULE[curEL] || "")}</div>
         <div class="lbl mt">Strike zones · ${tf} ${zSide === "CE" ? "call" : "put"} buy <span class="note">pick one or more</span></div>
         <div class="ck-seg2 z">${((s.strike_zones || {}).choices || []).map((z) => `<button class="${zones.includes(z) ? "a" : ""}" data-zn="${tf}|${zSide}|${z}" aria-pressed="${zones.includes(z)}">${esc(z)}<small>${esc(zStrikes[z] || "--")}</small></button>`).join("")}</div>
-        <div class="links"><button data-drawer="zones">All strike zones →</button><button data-drawer="entry">All entry levels →</button><button data-drawer="watch">Watchlist →</button></div></div>`;
+        <div class="links"><button data-drawer="zones">All strike zones →</button><button data-drawer="entry">All entry levels →</button><button data-drawer="watch">Watchlist →</button></div></div>`}`;
     if (d._h !== h) { d._h = h; d.innerHTML = h; }
+    if (d._sel !== sel) { d._sel = sel; d.scrollTop = 0; }
   }
 
   // ── top strip ──
@@ -308,7 +345,13 @@
     return `<polyline fill="none" stroke="currentColor" stroke-width="1.6" vector-effect="non-scaling-stroke" points="${v.map((x, j) => `${(j / (v.length - 1) * 100).toFixed(1)},${(24 - (x - lo) / r * 22).toFixed(1)}`).join(" ")}"/>`;
   }
   function paintTop(s) {
-    const o = s.orders || {}, dp = s.day_points || {}, set = (id, t, c) => { const e = document.getElementById(id); if (e.textContent !== t) e.textContent = t; if (c !== undefined) e.className = c; };
+    let o = s.orders || {}, dp = s.day_points || {};
+    if (allOn()) {
+      const ms = (PLAT.data.markets || []).filter((m) => m.up), sum = (f) => ms.reduce((a, m) => a + (Number(f(m)) || 0), 0);
+      dp = {total_pts: Math.round(sum((m) => (m.day_points || {}).total_pts) * 100) / 100};
+      o = Object.assign({}, o, {pnl_rs: sum((m) => (m.orders || {}).pnl_rs), trades: sum((m) => (m.orders || {}).trades), max_trades: 0, max_loss_rs: 0});
+    }
+    const set = (id, t, c) => { const e = document.getElementById(id); if (e.textContent !== t) e.textContent = t; if (c !== undefined) e.className = c; };
     const pts = Number(dp.total_pts) || 0;
     if (dayHist[dayHist.length - 1] !== pts || dayHist.length < 2) dayHist.push(pts);
     if (dayHist.length > 240) dayHist.shift();
@@ -316,10 +359,15 @@
     const sp = q("#ck-spark"); const sh = spark(); if (sp._h !== sh) { sp._h = sh; sp.innerHTML = sh; sp.setAttribute("class", cls(pts)); }
     set("ck-pnl", o.pnl_rs === undefined ? "--" : rs(o.pnl_rs), cls(o.pnl_rs));
     set("ck-open", String(infos.filter((i) => i.stage === "trade").length));
-    set("ck-trades", `${o.trades ?? 0} / ${o.max_trades || "∞"}`);
+    // trades today; the daily limit is the broker-order limit (max trades per day in Settings)
+    set("ck-trades", String(o.trades ?? 0));
+    { const l = q("#ck-trades-l"), h = o.max_trades ? `Trades today<span class="lim"> · limit ${o.max_trades}</span>` : "Trades today"; if (l && l.innerHTML !== h) l.innerHTML = h; }
+    const tk = document.getElementById("ck-trades").parentElement;
+    tk.title = o.source === "TEST_TRADES" ? `Forward-test trades recorded today. The limit of ${o.max_trades || "-"} is for orders (Settings: max trades per day).` : `Orders today, of the ${o.max_trades || "-"} allowed per day (Settings).`;
     set("ck-loss", o.max_loss_rs ? rs(Math.max(0, o.max_loss_rs + Math.min(0, o.pnl_rs || 0))) : "no limit");
     const sp2 = s.spot || {};
-    set("ck-sym", sp2.symbol || "Spot"); set("ck-spot", sp2.price ? Number(sp2.price).toLocaleString("en-IN", {minimumFractionDigits: 2}) : "--");
+    if (allOn()) { const ms = (PLAT.data.markets || []).filter((m) => m.enabled); set("ck-sym", "All symbols"); set("ck-spot", `${ms.filter((m) => m.up).length} of ${ms.length} running`); }
+    else { set("ck-sym", sp2.symbol || "Spot"); set("ck-spot", sp2.price ? Number(sp2.price).toLocaleString("en-IN", {minimumFractionDigits: 2}) : "--"); }
     const test = !!o.test_mode;
     shell.querySelectorAll(".ck-seg button").forEach((b) => b.classList.toggle("a", (b.dataset.ck === "test") === test));
     shell.querySelector(".ck-seg").classList.toggle("t", test);
@@ -328,10 +376,34 @@
     au.lastElementChild.textContent = o.auto ? "Auto-trade on" : "Auto-trade off"; au.title = au.lastElementChild.textContent;
   }
 
+  function paintTiles(s) {
+    const set = (id, t) => { const e = document.getElementById(id); if (e && e.textContent !== t) e.textContent = t; };
+    const up = document.getElementById("up-count"), fu = document.getElementById("fu-count");
+    set("ck-t-up", up ? `${up.textContent.trim() || 0} setups` : "--");
+    set("ck-t-fu", fu ? `${fu.textContent.trim() || 0} watched` : "--");
+    const fs = document.getElementById("fu-summary"); if (fs) set("ck-t-fu2", (fs.textContent.match(/today[^·]*·[^·]*/) || ["add a future to test it"])[0].trim());
+    paintBadges();
+  }
+  // ALL (the symbol switch): every running symbol's open and closed trades in one list
+  const allOn = () => typeof PLAT !== "undefined" && PLAT.all && PLAT.data;
+  function allInfos() {
+    const out = [];
+    for (const m of PLAT.data.markets || []) {
+      if (!m.up) continue;
+      for (const r of m.rows || []) {
+        const rr = Object.assign({}, r, {k: `${m.symbol}|${r.k || ((r.v || {}).Strike + (r.v || {}).Type + (r.v || {}).Side)}`});
+        const i = Object.assign(rowInfo(rr), {r: rr, sym: m.label || m.symbol, mkt: m, self: !!m.self});
+        i.stage = stageOf(i); out.push(i);
+      }
+    }
+    return out;
+  }
   window.cockpitRender = function (s) {
-    infos = (s.rows || []).map((r) => { const i = Object.assign(rowInfo(r), {r}); i.stage = stageOf(i); return i; });
+    infos = allOn() ? allInfos()
+      : (s.rows || []).map((r) => { const i = Object.assign(rowInfo(r), {r, self: true}); i.stage = stageOf(i); return i; });
+    document.body.classList.toggle("ck-all", !!allOn());
     if (!sel && infos.length && innerWidth >= 900) sel = (infos.find((i) => i.stage === "trade") || infos[0]).r.k;
-    paintFilt(); paintList(s); paintDetail(s); paintTop(s);
+    paintFilt(); paintList(s); paintDetail(s); paintTop(s); paintTiles(s);
   };
   window.addEventListener("pending-change", () => { if (S) paintDetail(S); });
 
@@ -375,6 +447,12 @@
       if (k === "stop") document.getElementById("b-kill").click();
       if (k === "start") document.getElementById("b-start").click();
       if (k === "drwclose") closeDrawer();
+      if (k === "addsym") {
+        openDrawer("symbols");
+        const inp = document.getElementById("pl-add");
+        if (inp && !document.getElementById("pl-add-row").hidden) setTimeout(() => inp.focus(), 50);
+        else toast("Symbols are added on the NIFTY dashboard (127.0.0.1:8780)");
+      }
       if (k === "dclose") { q("#ck-d").classList.remove("open"); }
       if (k === "edit" || k === "exit") { const x = document.querySelector(`#po-body [data-${k}="${CSS.escape(b.dataset.id)}"]`); if (x) x.click(); }
       if (k === "del") { const it = rowItem(sel); if (it) deleteItems([it], `${it.strike} ${it.type} ${it.expiry}`); }
@@ -393,6 +471,8 @@
   });
   shell.addEventListener("keydown", (e) => { if ((e.key === "Enter" || e.key === " ") && e.target.matches("[data-row]")) { e.preventDefault(); e.target.click(); } });
   document.addEventListener("keydown", (e) => {
+    // Esc closes the drawer even while typing in it (the open dialogs close themselves first)
+    if (e.key === "Escape" && drawer && !document.querySelector(".modal:not([hidden])") && !(q("#ck-cmd") && !q("#ck-cmd").hidden)) { closeDrawer(); e.target.blur && e.target.blur(); return; }
     if (/INPUT|SELECT|TEXTAREA/.test(e.target.tagName) || e.metaKey || e.ctrlKey || e.altKey) return;
     if (document.querySelector(".modal:not([hidden])") || (q("#ck-cmd") && !q("#ck-cmd").hidden)) return;
     if (e.key === "Escape") { if (drawer) closeDrawer(); else q("#ck-d").classList.remove("open"); return; }

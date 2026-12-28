@@ -323,8 +323,19 @@ class GlassDashboard:
             "notes": notes,
             "highlights": self.insights.get_highlights() if getattr(self, "insights", None) else {},
             "day_points": self.day_points(),
+            "today_trades": self.today_trades(),
         })
         return snap
+
+    def today_trades(self):
+        """Today's recorded trades of this engine, short form, so the cockpit shows a closed row's
+        booked points (from the trade file) instead of its live price."""
+        try:
+            d, active = self._own_trades()
+            return [{k: t.get(k) for k in ("strike", "type", "side", "tf", "pts", "status", "kind", "entry", "exit", "exit_time")}
+                    for t in trade_report.day_trades(d, active)]
+        except Exception:
+            return []
 
     def _test_figures(self, orders, eng, sym, exch):
         """TEST mode (broker OFF) with no simulated order today: the top boxes show today's
@@ -599,7 +610,7 @@ class GlassDashboard:
                 "orders": {k: o.get(k) for k in ("trades", "open", "pnl_rs", "source", "max_trades")},
                 "entry_levels": st.get("entry_levels") or {}, "day_points": st.get("day_points") or {},
                 "spot": {"symbol": sp.get("symbol", ""), "price": sp.get("price", 0), "zone": sp.get("zone", "")},
-                "rows": rows}
+                "rows": rows, "today_trades": st.get("today_trades") or []}
 
     def platform_state(self):
         """Every market of the platform with its live trades, mode and day points, for the ALL view

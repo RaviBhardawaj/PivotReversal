@@ -219,6 +219,12 @@ def summarize(trades):
 def day_points(data_dir, active=None, today=None):
     """Today's points for one engine (its own folder): closed + running, read from the trade file,
     so it survives restarts and never counts a redone exit twice."""
+    s = summarize(day_trades(data_dir, active, today))
+    return {k: s[k] for k in ("closed", "open", "wins", "losses", "closed_pts", "running_pts", "total_pts")}
+
+
+def day_trades(data_dir, active=None, today=None):
+    """Today's trades of one engine (open ones first, then closed), as _norm rows."""
     today = today or datetime.now().strftime("%Y-%m-%d")
     base = os.path.abspath(data_dir)
     out = []
@@ -237,8 +243,7 @@ def day_points(data_dir, active=None, today=None):
     for tid, r in rows.items():
         if tid not in open_ids and str(r.get("Status") or "").strip().upper() == "CLOSED":
             out.append(_norm(r, "CLOSED", "", False))
-    s = summarize(out)
-    return {k: s[k] for k in ("closed", "open", "wins", "losses", "closed_pts", "running_pts", "total_pts")}
+    return out
 
 
 def _group(trades, key):

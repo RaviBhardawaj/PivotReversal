@@ -420,7 +420,7 @@ def build_report(day, symbol, expiry, trades_rows, alerts_rows, index_ohlc, prev
     }
 
 
-def report_markdown(rep, ai_review=None):
+def report_markdown(rep):
     s, ix = rep["summary"], rep["index"]
     L = [f"# Daily report: {rep['symbol']} {rep['date']}", "",
          f"Expiry {rep['expiry']}. Net **{s['net_pts']:+.1f} pts** from {s['closed']} closed trades "
@@ -446,23 +446,15 @@ def report_markdown(rep, ai_review=None):
         L += [f"- {e['time']} {e['strike']} {e['type']} ({e.get('moneyness', '')}): "
               f"{'rejected at' if e['kind'] == 'REJECT_P' else 'held'} P {e['p']:.2f}, 5m close {e['close_5m']:.2f}"
               for e in rep["p_events"] if e.get("moneyness") in ("ATM", "NITM")][:30] + [""]
-    if ai_review:
-        L += ["## AI review (Claude)", "", ai_review.get("summary", ""), ""]
-        for h, k in (("What worked", "worked"), ("What failed", "failed"), ("Rules to test (not switched on)", "rules_to_test"),
-                     ("Next session watch", "next_session_watch")):
-            if ai_review.get(k):
-                L += [f"**{h}**", ""] + [f"- {x}" for x in ai_review[k]] + [""]
     return "\n".join(L)
 
 
-def write_report(rep, ai_review=None, folder=None):
+def write_report(rep, folder=None):
     folder = folder or REPORT_DIR
     os.makedirs(folder, exist_ok=True)
     base = os.path.join(folder, f"daily_{rep['date']}")
     data = dict(rep)
-    if ai_review:
-        data["ai_review"] = ai_review
-    for path, text in ((base + ".json", json.dumps(data, indent=2, default=str)), (base + ".md", report_markdown(rep, ai_review))):
+    for path, text in ((base + ".json", json.dumps(data, indent=2, default=str)), (base + ".md", report_markdown(rep))):
         tmp = path + ".tmp"
         with open(tmp, "w") as f:
             f.write(text)

@@ -92,6 +92,23 @@ renderUnderlying = function (s) {
   $("u-dir").className = "mono";
 };
 
+// ALL: the top boxes add up every running symbol (each in its own mode: TEST trades or LIVE orders)
+const _renderOrders = renderOrders;
+renderOrders = function (o) {
+  _renderOrders(o);
+  if (!PLAT.all || !PLAT.data) return;
+  const ms = (PLAT.data.markets || []).filter((m) => m.enabled && m.up && m.orders);
+  if (!ms.length) return;
+  let pnl = 0, trades = 0, open = 0;
+  for (const m of ms) { pnl += Number(m.orders.pnl_rs) || 0; trades += Number(m.orders.trades) || 0; open += Number(m.orders.open) || 0; }
+  const test = ms.filter((m) => m.test_mode).length;
+  $("o-pnl").textContent = (pnl < 0 ? "-₹" : "₹") + Math.abs(pnl).toLocaleString("en-IN", {maximumFractionDigits: 0});
+  $("o-pnl").className = "mono " + (pnl > 0 ? "up" : pnl < 0 ? "dn" : "");
+  $("o-title").textContent = `All symbols · ${test} TEST · ${ms.length - test} LIVE`;
+  $("o-trades").textContent = `${trades}`;
+  $("o-open").textContent = open;
+};
+
 // ── Symbols card ──
 const levelTxt = (v) => (!v || v === "OFF") ? "Off" : String(v).replace("S1S2", "S1 → S2");
 function renderSymbolsCard() {

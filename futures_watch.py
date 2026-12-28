@@ -4,7 +4,7 @@ The futures you add on the dashboard (index, stock or MCX futures) are traded in
 pivot reversal strategy as the options, on each future's own price: its daily Fibonacci pivots
 (P, S1-S3, R1-R3 from the previous session's candle), BUY after a sweep and reclaim of the BUY
 level (SL = LL), SELL after a sweep and rejection of the SELL level (SL = HH), targets up / down the
-pivot ladder, the 5-lot exit and the square-off 30 minutes before the close. Nothing is sent to Dhan.
+pivot ladder, the 5-lot exit and its square-off 5 minutes before the close. Nothing is sent to Dhan.
 
 All futures run in ONE light process (futures_lab.py) on the shared Dhan feed: one price per
 future, no option chain, no order engine. Its files are under futures_lab/:

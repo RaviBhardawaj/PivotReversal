@@ -79,7 +79,7 @@
     <h3>Futures watchlist <span class="tag test">TEST</span> <span class="count mono" id="fu-count">0</span></h3>
     <span class="small" id="fu-summary"></span>
   </div>
-  <div class="small">The same strategy on each future's own price: its daily pivots from the previous session, BUY after a sweep and reclaim of the BUY level (SL = LL), SELL after a sweep and rejection of the SELL level (SL = HH), targets up or down the pivot ladder, square-off 30 minutes before the close. Test trades only: nothing is sent to Dhan. Index, stock and MCX futures; the near month, the next month from its expiry day.</div>
+  <div class="small">The same strategy on each future's own price: its daily pivots from the previous session, BUY after a sweep and reclaim of the BUY level (SL = LL), SELL after a sweep and rejection of the SELL level (SL = HH), targets up or down the pivot ladder, the 5-lot exit (one lot at each of T1-T4, the last lot's SL at T1 after T4), square-off 5 minutes before the close. Test trades only: nothing is sent to Dhan. Index, stock and MCX futures; the near month, the next month from its expiry day.</div>
   <div class="row mt fu-bar">
     <input id="fu-add" placeholder="Add a future: NIFTY, BANKNIFTY, SENSEX, CRUDEOIL, GOLD, RELIANCE …" style="max-width:380px" aria-label="Add a future">
     <button class="btn go sm" id="fu-addb">Add</button>

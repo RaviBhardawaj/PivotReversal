@@ -127,8 +127,9 @@ strategy on its own price, as paper trades only (nothing is sent to Dhan):
 - The option rule's near-touch percentages (sweep within 1%, retest 1.5%, entry 1%) are taken as a share of
   yesterday's range instead of the price, because 1% of a future's price is most of its day (`bands` in
   `futures_lab/watchlist.json`: `RANGE` default, `PRICE` = the percentages as they are).
-- Exits as the options' paper trades (SL, T1-T5, 5-lot exit from 29 Dec, one re-entry after an SL), square-off 30 minutes
-  before the future's own close (NSE 15:00, MCX 30 minutes before its close). Near month; from its expiry day the next month.
+- Exits as the options' paper trades (SL, T1-T5, one re-entry after an SL). From 29 Dec the 5-lot exit: one lot at each of
+  T1-T4, the last lot's SL moves to T1 after T4, anything open closes 5 minutes before the future's own close (NSE 15:25,
+  MCX 5 minutes before its close). BUY (S1) and SELL (R1) are both on for a new future. Near month; from its expiry day the next month.
 - All futures run in one light process (`futures_lab.py`, started by the dashboard while the list has a future) on the
   shared Dhan socket and login. Trades: `futures_lab/<SYMBOL>/forward_test_trades.csv`, in 📊 Report (Trades: Futures).
 - Try it without the market: `PIVOT_FUTURES_DIR=/tmp/fut_demo python3 tests/run_futures_demo.py` next to

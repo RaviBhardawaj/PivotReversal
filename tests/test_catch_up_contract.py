@@ -76,7 +76,7 @@ flat = [bar(9 + i // 60, i % 60, 260, 262, 258, 261) for i in range(0, 90)]
 fb = lambda s, e, k, o, d, tok, ex: up if k == 7550 else flat
 # not on the watchlist, no levels in the app: levels given by hand (P + S1)
 r = f.catch_up_contract("CRUDEOIL", "CE", 7550, EXP, levels={"P": P, "S1": S1}, now=NOW, fetch_bars=fb)
-check(r["result"] == "added" and abs(r["trade"]["Entry_Price"] - round(S1, 2)) < 0.6, f"7550 CE caught up by hand: {r}")
+check(r["result"] == "added" and round(S1, 2) - 0.05 <= r["trade"]["Entry_Price"] <= S1 * 1.01 + 0.05, f"7550 CE caught up by hand: {r}")
 check(str(f.forward_tracker.active_trades and [t for t in f.forward_tracker.get_active_trades() if int(float(t["Strike"])) == 7550][0].get("Order_ID")).startswith("CAUGHT UP"), "marked CAUGHT UP")
 check(not orders, "no broker order")
 r2 = f.catch_up_contract("CRUDEOIL", "CE", 7550, EXP, levels={"P": P, "S1": S1}, now=NOW, fetch_bars=fb)

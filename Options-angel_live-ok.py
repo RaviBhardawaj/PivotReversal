@@ -788,6 +788,7 @@ class StrategyStrikeState:
         self.trigger_level = "S2"             # "S1", "S2", "R1", "R2"
         self.trade_status  = "Waiting"        # Waiting, Active, Target 1 Hit, Target 2 Hit, Target 3 Hit, Target 4 Hit, SL Hit
         self.ll            = 0.0              # Liquidity Low locked during sweep (used as BUY SL)
+        self.touch_px      = 0.0              # live tick at / under the BUY level in this setup (fast reclaim)
         self.hh            = 0.0              # Liquidity High locked during sweep (used as SELL SL)
         self.day_low       = 0.0              # Running day low of the option (for LL display column)
         self.day_high      = 0.0              # Running day high of the option (for HH display column)
@@ -878,6 +879,7 @@ class StrategyStrikeState:
             return
         self.state = "WAITING"
         self.ll = self.hh = 0.0
+        self.touch_px = 0.0
         self.retest_done = False
         self.retest_low = self.retest_high = 0.0
         self.conf_high = self.conf_low = 0.0
@@ -886,7 +888,7 @@ class StrategyStrikeState:
         self.frozen_r1 = self.frozen_r2 = self.frozen_r3 = 0.0
         self.frozen_pivots = {}
 
-    def unconfirm_buy(self):
+    def unconfirm_buy(self, quiet: bool = False):
         """Undo a BUY confirmation that was never recorded as a trade: keep the setup (LL,
         confirmation high, retest) and wait for the next break / return to the entry."""
         self.state         = "TRADING_IN_FAVOR_BUY"
@@ -896,6 +898,8 @@ class StrategyStrikeState:
         self.entry_time    = ""
         self.targets       = []
         self.signal        = f"★ {self.opt_type} BUY not recorded — still watching the break above {self.conf_high:.2f}"
+        if quiet:
+            return
         print(f"[S2 SKIP] {self.opt_type} {self.strike} {self.expiry}: confirmed BUY was not recorded "
               f"(not a 15M/1H strike, outside the zone, or the tracker refused it) — watching again")
 
@@ -1039,6 +1043,7 @@ class StrategyStrikeState:
                     self.state         = f"SWEEP_{'S1' if use_s1 else 'S2'}"
                     self.trigger_level = "S1" if use_s1 else "S2"
                     self.ll            = round(ltp, 2)
+                    self.touch_px      = round(ltp, 2) if ltp <= sup_lvl + 0.05 else 0.0
                     self.trade_status  = "Waiting"
                     self.sl = self.entry_price = self.entry_sl = 0.0
                     self.retest_done   = False
@@ -1183,6 +1188,12 @@ class StrategyStrikeState:
             # Step 1: Sweep / Approach below Support (Records NEW LL)
             cur_sweep_low = c["low"] if (c.get("low", 0) > 0 and c["low"] < ltp) else ltp
             if ltp < fs_sup or (self.state == "WAITING" and (cur_sweep_low <= sup_thresh or ltp <= sup_thresh * 1.01)):
+                if self.state == "WAITING":
+                    self.touch_px = 0.0          # a new setup: only its own ticks count as a touch
+                if ltp <= fs_sup + 0.05:
+                    # a live tick at / under the level in this setup (AJ, 29 Dec: 25500 CE): the fast
+                    # reclaim needs this, never an older low of the day or of the 5M candle
+                    self.touch_px = round(ltp, 2)
                 self.state         = f"SWEEP_{active_lvl}"
                 self.trigger_level = active_lvl
                 sweep_ll = round(min(cur_sweep_low, ltp), 2)
@@ -1203,6 +1214,10 @@ class StrategyStrikeState:
 
             # Step 2: Support Reclaimed — Await Candle Close Confirmation
             elif (self.state == f"SWEEP_{active_lvl}" or (self.state == "WAITING" and valid_low < sup_thresh and ltp < r1)) and ltp >= fs_sup:
+                if self.state == "WAITING":
+                    # set up from the day's earlier low, with no tick at the level in this setup:
+                    # not a fresh touch, so no fast buy (the 5M confirmation candle and retest apply)
+                    self.touch_px = 0.0
                 self.state         = f"RECLAIM_{active_lvl}"
                 self.trigger_level = active_lvl
                 if self.ll == 0:
@@ -1210,7 +1225,7 @@ class StrategyStrikeState:
                 if self.sweep_bucket < 0:
                     self.sweep_bucket = c["bucket"]
                 self.signal = f"★ {self.opt_type} RECLAIM {active_lvl} — Awaiting Bullish Candle Close"
-                if FAST_RECLAIM_BUY and 0 < self.ll <= fs_sup + 0.05:
+                if FAST_RECLAIM_BUY and 0 < self.ll <= fs_sup + 0.05 and getattr(self, "touch_px", 0.0) > 0:
                     # Fast reclaim (AJ, 21 Dec): price touched the level and trades back above it ->
                     # buy right away near the level. No waiting for the 5M candle close, no buying
                     # at its high. Entry price = the level; the buy fires on the next tick above
@@ -5130,6 +5145,33 @@ ABOVE_ENTRY_TOUCH_EXCHANGES = {"NFO", "BFO", "MCX"}
 ABOVE_ENTRY_NOTE = "ADDED ABOVE ENTRY at START {t} (no sweep today, SL at the LL, no broker order)"
 
 
+def replay_buy_fire(st, bars, piv):
+    """Replay 1-minute candles (t, o, h, l, c) through a BUY StrategyStrikeState as the live feed
+    would: green candle o, l, h, c; red o, h, l, c. A confirmed BUY counts only where the live loop
+    would record it (buy_entry_ok: inside the entry band / chase room, below T1; price inside the
+    S2 - R2 zone); otherwise the setup keeps waiting, as live. Returns (bar index, price that
+    traded when it fired, state steps) or (None, 0.0, steps). (AJ, 29 Dec: 25500 CE.)"""
+    dh = dl = 0.0
+    steps, last = [], st.state
+    for i, (t, o, h, l, c) in enumerate(bars):
+        dh = max(dh, h)
+        dl = l if not dl else min(dl, l)
+        for px in ((o, l, h, c) if c >= o else (o, h, l, c)):
+            st.update_tick(px, piv, t, opt_high=dh, opt_low=dl)
+            if st.state != last:
+                steps.append(f"{t:%H:%M} {px} {st.state}")
+                last = st.state
+            if st.state == "CONFIRMED_BUY":
+                fp = getattr(st, "frozen_pivots", None) or piv
+                in_zone = (_safe_float(fp.get("S2", 0)) * 0.95 <= px <= _safe_float(fp.get("R2", 0)) * 1.05) \
+                    if _safe_float(fp.get("R2", 0)) > 0 else True
+                if in_zone and buy_entry_ok(px, st.entry_price, st.sl, st.targets[0] if st.targets else 0.0):
+                    return i, round(px, 2), steps
+                st.unconfirm_buy(quiet=True)       # not where the live loop buys: keep watching
+                last = st.state
+    return None, 0.0, steps
+
+
 def post_entry_extreme(tracker, st, action: str, symbol: str, opt_type: str, strike, expiry) -> float:
     """HH (BUY) / LL (SELL) of a strike's trade AFTER its entry: the open trade's Trade_High /
     Trade_Low, else the strategy state's post-entry high / low. 0 when no trade was entered."""
@@ -7044,19 +7086,7 @@ class FeedEngine:
                 else:
                     continue
             st = StrategyStrikeState(opt, stk, expiry=exp, mode="BUY")
-            dh = dl = 0.0
-            fire_i, fire_px = None, 0.0
-            for i, (t, o, h, l, c) in enumerate(bars):
-                dh = max(dh, h)
-                dl = l if not dl else min(dl, l)
-                for px in ((o, l, h, c) if c >= o else (o, h, l, c)):
-                    st.update_tick(px, piv, t, opt_high=dh, opt_low=dl)
-                    if st.state == "CONFIRMED_BUY":
-                        fire_px = px
-                        break
-                if st.state == "CONFIRMED_BUY":
-                    fire_i = i
-                    break
+            fire_i, fire_px, _ = replay_buy_fire(st, bars, piv)
             note = CATCH_UP_NOTE
             if fire_i is None or not st.targets:
                 catch_up_log(f"[CATCH-UP] {opt} {stk} {exp}: no setup fired in the candles "
@@ -7084,7 +7114,7 @@ class FeedEngine:
                 st.trigger_level = f"{lvl} (above entry)"
             else:
                 t_fire = bars[fire_i][0]
-                entry = round(st.entry_price or fire_px, 2)
+                entry = round(fire_px or st.entry_price, 2)    # the price that traded when it fired
                 tg = (list(st.targets) + [0.0] * 5)[:5]
                 sl_px = st.entry_sl or st.sl
             if t_fire.time() >= eod_square_off_time():
@@ -7166,28 +7196,13 @@ class FeedEngine:
             return {"result": "skip", "why": f"the 1-min candles start at {bars[0][0]:%H:%M}, not at the open "
                                              f"{hhmm(o_t)} (the morning is missing): not replayed"}
         st = StrategyStrikeState(opt, stk, expiry=exp, mode="BUY")
-        dh = dl = 0.0
-        fire_i, fire_px, steps, last = None, 0.0, [], st.state
-        for i, (t, o, h, l, c) in enumerate(bars):
-            dh = max(dh, h)
-            dl = l if not dl else min(dl, l)
-            for px in ((o, l, h, c) if c >= o else (o, h, l, c)):
-                st.update_tick(px, piv, t, opt_high=dh, opt_low=dl)
-                if st.state != last:
-                    steps.append(f"{t:%H:%M} {px} {st.state}")
-                    last = st.state
-                if st.state == "CONFIRMED_BUY":
-                    fire_px = px
-                    break
-            if st.state == "CONFIRMED_BUY":
-                fire_i = i
-                break
+        fire_i, fire_px, steps = replay_buy_fire(st, bars, piv)
         if fire_i is None or not st.targets:
             return {"result": "none", "steps": steps[-12:],
                     "why": f"no setup fired {bars[0][0]:%H:%M}-{bars[-1][0]:%H:%M} (day low {min(b[3] for b in bars)}, "
                            f"S1 {piv.get('S1')}, S2 {piv.get('S2')}; ends {st.state}: {str(st.signal)[:120]})"}
         t_fire = bars[fire_i][0]
-        entry = round(st.entry_price or fire_px, 2)
+        entry = round(fire_px or st.entry_price, 2)    # the price that traded when it fired
         tg = (list(st.targets) + [0.0] * 5)[:5]
         sl_px = st.entry_sl or st.sl
         trade = tracker.log_entry(symbol, opt, stk, "BUY", entry, sl_px, *tg, opt_piv=piv,

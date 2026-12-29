@@ -86,5 +86,17 @@ assert st.state!="CONFIRMED_BUY" and st.trigger_level!="S3", (st.state,st.trigge
 st=run(PIV,down+[(at(10,30),53.8),(at(10,30,5),54.0)],ot="CE")
 assert st.state=="CONFIRMED_BUY" and st.trigger_level=="S2" and st.entry_price==S2c and st.sl==23.5, (st.state,st.trigger_level,st.entry_price,st.sl)
 print("6 25800 CE: no buy at S3 24.02; buys back above S2 @ %.2f SL %.2f: OK"%(st.entry_price,st.sl))
+
+# 7. 25500 CE, 29 Dec: the strike starts watching (START / a reset) while price is already above S2;
+#    the day's earlier low under S2 is not a fresh touch -> no fast buy on the next tick above S2.
+#    A real tick at S2 afterwards still gives the fast buy.
+st=app.StrategyStrikeState("CE",25800,expiry="17NOV2026",mode="BUY")
+for ts,p in [(at(10,31),54.2),(at(10,31,5),54.4),(at(10,31,10),54.6)]:
+    FakeDT.v=ts; st.update_tick(p,PIV,ts,opt_high=70.0,opt_low=50.0)
+assert st.state!="CONFIRMED_BUY" and st.state!="TRADING_IN_FAVOR_BUY", (st.state,st.signal)
+for ts,p in [(at(10,33),53.6),(at(10,33,5),53.8),(at(10,33,10),54.0)]:
+    FakeDT.v=ts; st.update_tick(p,PIV,ts,opt_high=70.0,opt_low=50.0)
+assert st.state=="CONFIRMED_BUY" and st.entry_price==S2c, (st.state,st.entry_price,st.signal)
+print("7 25500 CE case: old low under S2 is no touch; a real tick at S2 then buys: OK")
 app.set_entry_levels({"CE": "S1S2", "PE": "S1S2", "SELL": "R2"}, save=False)
 print("FAST RECLAIM TESTS PASSED")

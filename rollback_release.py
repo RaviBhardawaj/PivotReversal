@@ -34,7 +34,17 @@ def fetch_old():
         return os.environ["ROLLBACK_SRC"]
     d = tempfile.mkdtemp(prefix="pivot_old_")
     arc = os.path.join(d, "old.tar.gz")
-    urllib.request.urlretrieve(URL, arc)
+    try:
+        urllib.request.urlretrieve(URL, arc)
+    except Exception:
+        # private repository: the GitHub login of the GitHub CLI (gh auth login, kept in the Keychain)
+        tok = subprocess.run(["gh", "auth", "token"], capture_output=True, text=True).stdout.strip()
+        if not tok:
+            raise
+        req = urllib.request.Request(f"https://api.github.com/repos/RaviBhardawaj/PivotReversal/tarball/{OLD}",
+                                     headers={"Authorization": f"Bearer {tok}"})
+        with urllib.request.urlopen(req) as r, open(arc, "wb") as f:
+            f.write(r.read())
     src = os.path.join(d, "src")
     with tarfile.open(arc) as t:
         top = t.getmembers()[0].name.split("/")[0]

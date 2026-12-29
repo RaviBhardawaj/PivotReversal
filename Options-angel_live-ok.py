@@ -4496,15 +4496,125 @@ def get_gspread_client():
 class Session:
     obj=auth_token=feed_token=scrip_df=None
 
+    # One Angel One login for every engine on this computer (29 Dec): NIFTY, Crude, SENSEX ... each
+    # used to log in at start, and that many logins in a row made Angel refuse the key or the
+    # sockets. The first login is saved in .angel_session.json (next to .env, never on GitHub);
+    # the other engines use it. A login after a refused session uses a newer saved one if another
+    # engine already logged in again, else logs in itself and saves it for the others.
+    SHARED_FILE = os.path.join(BASE_DIR, ".angel_session.json")
+    SHARED_MAX_AGE_S = 8 * 3600
+    _jwt = None
+
+    @classmethod
+    def _read_shared(cls):
+        try:
+            with open(cls.SHARED_FILE) as f:
+                d = json.load(f)
+        except Exception:
+            return None
+        saved = float(d.get("saved_at") or 0)
+        if (d.get("client_id") != CLIENT_ID or d.get("api_key_tail") != str(API_KEY or "")[-4:]
+                or not d.get("jwt") or time.time() - saved > cls.SHARED_MAX_AGE_S
+                or datetime.fromtimestamp(saved).date() != datetime.now().date()):
+            return None
+        return d
+
+    @classmethod
+    def _adopt_shared(cls):
+        """Use the session another engine saved, when it is today's, for this account, and Angel
+        still accepts it (one profile call). True when it is in use."""
+        d = cls._read_shared()
+        if not d or d["jwt"] == cls._jwt:
+            return False                 # nothing saved, or it is the session that was just refused
+        try:
+            obj = SmartConnect(api_key=API_KEY)
+            obj.setAccessToken(d["jwt"])
+            obj.setRefreshToken(d.get("refresh") or "")
+            obj.setFeedToken(d.get("feed") or "")
+            obj.setUserId(CLIENT_ID)
+            r = obj.getProfile(d.get("refresh") or "")
+            if not (isinstance(r, dict) and r.get("status")):
+                return False
+        except Exception:
+            return False
+        cls.obj, cls._jwt = obj, d["jwt"]
+        cls.auth_token, cls.feed_token = "Bearer " + d["jwt"], d.get("feed")
+        print("   Angel One: using the login another engine on this computer made")
+        return True
+
+    @classmethod
+    def _save_shared(cls, refresh):
+        try:
+            tmp = cls.SHARED_FILE + ".tmp"
+            fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+            with os.fdopen(fd, "w") as f:
+                json.dump({"jwt": cls._jwt, "refresh": refresh, "feed": cls.feed_token, "client_id": CLIENT_ID,
+                           "api_key_tail": str(API_KEY or "")[-4:], "saved_at": time.time()}, f)
+            os.replace(tmp, cls.SHARED_FILE)
+        except Exception as e:
+            print(f"   Angel One session not saved for the other engines ({e})")
+
+    # A refused login (wrong key, AG8004, Angel down) is kept for every engine for 5 minutes, so
+    # NIFTY, Crude, SENSEX ... don't each try again and again: Angel is asked at most once per
+    # 5 minutes for the whole computer, and the app goes on with Dhan meanwhile. A changed API key
+    # in .env (and a restart) is tried at once.
+    REFUSED_FILE = os.path.join(BASE_DIR, ".angel_refused.json")
+    REFUSED_PAUSE_S = 300
+
+    @classmethod
+    def _refused_recently(cls):
+        try:
+            with open(cls.REFUSED_FILE) as f:
+                d = json.load(f)
+        except Exception:
+            return None
+        left = cls.REFUSED_PAUSE_S - (time.time() - float(d.get("at") or 0))
+        if left <= 0 or d.get("client_id") != CLIENT_ID or d.get("api_key_tail") != str(API_KEY or "")[-4:]:
+            return None
+        return int(left), str(d.get("why") or "")
+
+    @classmethod
+    def _note_refused(cls, why):
+        try:
+            tmp = cls.REFUSED_FILE + ".tmp"
+            with open(tmp, "w") as f:
+                json.dump({"at": time.time(), "why": str(why)[:200], "client_id": CLIENT_ID,
+                           "api_key_tail": str(API_KEY or "")[-4:]}, f)
+            os.replace(tmp, cls.REFUSED_FILE)
+        except Exception:
+            pass
+
     @classmethod
     def login(cls):
+        shared = os.getenv("ANGEL_SHARED_LOGIN", "1") != "0"
+        if shared and cls._adopt_shared():
+            return
+        if shared:
+            r = cls._refused_recently()
+            if r:
+                raise Exception(f"Angel One refused the login {cls.REFUSED_PAUSE_S - r[0]} s ago ({r[1]}); "
+                                f"next try in {r[0]} s (Dhan carries on)")
         from clock_sync import totp_now   # TOTP for the broker's time, even when the PC clock is off
-        totp=totp_now(TOTP_SECRET)
-        cls.obj=SmartConnect(api_key=API_KEY)
-        s=cls.obj.generateSession(CLIENT_ID,MPIN,totp)
-        if not s["status"]: raise Exception(s["message"])
+        try:
+            totp=totp_now(TOTP_SECRET)
+            cls.obj=SmartConnect(api_key=API_KEY)
+            s=cls.obj.generateSession(CLIENT_ID,MPIN,totp)
+        except Exception as e:
+            if shared:
+                cls._note_refused(e)
+            raise
+        if not s["status"]:
+            if shared:
+                cls._note_refused(f"{s.get('errorcode') or ''} {s.get('message') or ''}".strip())
+            raise Exception(s["message"])
+        try:
+            os.remove(cls.REFUSED_FILE)
+        except OSError:
+            pass
         cls.auth_token=s["data"]["jwtToken"]
         cls.feed_token=cls.obj.getfeedToken()
+        cls._jwt = str(cls.auth_token or "").replace("Bearer ", "", 1)
+        cls._save_shared(s["data"].get("refreshToken") or "")
 
     @classmethod
     def load_scrip(cls):

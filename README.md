@@ -14,7 +14,18 @@ If raw.githubusercontent.com is blocked on Windows:
 ```
 $t="$env:TEMP\pivot_src"; Remove-Item -Recurse -Force $t -EA 0; irm https://codeload.github.com/RaviBhardawaj/PivotReversal/zip/refs/heads/main -OutFile "$t.zip"; Expand-Archive "$t.zip" $t -Force; $env:SRC=(Get-ChildItem $t -Directory)[0].FullName; iex (Get-Content -Raw "$env:SRC\windows_install\install.ps1")
 ```
-**Every day (Mac)**: one command starts the app and every scanner (NIFTY and each symbol switched on, plus the futures watchlist), so today's strikes, levels and planned trades (entry, SL, targets in Upcoming trades) are mapped without pressing START on each page:
+**Once the repository is private** (the lines above then stop working): install the GitHub CLI and log
+in once per computer (`brew install gh` or `winget install --id GitHub.cli -e`, then `gh auth login`;
+the login stays in the Keychain / Credential Manager), and update with:
+```
+T=$(mktemp -d) && curl -fsSL -H "Authorization: Bearer $(gh auth token)" https://api.github.com/repos/RaviBhardawaj/PivotReversal/tarball/main | tar -xz -C "$T" --strip-components=1 && SRC="$T" bash "$T/mac_install/install.sh"
+```
+```
+$t="$env:TEMP\pivot_src"; Remove-Item -Recurse -Force $t -EA 0; irm https://api.github.com/repos/RaviBhardawaj/PivotReversal/zipball/main -Headers @{Authorization="Bearer $(gh auth token)"} -OutFile "$t.zip"; Expand-Archive "$t.zip" $t -Force; $env:SRC=(Get-ChildItem $t -Directory)[0].FullName; iex (Get-Content -Raw "$env:SRC\windows_install\install.ps1")
+```
+The commands hold no token: `gh auth token` reads the login when they run. The app itself never contacts GitHub.
+
+**Every day (Mac)** (on Windows: the *Trap Reversal* Desktop shortcut does the same): one command starts the app and every scanner (NIFTY and each symbol switched on, plus the futures watchlist), so today's strikes, levels and planned trades (entry, SL, targets in Upcoming trades) are mapped without pressing START on each page:
 ```
 bash ~/Downloads/"Pivot Reversal Strategy"/start_today.command
 ```

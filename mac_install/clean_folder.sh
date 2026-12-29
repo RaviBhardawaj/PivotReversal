@@ -25,6 +25,7 @@ if [ -z "$SRC" ]; then
   SRC="$(mktemp -d)"
   curl -fsSL "https://codeload.github.com/RaviBhardawaj/PivotReversal/tar.gz/refs/heads/$BRANCH" | tar -xz -C "$SRC" --strip-components=1 \
     || curl -fsSL "https://github.com/RaviBhardawaj/PivotReversal/archive/refs/heads/$BRANCH.tar.gz" | tar -xz -C "$SRC" --strip-components=1 \
+    || { command -v gh >/dev/null && curl -fsSL -H "Authorization: Bearer $(gh auth token)" "https://api.github.com/repos/RaviBhardawaj/PivotReversal/tarball/$BRANCH" | tar -xz -C "$SRC" --strip-components=1; } \
     || { echo "Download failed. Nothing was changed."; exit 1; }
 fi
 [ -f "$SRC/Options-angel_live-ok.py" ] || { echo "Download looks incomplete. Nothing was changed."; exit 1; }

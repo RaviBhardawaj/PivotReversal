@@ -111,9 +111,12 @@ Get-ChildItem -Path $Src.FullName -Recurse -File -Force | ForEach-Object {
     $top = $rel.Split([char[]]@('\', '/'))[0]
     if ($Skip -contains $top) { return }
     if ($rel -like '*.command' -or $rel -like '*.sh') { return }
+    if ($rel -like '*__pycache__*' -or $rel -like '*.pyc') { return }   # Python makes these itself
     $dst = Join-Path $App $rel
     if (Test-Path $dst) {
         if ($rel -like '*.json') { return }     # your own settings stay as they are
+        # unchanged: nothing to back up or copy (keeps the update fast and the backup small)
+        if ((Get-FileHash -LiteralPath $dst -Algorithm SHA256).Hash -eq (Get-FileHash -LiteralPath $_.FullName -Algorithm SHA256).Hash) { return }
         $b = Join-Path $Bk $rel
         New-Item -ItemType Directory -Force -Path (Split-Path $b) | Out-Null
         Copy-Item -LiteralPath $dst -Destination $b -Force
@@ -133,7 +136,7 @@ foreach ($old in @('Start Option Chain.bat', 'main.py', 'redo_today_s1.py', 'bac
     }
 }
 Remove-Item -Recurse -Force $Tmp -ErrorAction SilentlyContinue
-Say "Installed $n files into: $App"
+Say "Installed $n new or changed files into: $App"
 if (Test-Path $Bk) { Say "Old files are in: $Bk" }
 }
 

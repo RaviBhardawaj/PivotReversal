@@ -52,6 +52,7 @@ assert feed.disconnect_code == 806 and "806" in errs[0] and D.is_plan_error(errs
 print("2 index ticks mapped to the app's spot token, frames split, disconnect code read: OK")
 
 # ── the app ──
+os.environ["ANGEL_BACKUP"] = "1"     # these cases cover the Angel backup (off by default since 29 Dec)
 _spec = importlib.util.spec_from_file_location("app", os.path.join(ROOT, "Options-angel_live-ok.py"))
 app = importlib.util.module_from_spec(_spec); _spec.loader.exec_module(app)
 W = tempfile.mkdtemp(); app.BASE_DIR = W; app.DATA_DIR = W; app._DATA_SETTINGS_FILE = os.path.join(W, "data_settings.json")

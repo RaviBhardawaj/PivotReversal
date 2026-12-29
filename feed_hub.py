@@ -69,13 +69,13 @@ def is_limit_error(err) -> bool:
 def tick_keys(token_list):
     """{(segment, app token)} that the prices of this subscription arrive under (DhanFeed maps
     the index spot tokens to IDX_I and back)."""
-    from dhan_data import ANGEL_INDEX_TO_DHAN, EXCHANGE_TYPE_TO_SEG
+    from dhan_data import ANGEL_INDEX_TO_DHAN, APP_BSE_INDEX, EXCHANGE_TYPE_TO_SEG
     keys = set()
     for item in token_list or []:
         et = item.get("exchangeType")
         for t in item.get("tokens", []):
             t = str(t)
-            if t in ANGEL_INDEX_TO_DHAN or (et == 3 and t == "1"):
+            if t in ANGEL_INDEX_TO_DHAN or (et == 3 and t in APP_BSE_INDEX):
                 keys.add(("IDX_I", t))
             else:
                 keys.add((EXCHANGE_TYPE_TO_SEG.get(et, "NSE_FNO"), t))

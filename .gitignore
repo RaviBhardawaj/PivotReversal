@@ -64,3 +64,14 @@ trail_sl_switch.json
 trading_switches.json
 tests/.trading_switches_test.json
 .dhan_logins.log
+
+# One Angel One login shared by the engines on this computer
+.angel_session.json
+.angel_session.json.tmp
+# Dhan login marks shared by the engines (time of the last login, cancel, step-aside, claim)
+.dhan_login_at*
+.dhan_cancel_at
+.dhan_aside
+.dhan_claim
+.angel_refused.json
+.angel_refused.json.tmp

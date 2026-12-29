@@ -21,7 +21,8 @@ def main(words):
     # the trailing SL switch the app uses (trail_sl_switch.json) never reaches the tests: they start with it off
     env = dict(os.environ, PYTHONDONTWRITEBYTECODE="1", GLASS_NO_BROWSER="1",
                PIVOT_TRAIL_FILE=os.path.join(HERE, "tests", ".trail_sl_switch_test.json"),
-               PIVOT_SWITCH_FILE=os.path.join(HERE, "tests", ".trading_switches_test.json"))
+               PIVOT_SWITCH_FILE=os.path.join(HERE, "tests", ".trading_switches_test.json"),
+               ANGEL_SHARED_LOGIN="0")   # made-up logins in tests never touch the app's shared Angel login
     failed = []
     for f in files:
         name = os.path.relpath(f, HERE)

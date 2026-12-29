@@ -172,6 +172,8 @@ def _norm(r, status, folder_symbol, caught, source="APP"):
         "max_pts": round(_f(r.get("Max_Pts")), 2), "pts": round(pts, 2),
         "targets": [round(_f(r.get(f"Target_{i}")), 2) for i in range(1, 6)],
         "status": "OPEN" if live else "CLOSED", "caught_up": bool(caught), "source": source,
+        # LIVE trade still open after its market closed: check the broker (never shown as closed)
+        "attention": str(r.get("Needs_Attention") or "") if live else "",
         # LIVE: a real broker order; TEST: paper, caught up, no order, or a TEST-mode order id (TEST1 …)
         "mode": "LIVE" if real_order(r) and not str(r.get("Order_ID") or "").upper().startswith("TEST") else "TEST",
     }

@@ -4798,6 +4798,7 @@ _SRC_WHY = {"Dhan": "", "Angel": ""}
 # Live prices: Dhan's WebSocket (Angel One's WebSocket takes over when Dhan fails) or Angel's.
 LIVE_SOURCES = {"DHAN": "Dhan WebSocket (Angel backup)", "ANGEL": "Angel WebSocket"}
 DHAN_FAILOVER_FAILS = int(os.getenv("DHAN_FAILOVER_FAILS", "3"))  # failed Dhan connects before Angel takes over
+FEED_STALE_S = float(os.getenv("FEED_STALE_S", "20"))   # no price this long in session: the feed is down
 
 
 def angel_backup_allowed() -> bool:
@@ -6171,6 +6172,7 @@ class FeedEngine:
 
     def _on_data_impl(self, wsapp, message):
         self._last_tick_time = time.time()
+        self._last_real_tick = self._last_tick_time     # never reset by a reconnect (feed_fresh)
         if isinstance(message, dict) and message.get("source") == "DHAN" and getattr(self, "data_source", "") == "DHAN":
             self._dhan_got_tick, self._dhan_drops = True, 0
         self._is_connected = True
@@ -6487,9 +6489,24 @@ class FeedEngine:
             ad = _dhan_data_login()
             h = ad._headers()
             return DhanFeed(ad.creds.get("DHAN_CLIENT_ID", ""), h.get("access-token", ""))
+        if os.getenv("PIVOT_ANGEL_HUB"):
+            # every symbol shares the dashboard's one Angel One socket: Angel refuses more than a few
+            # per account (429 "Connection Limit Exceeded", AJ 29 Dec)
+            from feed_hub import HubFeed
+            return HubFeed(os.getenv("PIVOT_ANGEL_HUB"), name=(os.getenv("PIVOT_SYMBOL") or "NIFTY") + " engine")
         if Session.obj is None or not Session.feed_token:
             Session.login()
         return SmartWebSocketV2(Session.auth_token, API_KEY, CLIENT_ID, Session.feed_token, max_retry_attempt=0)
+
+    def feed_fresh(self, now: float = None) -> bool:
+        """False while the live feed is down in market hours: no price at all for FEED_STALE_S
+        (the spot index ticks every second while the socket is up). The prices on screen are then
+        the last ones before the drop, so setups, entries, targets and SL exits wait for the feed
+        (a LIVE trade keeps its stop-loss order at the broker meanwhile)."""
+        if not self._ws_session_open():
+            return True
+        last = getattr(self, "_last_real_tick", 0.0)
+        return bool(last) and ((now or time.time()) - last) <= FEED_STALE_S
 
     def _new_ws(self):
         """
@@ -6620,8 +6637,11 @@ class FeedEngine:
                                                    or getattr(self, "_dhan_drops", 0) >= DHAN_FAILOVER_FAILS):
                     self._dhan_failed(reason)
                     fails = 0
-                # Back-off: 2s, 4s, 8s ... capped at 30s
+                # Back-off: 2s, 4s, 8s ... capped at 30s; 30s at once when Angel refuses the socket
+                # for too many connections (429): retrying sooner only keeps the limit hit
                 delay = min(2 ** (fails + 1), 30)
+                if "429" in str(reason) or "connection limit" in str(reason).lower():
+                    delay = 30
                 since = time.time() - self._last_reconnect_time
                 if since < delay:
                     time.sleep(delay - since)
@@ -6654,6 +6674,8 @@ class FeedEngine:
                         if self.data_source == "DHAN":
                             print("[WS] 🔑 Refreshing the Dhan session before reconnect...")
                             _DHAN_DATA["ad"] = None
+                        elif os.getenv("PIVOT_ANGEL_HUB"):
+                            pass     # the shared Angel socket's hub refreshes its own login
                         else:
                             print("[WS] 🔑 Refreshing Angel One session before reconnect...")
                             Session.login()
@@ -8067,6 +8089,20 @@ class FeedEngine:
 
                 spot if spot > 0 else (min(strikes)+max(strikes))//2
                 now_str = datetime.now().strftime("%H:%M:%S")
+                # Feed down in market hours: the snapshot holds the last prices before the drop, so
+                # no setup, entry, target or SL exit acts on them until prices flow again (AJ, 29 Dec)
+                _feed_ok = self.feed_fresh()
+                if _feed_ok != getattr(self, "_feed_ok_last", True):
+                    self._feed_ok_last = _feed_ok
+                    if _feed_ok:
+                        print("[FEED] Live prices back: setups, entries, targets and SL exits resume")
+                    else:
+                        print(f"[FEED] ⚠️ No live prices for {int(FEED_STALE_S)}s+: entries, targets and SL exits "
+                              "paused until the feed is back (a LIVE trade keeps its stop-loss order at the broker)")
+                        if status_cb:
+                            try: status_cb("⚠ Live feed down: entries, targets and SL exits paused until prices return",
+                                           "#f0883e")
+                            except Exception: pass
 
                 active_alerts = []
                 all_watch     = []
@@ -8144,7 +8180,8 @@ class FeedEngine:
                     # traded high/low. Yesterday's close/high (what the feed shows before the
                     # first trade, or the saved candle) must never look like a sweep.
                     live_tick = bool(token in snapshot and d.get("s_live")
-                                     and d.get("s_date") == now_tick.strftime("%Y-%m-%d"))
+                                     and d.get("s_date") == now_tick.strftime("%Y-%m-%d")
+                                     and _feed_ok)
                     _buy_was_waiting = (st_buy.trade_status == "Waiting")
                     _buy_recorded = False
                     if live_tick:

@@ -60,3 +60,6 @@ platform_symbols.json
 
 # trailing SL switch (Settings -> Orders), shared by every symbol
 trail_sl_switch.json
+# Options / Futures trading switches (Settings -> Orders), shared by every engine
+trading_switches.json
+tests/.trading_switches_test.json

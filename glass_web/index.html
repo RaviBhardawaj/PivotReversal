@@ -405,6 +405,12 @@
     <p class="small">Keys are saved only in the .env file next to the app.</p>
   </div>
   <div class="tabpane" data-pane="orders" hidden>
+    <div class="trailbox" id="s-switches">
+      <label class="inl"><input type="checkbox" id="s-sw-options"> <b>Options trading</b> (every symbol)</label>
+      <label class="inl"><input type="checkbox" id="s-sw-futures"> <b>Futures trading</b> (futures watchlist)</label>
+      <div class="small">Off: that side takes no new entries, and opens no live-price connection once none of its trades is open. Trades already open keep their targets and SL until they close. Applies at once to every running symbol and stays after a restart.</div>
+      <div class="small" id="s-sw-msg"></div>
+    </div>
     <div class="trailbox" id="s-trail">
       <label class="inl"><input type="checkbox" id="s-trail-on"> <b>Trailing SL</b> (every symbol, paper and Dhan orders)</label>
       <div class="small">On: T1 hit → SL moves to entry, T2 → T1, T3 → T2, T4 → T3, and the Dhan SL order follows. Off: the SL stays the LL / HH. Applies at once, also to open trades; a SL that already moved is never moved back.</div>

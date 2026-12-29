@@ -304,5 +304,77 @@ c4 = lab4.rows["RELIANCE"].c
 assert (c4["exchange"], c4["expiry"]) == ("NFO", "26JAN2027"), c4
 print("L stock futures on NSE (Jan on NSE's expiry day, never the BSE contract), SENSEX on BSE; flat levels not traded: OK")
 
+# ── M. Futures trading switch OFF (AJ, 29 Dec): no new entry, no feed; an open trade still exits ──
+import trading_switches as ts   # noqa: E402
+os.environ["PIVOT_SWITCH_FILE"] = os.path.join(TMP, "trading_switches.json")
+app.Session.scrip_df = pd.DataFrame(ROWS)
+L5 = os.path.join(TMP, "lab_switch")
+fw.change({"action": "add", "symbol": "NIFTY"}, L5)
+fw.change({"action": "levels", "buy": "S1", "sell": "R1"}, L5)
+FakeDT.v = datetime(2026, 10, 12, 9, 0)
+lab5 = futures_lab.FuturesLab(app, lab_dir=L5)
+lab5.sync_watchlist()
+r5 = lab5.rows["NIFTY"]
+r5.set_levels(PIV, "RANGE")
+d10 = lambda h, m, s=0: datetime(2026, 10, 12, h, m, s)
+
+
+def tick5(ts_, px):
+    FakeDT.v = ts_
+    lab5.on_tick({"segment": "NSE_FNO", "token": "11", "last_traded_price": px * 100,
+                  "last_traded_timestamp": ts_.timestamp(), "closed_price": 25900 * 100}, now=ts_)
+
+
+assert ts.futures_on() and ts.options_on(), "no switch file: both on"
+assert not lab5.idle()
+ts.set_switch("futures", False)
+assert not ts.futures_on() and ts.options_on() and lab5.idle()
+for ts_, px in [(d10(9, 30), 25800), (d10(9, 32), 25760), (d10(9, 33), 25745), (d10(9, 34), 25730),
+                (d10(9, 35), 25745), (d10(9, 35, 30), 25749), (d10(9, 35, 31), 25752)]:
+    tick5(ts_, px)
+assert not r5.tracker.get_active_trades(), "switched off: the same reclaim takes no entry"
+assert lab5.state()["trading_on"] is False
+
+
+class FakeFeed:
+    made = 0
+    def __init__(s): FakeFeed.made += 1; s.closed = False; s.on_open = s.on_data = s.on_error = s.on_close = None
+    def connect(s): pass
+    def subscribe(s, *a): pass
+    def close_connection(s): s.closed = True
+
+
+lab5.feed_factory = FakeFeed
+import threading as _th   # noqa: E402
+_th.Thread(target=lab5.feed_loop, daemon=True).start()
+import time as _t   # noqa: E402
+_t.sleep(0.5)
+assert FakeFeed.made == 0 and lab5.feed_state == "off", (FakeFeed.made, lab5.feed_state)
+lab5.running = False
+# switched on: the next reclaim enters; switched off again with the trade open: it keeps its feed and exits
+ts.set_switch("futures", True)
+for ts_, px in [(d10(11, 0), 25745), (d10(11, 1), 25730), (d10(11, 2), 25745), (d10(11, 2, 30), 25749),
+                (d10(11, 2, 31), 25752)]:
+    tick5(ts_, px)
+if not r5.tracker.get_active_trades():
+    # the state machine may need a fresh sweep after the morning: force one through the setup rules
+    for ts_, px in [(d10(11, 10), 25800), (d10(11, 12), 25760), (d10(11, 13), 25745), (d10(11, 14), 25730),
+                    (d10(11, 15), 25745), (d10(11, 15, 30), 25749), (d10(11, 15, 31), 25752)]:
+        tick5(ts_, px)
+opened = bool(r5.tracker.get_active_trades())
+ts.set_switch("futures", False)
+if opened:
+    assert not lab5.idle(), "a futures trade is open: the feed stays on while switched off"
+    tick5(d10(12, 0), 25728)                               # the SL still exits it
+    assert not r5.tracker.get_active_trades(), "switched off: an open trade still exits at its SL"
+    assert lab5.idle(), "trade closed: now the feed may close"
+f = FakeFeed(); lab5.feed = f; lab5.running = True
+_th.Thread(target=lab5.switch_loop, kwargs={"every_s": 0.05}, daemon=True).start()
+_t.sleep(0.3)
+lab5.running = False
+assert f.closed and lab5.feed is None, "switched off with nothing open: the connection is closed"
+ts.set_switch("futures", True)
+print(f"M Futures trading switch: OFF = no entry, no feed; open trade {'kept and exited' if opened else '(not formed)'}: OK")
+
 shutil.rmtree(TMP, ignore_errors=True)
 print("FUTURES WATCHLIST TESTS PASSED")

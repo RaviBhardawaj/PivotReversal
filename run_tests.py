@@ -20,7 +20,8 @@ def main(words):
         files = [f for f in files if any(w in os.path.basename(f) for w in words)]
     # the trailing SL switch the app uses (trail_sl_switch.json) never reaches the tests: they start with it off
     env = dict(os.environ, PYTHONDONTWRITEBYTECODE="1", GLASS_NO_BROWSER="1",
-               PIVOT_TRAIL_FILE=os.path.join(HERE, "tests", ".trail_sl_switch_test.json"))
+               PIVOT_TRAIL_FILE=os.path.join(HERE, "tests", ".trail_sl_switch_test.json"),
+               PIVOT_SWITCH_FILE=os.path.join(HERE, "tests", ".trading_switches_test.json"))
     failed = []
     for f in files:
         name = os.path.relpath(f, HERE)

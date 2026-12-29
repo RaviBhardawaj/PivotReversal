@@ -888,6 +888,17 @@ class StrategyStrikeState:
         self.frozen_r1 = self.frozen_r2 = self.frozen_r3 = 0.0
         self.frozen_pivots = {}
 
+    def _fresh_after_exit(self, side: str):
+        """Back to WAITING after an exit, with nothing of the old trade or its setup kept, so the
+        next setup runs through the first entry's rules (AJ, 29 Dec)."""
+        self.trade_status = "Waiting"
+        self.sl = self.entry_price = self.entry_sl = 0.0
+        self.targets = []
+        self._reset_setup()
+        self.touch_px = 0.0
+        self.signal = (f"★ {self.opt_type} after the exit: next {side} setup on the first entry's rules "
+                       f"(sweep of the level, new {'LL' if side == 'BUY' else 'HH'})")
+
     def unconfirm_buy(self, quiet: bool = False):
         """Undo a BUY confirmation that was never recorded as a trade: keep the setup (LL,
         confirmation high, retest) and wait for the next break / return to the entry."""
@@ -1033,46 +1044,30 @@ class StrategyStrikeState:
                 self.signal = f"★ Opening minute — setups start at {hhmm(_t_add(market_open_time(), ENTRY_WARMUP_MIN))}"
             return
 
-        # ── Do NOT reset immediately after SL/Target; only reset when a fresh new sweep begins ──
+        # ── After an exit: the next setup (the one re-entry after an SL) follows exactly the first
+        #    entry's rules (AJ, 29 Dec: "re-entry logic same as the first entry"). Once price is back
+        #    at the BUY / SELL level (within the same 1% band the first sweep uses), the strike starts
+        #    again from WAITING with no LL / HH, touch, confirmation or frozen levels of the old trade.
+        #    The setup machine below then builds the sweep, LL / HH, fresh touch, fast reclaim,
+        #    confirmation candle and retest the same way as for the first entry. The old trade's SL
+        #    hit is never itself the sweep. "S1 -> S2": after an S1 trade the second try is at S2
+        #    (AJ, 23 Nov); "R1 -> R2" the same at R2.
         if "Closed" in self.trade_status:
             if self.mode in ("BUY", "BOTH"):
                 _blv = entry_level(self.opt_type)
+                if self.trigger_level == "S1" and _blv == "S1S2":
+                    self.s1_done_day = now.date()      # S1 had its try today: S2 is the level now
                 use_s1 = (_blv == "S1" or s2 <= 0.05 or s2 == 0)
                 sup_lvl = s1 if use_s1 else s2
-                if _blv != "OFF" and ltp <= sup_lvl * 1.005:  # fresh new sweep has started below support
-                    self.state         = f"SWEEP_{'S1' if use_s1 else 'S2'}"
-                    self.trigger_level = "S1" if use_s1 else "S2"
-                    self.ll            = round(ltp, 2)
-                    self.touch_px      = round(ltp, 2) if ltp <= sup_lvl + 0.05 else 0.0
-                    self.trade_status  = "Waiting"
-                    self.sl = self.entry_price = self.entry_sl = 0.0
-                    self.retest_done   = False
-                    self.retest_low    = self.retest_high = 0.0
-                    self.conf_high = self.conf_low = 0.0
-                    self.sweep_bucket = -1
-                    self.frozen_s2 = self.frozen_s1 = 0.0
-                    self.frozen_r2 = self.frozen_r1 = 0.0
-                    self.frozen_pivots = {}
-                    self.targets       = []
-                    self.signal        = f"★ {self.opt_type} Fresh SWEEP after SL — Awaiting Reclaim & New LL SL"
+                if _blv != "OFF" and sup_lvl > 0 and ltp <= sup_lvl * 1.01:
+                    self._fresh_after_exit("BUY")
             if self.mode in ("SELL", "BOTH"):
                 _slv = entry_level("SELL")
-                _rl, _rn = (r1, "R1") if _slv == "R1" else (r2, "R2")
-                if _slv != "OFF" and ltp >= _rl * 0.995:  # fresh new sweep has started above resistance
-                    self.state         = f"SWEEP_{_rn}"
-                    self.trigger_level = _rn
-                    self.hh            = round(ltp, 2)
-                    self.trade_status  = "Waiting"
-                    self.sl = self.entry_price = self.entry_sl = 0.0
-                    self.retest_done   = False
-                    self.retest_low    = self.retest_high = 0.0
-                    self.conf_high = self.conf_low = 0.0
-                    self.sweep_bucket = -1
-                    self.frozen_s2 = self.frozen_s1 = 0.0
-                    self.frozen_r2 = self.frozen_r1 = 0.0
-                    self.frozen_pivots = {}
-                    self.targets       = []
-                    self.signal        = f"▼ {self.opt_type} Fresh SWEEP {_rn} after SL — Awaiting Rejection & New HH SL"
+                if self.trigger_level == "R1" and _slv == "R1R2":
+                    self.r1_done_day = now.date()
+                _rl = r1 if _slv == "R1" else r2
+                if _slv != "OFF" and _rl > 0 and ltp >= _rl * 0.99:
+                    self._fresh_after_exit("SELL")
 
         # ═══════════════════════════════════════════════════════
         # 1. BUY SETUP — S2 Buyer Area with Proper Candle Close, Retest & Trading in Favour
@@ -1135,6 +1130,7 @@ class StrategyStrikeState:
             if S1_CONTINUATION_BUY and _blvl == "S1S2" and not use_s1_for_buy and not use_s3_for_buy and s1 > s2 > 0.05:
                 s2_band = s2 * 1.01
                 s2_touched = (ltp <= s2_band) or (0 < valid_low <= s2_band)
+                s2_touched = s2_touched or getattr(self, "s1_done_day", None) == now.date()   # S1 tried (re-entry at S2)
                 s1_running = (self.trigger_level == "S1" and self.state not in ("WAITING", "CONFIRMED_BUY"))
                 if s1_running:
                     if s2_touched:
@@ -1398,6 +1394,7 @@ class StrategyStrikeState:
             if _slvl == "R1R2" and r2 > r1 > p > 0:
                 r2_band = r2 * 0.99
                 r2_touched = (ltp >= r2_band) or (valid_high >= r2_band > 0)
+                r2_touched = r2_touched or getattr(self, "r1_done_day", None) == now.date()   # R1 tried (re-entry at R2)
                 r1_running = (self.trigger_level == "R1" and self.state not in ("WAITING", "CONFIRMED_SELL"))
                 if r1_running:
                     if r2_touched:

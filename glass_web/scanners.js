@@ -26,9 +26,12 @@
       + `<i>${DOT[x.status] || "○"}</i>${esc(x.label)}<small>${esc(x.running ? "running" : x.status)}</small></span>`).join("");
     const why = list.filter((x) => !x.running).map((x) => `${esc(x.label)}: ${esc(x.reason)}`)
       .concat(list.filter((x) => x.levels_note).map((x) => `<b class="dn">${esc(x.label)} levels:</b> ${esc(x.levels_note)}`)).join(" · ");
+    const dh = (d && d.dhan) || {};
+    const aside = dh.aside ? `<div class="scn-why small dn"><b>⚠ ${esc(dh.message || "Dhan login is in use on another computer.")}</b>`
+      + (dh.warning ? ` <b>${esc(dh.warning)}</b>` : "") + ` <button class="btn sm scn-take" type="button">Take over Dhan here</button></div>` : "";
     const h = list.length ? `<span class="scn-h">Scanners ${d.running}/${d.total}</span>${chips}`
       + (startable ? `<button class="btn go sm scn-go" type="button"${busy ? " disabled" : ""}>▶ Start all</button>` : "")
-      + (why ? `<div class="scn-why small">${why}</div>` : "") : "";
+      + (why ? `<div class="scn-why small">${why}</div>` : "") + aside : "";
     for (const b of boxes()) if (b.innerHTML !== h) b.innerHTML = h;
   }
 
@@ -42,6 +45,10 @@
   document.addEventListener("click", async (e) => {
     const c = e.target.closest(".scn-c");
     if (c) { toast(c.title); return; }
+    if (e.target.closest(".scn-take")) {
+      const r = await api("/api/dhan/take-over", {});
+      toast(r.message || r.error || "Taking over", r.ok === false); setTimeout(poll, 1500); return;
+    }
     if (!e.target.closest(".scn-go") || busy) return;
     busy = true; paint(last);
     const r = await api("/api/start", {});

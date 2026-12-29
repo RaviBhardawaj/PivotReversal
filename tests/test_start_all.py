@@ -7,6 +7,8 @@ does not. Nothing here touches LIVE or AUTO-TRADE. Run: python3 tests/test_start
 import json, os, sys, threading, time, types
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."))
+import tempfile
+os.environ["PIVOT_TOKEN_DIR"] = tempfile.mkdtemp()      # START claims the Dhan login: not in the app folder
 import glass_dashboard as gd
 
 fails = []
@@ -97,7 +99,7 @@ dash.start({"only": True})
 time.sleep(0.4)
 check(not posts, "only=true: no other symbol is started from here")
 src = open(os.path.join(os.path.dirname(gd.__file__), "glass_server.py")).read()
-check("dash.start()" not in src and src.count('dash.start({"only": True})') == 2,
+check("dash.start()" not in src and src.count('dash.start({"only": True, "auto": True})') == 2,
       "the start by itself at 09:00 (and the closed-market wake start) start their own symbol only")
 # STOP on any page stops every symbol's scanner (chosen on the card), each peer with only=true
 posts.clear()

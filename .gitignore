@@ -63,3 +63,5 @@ trail_sl_switch.json
 # Options / Futures trading switches (Settings -> Orders), shared by every engine
 trading_switches.json
 tests/.trading_switches_test.json
+.dhan_claim
+.dhan_aside

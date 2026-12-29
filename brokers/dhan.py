@@ -40,6 +40,60 @@ def _col(header, *names):
     return -1
 
 
+# ── one Dhan login, any computer (AJ, 29 Dec: "anyone can generate orders, not depend on the Mac") ──
+# Dhan keeps only the newest token of an account. When the app runs on two computers, each one's
+# login cancels the other's, and both logging in again in turn got the account blocked. Now the
+# computer where START, Generate or Take over is pressed holds the login ("claim"); the other one
+# notices that its token was cancelled by a login elsewhere and steps aside ("aside"): it stops
+# logging in, says so on screen, and offers Take over. Both are small files in the shared token
+# folder, so every engine on one computer acts together.
+CLAIM_FRESH_S = 600            # a cancel this soon after this computer's own claim: log in again once
+TOKEN_LIFE_S = 20 * 3600       # a refused token younger than this was cancelled, not expired
+
+
+def _state_path(token_dir, name):
+    return os.path.join(token_dir or ".", name)
+
+
+def _read_time(path) -> float:
+    try:
+        with open(path) as f:
+            return float((f.read() or "0").split()[0])
+    except (OSError, ValueError, IndexError):
+        return 0.0
+
+
+def claim_dhan_login(token_dir, why="START") -> None:
+    """This computer takes the Dhan login (START, Generate or Take over pressed here): a refused token
+    is replaced by a new login again, and the 'stepped aside' state ends."""
+    import time
+    try:
+        with open(_state_path(token_dir, ".dhan_claim"), "w") as f:
+            f.write(f"{time.time()} {why}")
+    except OSError:
+        pass
+    try:
+        os.remove(_state_path(token_dir, ".dhan_aside"))
+    except OSError:
+        pass
+
+
+def dhan_login_state(token_dir) -> dict:
+    """{"aside": bool, "since": ts, "claim": ts}: whether this computer stepped aside for a login elsewhere."""
+    aside = _read_time(_state_path(token_dir, ".dhan_aside"))
+    claim = _read_time(_state_path(token_dir, ".dhan_claim"))
+    return {"aside": bool(aside) and aside >= claim, "since": aside, "claim": claim}
+
+
+def step_aside(token_dir) -> None:
+    import time
+    try:
+        with open(_state_path(token_dir, ".dhan_aside"), "w") as f:
+            f.write(str(time.time()))
+    except OSError:
+        pass
+
+
 class DhanAdapter(BrokerAdapter):
     name = "DHAN"
     env_keys = ["DHAN_CLIENT_ID", "DHAN_PIN", "DHAN_TOTP_SECRET", "DHAN_ACCESS_TOKEN"]
@@ -278,6 +332,10 @@ class DhanAdapter(BrokerAdapter):
             self._token_note = ("no DHAN_PIN / DHAN_TOTP_SECRET in .env, so no new token can be made: "
                                 "add them, or paste a new access token as DHAN_ACCESS_TOKEN")
             return r
+        elif self._should_step_aside():
+            self._token_note = ("Dhan login is in use on another computer (or web.dhan.co): this computer stepped "
+                                "aside and does not log in again. Press Take over to use Dhan here")
+            return r
         else:
             now = time.time()
             wait = self.RELOGIN_PAUSE_S - (now - max(getattr(self, "_relogin_at", 0), self._last_login_try()))
@@ -326,9 +384,44 @@ class DhanAdapter(BrokerAdapter):
                             "of the app or web.dhan.co) keeps cancelling this one; Dhan keeps only the newest token")
         return r2
 
+    def _should_step_aside(self) -> bool:
+        """A token refused while no other engine on this computer made a newer one: if it is younger
+        than a token's life it was cancelled by a login elsewhere. Unless this computer claimed the
+        login moments ago (START / Generate / Take over here), step aside instead of logging in again."""
+        import time
+        st = dhan_login_state(self.token_dir)
+        if st["aside"]:
+            return True
+        try:
+            age = time.time() - os.path.getmtime(self.token_file) if os.path.exists(self.token_file) else None
+        except OSError:
+            age = None
+        if age is None or age >= TOKEN_LIFE_S:
+            return False                      # first login or an expired token: renew as always
+        if st["claim"] and time.time() - st["claim"] < CLAIM_FRESH_S and st["claim"] > os.path.getmtime(self.token_file):
+            return False                      # this computer just took the login over: log in once
+        # The first cancel is answered with one new login, as before (one computer, or Dhan dropping a
+        # token). A second cancel within 30 minutes means another computer keeps logging in: step aside.
+        cancel_file = _state_path(self.token_dir, ".dhan_cancel_at")
+        last = _read_time(cancel_file)
+        try:
+            with open(cancel_file, "w") as f:
+                f.write(str(time.time()))
+        except OSError:
+            pass
+        if not last or time.time() - last > 1800 or (st["claim"] and st["claim"] > last):
+            return False
+        step_aside(self.token_dir)
+        self.log("[DHAN] ⚠️ The Dhan token was cancelled by a login on another computer (or web.dhan.co). This "
+                 "computer steps aside: no new Dhan login here until Take over, START or Generate is pressed here.")
+        return True
+
     def _new_token(self):
         """Fresh access token from client ID + PIN + TOTP, with file persistence and retry handling."""
         import pyotp, time
+        if dhan_login_state(self.token_dir)["aside"]:
+            raise BrokerError("Dhan login is in use on another computer (or web.dhan.co): this computer stepped "
+                              "aside. Press Take over to use Dhan here")
         # First check if another process generated a token within the last 2 minutes
         if os.path.exists(self.token_file):
             try:

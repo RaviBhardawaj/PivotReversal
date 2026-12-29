@@ -4715,7 +4715,7 @@ def _dhan_data_login():
             # Another engine is logging in to Dhan right now (one PIN + TOTP login every 2 minutes for
             # the whole Mac): its token is shared through the token file, so try again in 20 s instead
             # of failing every strike for 5 minutes (AJ, 29 Dec: no next-day levels after the close).
-            busy = any(k in str(e).lower() for k in ("waits", "another part of the app", "once every 2 minutes"))
+            busy = any(k in str(e).lower() for k in ("waits", "another part of the app", "once every 2 minutes", "stepped aside"))
             st["fail_at"], st["block_s"], st["why"] = time.time(), (20 if busy else 300), f"Dhan login failed: {e}"
             raise RuntimeError(st["why"])
         st["ad"], st["block_s"] = ad, 300

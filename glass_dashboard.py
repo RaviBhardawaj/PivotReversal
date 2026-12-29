@@ -592,6 +592,7 @@ class GlassDashboard:
     def next_day_build(self, body=None):
         """This engine's next-session levels and orders, now (the same build as the 15:45 timer).
         Only after this symbol's close: before it, today's candle is not complete."""
+        claim_dhan_here("Generate")
         m, feed = self.m, self.m.feed
         sym = (self.snap.get("controls") or {}).get("symbol") or (os.getenv("PIVOT_SYMBOL") or "NIFTY")
         now = datetime.now()
@@ -1000,6 +1001,7 @@ class GlassDashboard:
             if mm and int(mm.group(1)) > 0:
                 row["levels_note"] = plain_data_reason(mp)       # e.g. both broker logins refused
             out.append(row)
+        dhan = self.dhan_login_status()
         fut = {"symbol": "FUTURES", "label": "FUTURES", "url": "", "self": False}
         try:
             f = self.futures_state()
@@ -1014,7 +1016,43 @@ class GlassDashboard:
             fut.update(running=False, status="error", reason=str(ex)[:80])
         out.append(fut)
         n_on = sum(1 for x in out if x.get("running"))
-        return {"ok": True, "scanners": out, "running": n_on, "total": len(out), "at": now.strftime("%H:%M:%S")}
+        return {"ok": True, "scanners": out, "running": n_on, "total": len(out), "at": now.strftime("%H:%M:%S"),
+                "dhan": dhan}
+
+    def dhan_login_status(self) -> dict:
+        """Whether this computer stepped aside because the Dhan login is in use elsewhere, and how many
+        LIVE trades are open here (their orders are no longer managed from this computer)."""
+        try:
+            from brokers.dhan import dhan_login_state
+            st = dhan_login_state(dhan_token_dir())
+        except Exception:
+            return {"aside": False}
+        out = {"aside": st["aside"], "since": datetime.fromtimestamp(st["since"]).strftime("%H:%M") if st["since"] else ""}
+        if st["aside"]:
+            live = 0
+            try:
+                eng = self.m.live_order_manager.engine
+                if not eng.test_mode:
+                    live = sum(1 for p in list(eng.positions.values()) if p.get("state") in ("OPENING", "OPEN"))
+            except Exception:
+                pass
+            out["live_open"] = live
+            out["message"] = ("Dhan login is in use on another computer (or web.dhan.co) since "
+                              f"{out['since']}: this computer stepped aside and does not log in to Dhan. "
+                              "Press Take over to use Dhan here (the other computer then steps aside).")
+            if live:
+                out["warning"] = (f"{live} LIVE trade(s) open here: their SL / targets are not sent from this computer "
+                                  "while it stands aside. Take over here, or manage them on the other computer.")
+        return out
+
+    def dhan_take_over(self, body=None):
+        """Take over: this computer holds the Dhan login again; every engine here logs in on its next call."""
+        claim_dhan_here("Take over")
+        try:
+            self.m._DHAN_DATA.update(ad=None, fail_at=0.0, block_s=300)   # market data logs in again now
+        except Exception:
+            pass
+        return {"ok": True, "message": "Taking over the Dhan login on this computer: the other copy steps aside"}
 
     def platform_change(self, body):
         """Add, switch on / off or remove a symbol (NIFTY dashboard only)."""
@@ -1047,6 +1085,7 @@ class GlassDashboard:
         g = getattr(self, "_gen", None) or {}
         if g.get("running"):
             return {"ok": False, "error": "Generate for ALL is already running"}
+        claim_dhan_here("Generate")
         peers = platform_peers()
         me = (os.getenv("PIVOT_SYMBOL") or "NIFTY").strip().upper()
         jobs = [(me, None)] + [(p.get("symbol") or p.get("label"), p["url"]) for p in peers]
@@ -1111,6 +1150,8 @@ class GlassDashboard:
         every symbol switched on, not only this one (AJ, 28 Dec: "one live scanner run on all symbols"):
         each other engine gets its own START ({"only": true}, so it does not pass it on again). A market
         that is closed or loading does not hold up the others. STOP still stops this page's symbol only."""
+        if not (body or {}).get("auto"):
+            claim_dhan_here("START")        # pressed on this computer: it holds the Dhan login now
         res = self._start_here()
         if not (body or {}).get("only"):
             if (res or {}).get("ok") or "already" in str((res or {}).get("error", "")):
@@ -1949,6 +1990,7 @@ def _make_handler(dash):
                 "/api/report/build": lambda: dash.report_build(body),
                 "/api/platform/change": lambda: dash.platform_change(body),
                 "/api/platform/generate-all": lambda: dash.generate_all(body),
+                "/api/dhan/take-over": lambda: dash.dhan_take_over(body),
                 "/api/platform/entry-levels": lambda: dash.platform_entry_levels(body),
                 "/api/next-day/build": lambda: dash.next_day_build(body),
                 "/api/platform/map-levels": lambda: dash.platform_map_levels(body),
@@ -2029,6 +2071,18 @@ def platform_peers() -> list:
         return []
 
 
+def dhan_token_dir() -> str:
+    return os.getenv("PIVOT_TOKEN_DIR") or BASE_DIR
+
+
+def claim_dhan_here(why="START"):
+    try:
+        from brokers.dhan import claim_dhan_login
+        claim_dhan_login(dhan_token_dir(), why)
+    except Exception as e:
+        print(f"[DHAN] claim note: {e}")
+
+
 def plain_data_reason(why: str) -> str:
     """The candle sources' errors in plain words, with what to do (AJ, 29 Dec: "waiting for levels of
     7 strike(s)" while both logins failed). The original text follows in brackets."""
@@ -2036,7 +2090,10 @@ def plain_data_reason(why: str) -> str:
     if not w:
         return ""
     up, out = w.upper(), []
-    if any(k in up for k in ("DH-901", "DH-906", "CANCELLED BY ANOTHER", "KEEPS CANCELLING", "DHAN LOGIN FAILED",
+    if "STEPPED ASIDE" in up:
+        out.append("Dhan login is in use on another computer: this one stepped aside. Press Take over Dhan here "
+                   "(Scanners strip) to generate on this computer")
+    if "STEPPED ASIDE" not in up and any(k in up for k in ("DH-901", "DH-906", "CANCELLED BY ANOTHER", "KEEPS CANCELLING", "DHAN LOGIN FAILED",
                              "ANOTHER PART OF THE APP", "ONCE EVERY 2 MINUTES")):
         out.append("Dhan login cancelled by another Dhan login (another computer or copy of the app with the same "
                    "Dhan account, or web.dhan.co): Dhan keeps only the newest token. Run the app on one computer only")
@@ -2175,7 +2232,7 @@ def keep_peers_running(dash, every_s: float = 30.0):
                         or not st.get("start_enabled") or not (st.get("controls") or {}).get("expiry"):
                     continue
                 try:
-                    req = urllib.request.Request(base + "/api/start", data=b'{"only": true}', method="POST",
+                    req = urllib.request.Request(base + "/api/start", data=b'{"only": true, "auto": true}', method="POST",
                                                  headers={"Content-Type": "application/json"})
                     with urllib.request.urlopen(req, timeout=40) as r:
                         res = json.loads(r.read() or b"{}")

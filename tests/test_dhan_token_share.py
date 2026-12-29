@@ -67,7 +67,13 @@ assert c._req("GET", "/fundlimit") == {"availabelBalance": 5}
 assert open(os.path.join(root, ".dhan_token")).read() == "FRESH"
 print("C DH-906: new token made once and saved for both engines: OK")
 
-# D: login keeps failing -> error raised, no endless loop
+# D: login keeps failing -> error raised, no endless loop (a fresh case: no earlier cancel on record,
+#    which would count as a second computer logging in and make this one step aside)
+for _f in (".dhan_cancel_at", ".dhan_aside"):
+    try:
+        os.remove(os.path.join(root, _f))
+    except OSError:
+        pass
 DhanAdapter._shared_token = ""
 open(os.path.join(root, ".dhan_token"), "w").write("STALE")
 d = DhanAdapter(dict(creds), log=lambda *x: None, cache_dir=crude)

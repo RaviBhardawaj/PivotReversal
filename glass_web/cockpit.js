@@ -402,6 +402,15 @@
       dp = {total_pts: Math.round(tr.reduce((a, i) => a + ptsOf(i), 0) * 100) / 100};
       o = Object.assign({}, o, {pnl_rs: allDay === "last" ? undefined : ms.reduce((a, m) => a + (Number((m.orders || {}).pnl_rs) || 0), 0),
         trades: n, max_trades: 0, max_loss_rs: 0});
+      // today with no filter: the engines' own trade files, every trade counted (as the chart desk and
+      // each symbol's page): the rows miss a strike's earlier trades once it trades again
+      if (!filt.size && allDay !== "last") {
+        const ms2 = (PLAT.data.markets || []).filter((m) => m.up), fs = (PLAT.data.futures || {}).rows || [];
+        const recs = ms2.flatMap((m) => m.today_trades || []);
+        const futPts = fs.reduce((a, f) => a + (Number((f.today || {}).total_pts) || 0), 0), futN = fs.reduce((a, f) => a + (Number((f.today || {}).trades) || 0), 0);
+        dp = {total_pts: Math.round((recs.reduce((a, t) => a + (Number(t.pts) || 0), 0) + futPts) * 100) / 100};
+        o = Object.assign({}, o, {trades: recs.length + futN});
+      }
     }
     const set = (id, t, c) => { const e = document.getElementById(id); if (e.textContent !== t) e.textContent = t; if (c !== undefined) e.className = c; };
     const pts = Number(dp.total_pts) || 0;

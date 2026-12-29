@@ -446,7 +446,7 @@ class GlassDashboard:
             return False
 
     def start_candles(self):
-        self.candle_book = candle_book.CandleBook(fetch=self._candle_fetch)
+        self.candle_book = candle_book.CandleBook(fetch=self._candle_fetch, min_gap_s=1.0)   # each engine 1 a second: 5 engines stay at Dhan's 5
         self._candle_watch = {}
 
         def run():

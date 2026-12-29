@@ -112,7 +112,7 @@
     const n = Math.max(bars.length, 30), cw = (W - ax - 6) / n, x = (j) => 4 + j * cw + cw / 2;
     let s = `<svg viewBox="0 0 ${W} ${H}" xmlns="http://www.w3.org/2000/svg" font-family="var(--mono)">`;
     for (let k = 1; k < 4; k++) { const yy = pad + k * (H - pad - bot) / 4; s += `<line x1="0" x2="${W - ax}" y1="${yy}" y2="${yy}" stroke="#181c23"/>`; }
-    const step = Math.max(1, Math.round(bars.length / Math.max(2, Math.floor((W - ax) / 90))));
+    const step = Math.max(1, Math.ceil(90 / cw));
     bars.forEach((b, j) => { if (j % step) return; const t = new Date(b[0] * 1000); s += `<text x="${Math.max(2, x(j) - 12)}" y="${H - 4}" fill="#5d636e" font-size="10">${String(t.getHours()).padStart(2, "0")}:${String(t.getMinutes()).padStart(2, "0")}</text>`; });
     const used = [];
     [...lv].sort((a, b) => (b[5] * 2 + b[4]) - (a[5] * 2 + a[4])).forEach(([lb, p, col, dash, , hl]) => {
@@ -149,7 +149,8 @@
   let selK = "";
   function chartCard(i) {
     const nx = nextOf(i), sa = slAway(i), d = cache.get(i.r.k) || {};
-    const off = d.ok && !d.live ? `<span class="an-off" title="No live price now: the chart waits for the feed">feed off</span>` : "";
+    const off = d.ok && !d.live ? `<span class="an-off" title="No live price now: the chart waits for the feed">feed off</span>`
+      : d.ok && /^history/.test(String(d.history || "")) ? `<span class="an-off" title="${esc(d.history)}">no morning candles</span>` : "";
     return `<section class="an-pane an-ch${i.r.k === selK ? " sel" : ""}" data-k="${esc(i.r.k)}">
       <div class="an-ph" data-sel="${esc(i.r.k)}"><b>${esc(CK.nameOf(i))}</b><span class="mu">${esc(symOf(i))}</span>${tag(i)}${tfs(i)}${off}<span class="sp"></span><b class="mono ${cls(i.move)}">${i.move === null ? "-" : sg(i.move)}</b></div>
       <div class="an-chips"><small>LTP <b class="mono">${px(i.ltp)}</b></small>
@@ -212,13 +213,20 @@
   const lotsBar = ([a, n]) => `<span class="an-lots">${Array.from({length: n}, (_, j) => `<i class="${j < a ? "on" : ""}"></i>`).join("")}</span> <span class="mu mono">${a}/${n}</span>`;
   function paintTable() {
     const nOrd = (((S || {}).orders || {}).positions || []).length, F = (typeof PLAT !== "undefined" && PLAT.data && PLAT.data.futures) || null;
-    const tabs = [["pos", "Positions", open().length], ["closed", "Closed", done().length], ["orders", "Orders", nOrd], ["futures", "Futures", F ? (F.rows || []).filter((r) => r.stage === "trade" || r.open).length : ""]];
+    const tabs = [["pos", "Positions", open().length], ["closed", "Closed", day().closed.length], ["orders", "Orders", nOrd], ["futures", "Futures", F ? (F.rows || []).filter((r) => r.stage === "trade" || r.open).length : ""]];
     const th = tabs.map(([k, n, c]) => `<a class="${tab === k ? "a" : ""}" data-antab="${k}">${n}${c !== "" ? `<em>${c}</em>` : ""}</a>`).join("");
     if (q("#an-tabs").innerHTML !== th) q("#an-tabs").innerHTML = th;
     const tfh = TF.map((m) => `<button class="${tf === m ? "a" : ""}" data-tf="${m}">${m}m</button>`).join("");
     if (q("#an-tf").innerHTML !== tfh) q("#an-tf").innerHTML = tfh;
     let h;
     if (tab === "closed") {
+      // every closed trade of the day from the trade files (a strike can close more than once)
+      const cs = day().closed.sort((a, b) => String(b.t.exit_time || "").localeCompare(String(a.t.exit_time || "")));
+      h = cs.length ? `<table class="an-t"><tr><th>Contract</th><th>Side</th><th class="n">Entry</th><th class="n">Exit</th><th class="n">Time</th><th>Result</th><th class="n">Points</th></tr>${cs.map(({t, p}) => {
+        const buy = t.side !== "SELL";
+        return `<tr><td><b>${esc(t.inst === "FUT" ? `${t.strike} FUT` : `${parseFloat(t.strike)} ${t.type}`)}</b> <span class="mu">${esc(t.sym || "")}</span></td><td><span class="tag ${buy ? "buy" : "sell"}">${buy ? "BUY" : "SELL"}</span> <span class="tag tf">${esc(t.tf || "15M")}</span></td><td class="n">${px(t.entry)}</td><td class="n">${px(t.exit)}</td><td class="n mu">${esc(String(t.entry_time || "").slice(0, 5))} → ${esc(String(t.exit_time || "").slice(0, 5))}</td><td>${esc(t.reason || t.kind || "Closed")}</td><td class="n ${cls(p)}"><b>${sg(p)}</b></td></tr>`; }).join("")}</table>`
+        : `<div class="an-empty">No closed trade today.</div>`;
+    } else if (false) {
       const ds = done();
       h = ds.length ? `<table class="an-t"><tr><th>Contract</th><th>Side</th><th class="n">Entry</th><th class="n">Exit</th><th class="n">Time</th><th>Result</th><th class="n">Points</th></tr>${ds.map((i) => { const t = CK.tradeOf(i) || {}, p = ptsOf(i);
         return `<tr data-sel="${esc(i.r.k)}"><td><b>${esc(CK.nameOf(i))}</b> <span class="mu">${esc(symOf(i))}</span></td><td>${tag(i)} ${tfs(i)}</td><td class="n">${px(t.entry || i.entry)}</td><td class="n">${px(t.exit || i.ltp)}</td><td class="n mu">${esc(String(t.entry_time || "").slice(0, 5))} → ${esc(String(t.exit_time || "").slice(0, 5))}</td><td>${esc(t.reason || String(i.status).replace(/^[^\w]+/u, "") || "Closed")}</td><td class="n ${cls(p)}"><b>${sg(p)}</b></td></tr>`; }).join("")}</table>`
@@ -252,6 +260,26 @@
     rep[days] = {at: Date.now(), r: (c || {}).r};
     try { const r = await fetch(`/api/report?days=${days}`, {cache: "no-store"}).then((x) => x.json()); if (r && r.ok) { rep[days] = {at: Date.now(), r}; paintPerf(); } } catch (e) { /* next round */ }
   }
+  // today's figures, one source everywhere: each engine's trade file (today_trades, the same
+  // trades its Day points add up: every closed trade and every open one at its live price), every
+  // shown symbol in ALL plus the futures watchlist's trades. The rows are not added up: a strike
+  // that trades again after an exit has one row but several trades.
+  function recs() {
+    const out = [], push = (ts, sym, mkt) => { for (const t of ts || []) out.push(Object.assign({}, t, {sym, mkt})); };
+    if (CK.allOn() && typeof PLAT !== "undefined" && PLAT.data) {
+      for (const m of PLAT.data.markets || []) if (m.up !== false) push(m.today_trades, m.label || m.symbol, m);
+      for (const f of ((PLAT.data.futures || {}).rows || [])) push((f.trades || []).map((t) => Object.assign({inst: "FUT", type: "FUT", strike: f.symbol, tf: "FUT"}, t)), "FUTURES", null);
+    } else push((S || {}).today_trades, ((S || {}).controls || {}).symbol || "", null);
+    return out;
+  }
+  function day() {
+    const os = open(), ds = done(), rs0 = recs();
+    const closed = rs0.filter((t) => t.status === "CLOSED").map((t) => ({t, p: Number(t.pts) || 0}));
+    const opened = rs0.filter((t) => t.status === "OPEN");
+    const openPts = opened.reduce((a, t) => a + (Number(t.pts) || 0), 0);
+    const total = Math.round((closed.reduce((a, c) => a + c.p, 0) + openPts) * 100) / 100;
+    return {os, ds, rs: rs0, closed, opened, openPts, total, wins: closed.filter((c) => c.p > 0), losses: closed.filter((c) => c.p < 0)};
+  }
   const sumM = (f) => (CK.allOn() && PLAT.data ? (PLAT.data.markets || []).reduce((a, m) => a + (Number(f(m)) || 0), 0) : Number(f(S)) || 0);
   function paintPerf() {
     const bars = (rows) => { const mx = Math.max(1, ...rows.map(([, v]) => Math.abs(v)));
@@ -259,22 +287,23 @@
     const seg = `<div class="an-seg">${[["today", "Today"], ["7", "7D"], ["30", "30D"]].map(([k, n]) => `<button class="${per === k ? "a" : ""}" data-per="${k}">${n}</button>`).join("")}</div>`;
     let kp, curve, bySym, bySet, closed, nClosed;
     if (per === "today") {
-      const ds = done(), os = open();
-      const closedPts = ds.map(ptsOf), wins = closedPts.filter((p) => p > 0), losses = closedPts.filter((p) => p < 0);
-      const openPts = os.reduce((a, i) => a + (i.move || 0), 0);
-      const total = sumM((x) => ((x || {}).day_points || {}).total_pts);
+      const D = day(), os = D.os;
+      const wins = D.wins.map((c) => c.p), losses = D.losses.map((c) => c.p), n = D.closed.length;
       const pnl = sumM((x) => ((x || {}).orders || {}).pnl_rs);
       const made = sumM((x) => ((x || {}).orders || {}).trades), mx = sumM((x) => ((x || {}).orders || {}).max_trades);
       const risk = os.reduce((a, i) => { const sl = slOf(i); return sl > 0 && i.ltp > 0 ? a + (i.buy ? sl - i.ltp : i.ltp - sl) : a; }, 0);
-      kp = [["Points", sg(total), cls(total)], ["P&L", rs(pnl), cls(pnl)], ["Win rate", closedPts.length ? Math.round(wins.length / closedPts.length * 100) + "%" : "-", ""],
+      kp = [["Points", sg(D.total), cls(D.total)], ["P&L", rs(pnl), cls(pnl)], ["Win rate", n ? Math.round(wins.length / n * 100) + "%" : "-", ""],
         ["Avg win / loss", `${wins.length ? sg(wins.reduce((a, b) => a + b, 0) / wins.length, 1) : "-"} / ${losses.length ? sg(losses.reduce((a, b) => a + b, 0) / losses.length, 1) : "-"}`, ""],
-        ["Open risk to SL", os.length ? sg(risk, 1) : "-", risk < 0 ? "dn" : ""], ["Trades left", mx ? `${Math.max(0, mx - made)} / ${mx}` : "no limit", ""]];
-      const seq = ds.map((i) => [String((CK.tradeOf(i) || {}).exit_time || ""), ptsOf(i)]).sort((a, b) => a[0].localeCompare(b[0]));
-      curve = [0]; for (const [, p] of seq) curve.push(curve[curve.length - 1] + p); curve.push(curve[curve.length - 1] + openPts);
-      const by = (f) => { const m = new Map(); for (const i of [...ds, ...os]) { const k = f(i); m.set(k, (m.get(k) || 0) + ptsOf(i)); } return [...m].sort((a, b) => b[1] - a[1]); };
-      bySym = by((i) => symOf(i) || "-"); bySet = by((i) => `${i.buy ? "BUY" : "SELL"} ${i.is1h && !i.is15 ? "1H" : "15M"}`);
-      nClosed = ds.length;
-      closed = ds.map((i) => { const t = CK.tradeOf(i) || {}; return {k: i.r.k, name: CK.nameOf(i), buy: i.buy, sym: symOf(i), et: t.entry_time, xt: t.exit_time, why: t.kind || "", p: ptsOf(i)}; })
+        ["Open risk to SL", os.length ? sg(risk, 1) : "-", risk < 0 ? "dn" : ""], ["Trades left", CK.allOn() ? "-" : mx ? `${Math.max(0, mx - made)} / ${mx}` : "no limit", ""]];
+      // points curve: closed trades in exit order, then the open trades' running points
+      // points curve: the day in time order, each closed trade at its exit, then the open trades now
+      const seq = D.closed.map((c) => [String(c.t.exit_time || c.t.entry_time || ""), c.p]).sort((a, b) => a[0].localeCompare(b[0]));
+      curve = [0]; for (const [, p] of seq) curve.push(curve[curve.length - 1] + p); curve.push(curve[curve.length - 1] + D.openPts);
+      const by = (f) => { const m = new Map(); for (const t of D.rs) { const k = f(t); m.set(k, (m.get(k) || 0) + (Number(t.pts) || 0)); } return [...m].sort((a, b) => b[1] - a[1]); };
+      bySym = by((t) => t.sym || "-");
+      bySet = by((t) => `${t.side === "SELL" ? "SELL" : "BUY"} ${t.tf || "15M"}`);
+      nClosed = n;
+      closed = D.closed.map((c) => ({k: "", name: c.t.inst === "FUT" ? `${c.t.strike} FUT` : `${parseFloat(c.t.strike)} ${c.t.type}`, buy: c.t.side !== "SELL", sym: c.t.sym, et: c.t.entry_time, xt: c.t.exit_time, why: c.t.kind || "", p: c.p}))
         .sort((a, b) => String(b.xt || "").localeCompare(String(a.xt || "")));
     } else {
       pullRep(per);
@@ -305,10 +334,10 @@
   // the top bar: day figures, every symbol's index price (click to switch), feed, scanners, mode
   function paintTop() {
     const set = (id, v, c) => { const e = q("#" + id); if (e.textContent !== v) e.textContent = v; if (c !== undefined) e.className = c; };
-    const pts = sumM((x) => ((x || {}).day_points || {}).total_pts), pnl = sumM((x) => ((x || {}).orders || {}).pnl_rs);
+    const D = day(), pts = D.total, pnl = sumM((x) => ((x || {}).orders || {}).pnl_rs);
     set("an-k-pts", sg(pts), "mono " + cls(pts)); set("an-k-pnl", rs(pnl), "mono " + cls(pnl));
     set("an-k-open", String(open().length), "mono");
-    set("an-k-wl", `${sumM((x) => ((x || {}).day_points || {}).wins)}/${sumM((x) => ((x || {}).day_points || {}).losses)}`, "mono");
+    set("an-k-wl", `${D.wins.length}/${D.losses.length}`, "mono");
     const ms = (typeof PLAT !== "undefined" && PLAT.data && PLAT.data.markets) || [];
     const all = CK.allOn();
     const items = (ms.length ? ms.filter((m) => m.enabled !== false) : [{self: true, label: ((S || {}).controls || {}).symbol || "NIFTY", spot: S.spot || {}}])

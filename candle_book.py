@@ -21,12 +21,16 @@ def _minute(t: datetime) -> datetime:
     return t.replace(second=0, microsecond=0)
 
 
+RETRY_S = 60.0               # a contract whose history failed is asked again after this
+
+
 class CandleBook:
     """1-minute candles per key. A key is any hashable, e.g. ("OPT", "PE", 82100, "31DEC2026")."""
 
     def __init__(self, fetch=None, min_gap_s: float = 0.4, now=None):
         self._bars = {}            # key -> {minute: [o, h, l, c]}
         self._seeded = {}          # key -> "ok" | "pending" | error text
+        self._err_at = {}          # key -> when its history last failed (asked again after RETRY_S)
         self._lock = threading.Lock()
         self._fetch = fetch        # fetch(key) -> [(datetime, o, h, l, c), ...]
         self._fetch_lock = threading.Lock()   # one history request at a time (Dhan: 5 a second)
@@ -81,12 +85,17 @@ class CandleBook:
                     book[m] = [ohlc[0], max(ohlc[1], live[1]), min(ohlc[2], live[2]), live[3]]
                 else:
                     book[m] = ohlc
-            self._seeded[key] = "ok"
+            # nothing came back (e.g. the data API had no candles yet): noted, asked again later
+            self._seeded[key] = "ok" if clean else "history: no candles came back"
+            if not clean:
+                self._err_at[key] = time.time()
 
     def ensure_seeded(self, key, wait: bool = False):
         """Fetch the key's history once, in the background unless wait. Returns its state."""
         with self._lock:
             st = self._seeded.get(key)
+            if st not in (None, "ok", "pending") and time.time() - self._err_at.get(key, 0) >= RETRY_S:
+                st = None              # a failed history is asked again a minute later, by itself
             if st is not None or self._fetch is None:
                 return st or "no history source"
             self._seeded[key] = "pending"
@@ -104,6 +113,7 @@ class CandleBook:
                     self._last_fetch = time.time()
                     with self._lock:
                         self._seeded[key] = f"history: {str(e)[:160]}"
+                        self._err_at[key] = time.time()
         if wait:
             run()
         else:

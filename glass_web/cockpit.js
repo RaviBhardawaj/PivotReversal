@@ -197,6 +197,26 @@
     const ts = (i.tr || (i.mkt || S || {}).today_trades || []).filter((t) => t.status === "CLOSED" && keyOf(t) === `${parseFloat(strikeNum(i.v.Strike))}|${i.v.Type}|${i.buy ? "BUY" : "SELL"}`);
     return ts.length ? {pts: ts.reduce((a, t) => a + (Number(t.pts) || 0), 0), n: ts.length, kind: ts[0].kind} : null;
   }
+  // the row's trade in the record: the open one for an open row, the last closed one for a done row
+  function tradeOf(i) {
+    if (i.r.trade) return i.r.trade;
+    const k = `${parseFloat(strikeNum(i.v.Strike))}|${i.v.Type}|${i.buy ? "BUY" : "SELL"}`;
+    const ts = (i.tr || (i.mkt || S || {}).today_trades || []).filter((t) => (i.fut ? true : keyOf(t) === k));
+    if (i.stage === "trade") return ts.find((t) => t.status === "OPEN") || null;
+    return ts.filter((t) => t.status === "CLOSED").sort((a, b) => String(a.exit_time).localeCompare(String(b.exit_time))).pop() || null;
+  }
+  const secs = (t) => { const m = /^(\d{1,2}):(\d{2})(?::(\d{2}))?/.exec(String(t || "")); return m ? +m[1] * 3600 + +m[2] * 60 + +(m[3] || 0) : null; };
+  const span = (a, b) => { if (a === null || b === null || b < a) return ""; const m = Math.round((b - a) / 60); return m >= 60 ? `${Math.floor(m / 60)}h ${m % 60}m` : `${m}m`; };
+  const nowSecs = () => { const d = new Date(); return d.getHours() * 3600 + d.getMinutes() * 60 + d.getSeconds(); };
+  // entry time @ price (and exit, and how long it ran) for a trade row
+  function timeChips(i) {
+    if (i.stage !== "trade" && i.stage !== "done") return "";
+    const t = tradeOf(i);
+    if (!t || !t.entry_time) return "";
+    const e = `<span><i>Entry</i>${esc(String(t.entry_time).slice(0, 8))} @ ${px(t.entry)}</span>`;
+    if (i.stage === "trade") return `<span class="tm">${e}${i.tr && allDay === "last" ? "" : (span(secs(t.entry_time), nowSecs()) ? `<span class="d">open ${span(secs(t.entry_time), nowSecs())}</span>` : "")}</span>`;
+    return `<span class="tm">${e}${t.exit_time ? `<span><i>Exit</i>${esc(String(t.exit_time).slice(0, 8))} @ ${px(t.exit)}</span>` : ""}<span class="d">${span(secs(t.entry_time), secs(t.exit_time))}</span></span>`;
+  }
   function stageOf(i) {
     if (i.trade && !i.closed) return "trade";
     if (i.trade && i.closed) return "done";
@@ -223,7 +243,9 @@
 
   function line(i) {
     // SL · Entry · T1..T5 evenly spaced; the dot is the LTP, placed between its two neighbours
-    const lv = [["SL", i.sl || fnum(i.v.LL)], ["E", i.entry], ...i.tg.map((t, j) => [`T${j + 1}`, t])].filter(([, v]) => v > 0);
+    // BUY: SL, E, T1..T5; SELL mirrored: T5..T1, E, SL (both read low price left, high price right)
+    let lv = [["SL", i.sl || fnum(i.v.LL)], ["E", i.entry], ...i.tg.map((t, j) => [`T${j + 1}`, t])].filter(([, v]) => v > 0);
+    if (!i.buy) lv = lv.reverse();
     if (lv.length < 2 || !(i.ltp > 0)) return "";
     const n = lv.length - 1, at = (j) => (j / n) * 100;
     const vals = lv.map(([, v]) => v), up = vals[vals.length - 1] >= vals[0];
@@ -234,11 +256,13 @@
       if (j === n - 1) pos = (up ? i.ltp > b : i.ltp < b) ? 100 : 0;
     }
     const ePos = at(lv.findIndex(([k]) => k === "E"));
-    const fillA = Math.min(ePos, pos), fillB = Math.max(ePos, pos), good = pos >= ePos;
-    return `<span class="ck-ln" style="--p:${pos.toFixed(1)}%">
+    const fillA = Math.min(ePos, pos), fillB = Math.max(ePos, pos), good = i.buy ? pos >= ePos : pos <= ePos;
+    const slPos = at(lv.findIndex(([k]) => k === "SL")), rz = i.buy ? `0,${ePos.toFixed(1)}` : `${ePos.toFixed(1)},100`;
+    return `<span class="ck-ln${i.buy ? "" : " s"}" style="--p:${pos.toFixed(1)}%;--e:${ePos.toFixed(1)}%">
       <i class="rail"></i><i class="fill ${good ? "g" : "r"}" style="left:${fillA.toFixed(1)}%;width:${(fillB - fillA).toFixed(1)}%"></i>
       ${lv.map(([k, v], j) => `<i class="tk${k === "E" ? " e" : ""}${/^T/.test(k) && +k.slice(1) <= i.hits ? " hit" : ""}" style="left:${at(j)}%"><em>${k}</em></i>`).join("")}
-      <b class="dot ${i.stage}"><span>${px(i.ltp)}</span></b></span>`;
+      <b class="dot ${i.stage}"><span>${i.stage === "done" && i.r.rec ? "exit " : ""}${px(i.ltp)}</span></b></span>${i.stage === "trade"
+        ? `<span class="dirn">${i.buy ? "<span>◂ loss</span><b>profit ▸</b>" : "<b>◂ profit</b><span>loss ▸</span>"}</span>` : ""}`;
   }
 
   function rowHTML(i) {
@@ -251,11 +275,11 @@
       : `<b class="big">${i.gap === null ? "-" : Math.abs(i.gap).toFixed(1)}<i>%</i></b><small>to entry</small>`;
     const st = i.stage === "trade" ? (i.hits ? `T${i.hits} hit` : (i.move || 0) >= 0 ? "In profit" : "In loss") : i.stage === "done" ? (String(i.status).replace(/^[^\w]+/u, "").replace(/\s*Closed$/, "") || "Closed") + " · closed"
       : i.setup ? (i.v["5M State"] || "Setup forming") : i.stage === "near" ? "Near entry" : "Waiting";
-    return `<div class="ck-r ${i.stage}${i.stage === "trade" && (i.move || 0) < 0 ? " loss" : ""}${k === sel ? " sel" : ""}" data-row="${esc(k)}" role="button" tabindex="0">
+    return `<div class="ck-r ${i.stage}${i.buy ? "" : " s"}${i.stage === "trade" && (i.move || 0) < 0 ? " loss" : ""}${k === sel ? " sel" : ""}" data-row="${esc(k)}" role="button" tabindex="0">
       <span class="pk${picked.has(k) ? " on" : ""}" data-pick="${esc(k)}" role="checkbox" aria-checked="${picked.has(k)}" aria-label="Select ${esc(nameOf(i))}"></span>
       <span class="who">${i.sym ? `<span class="sym">${esc(i.sym)}</span>` : ""}<b>${esc(nameOf(i))}</b><small><span class="tag ${i.buy ? "buy" : "sell"}">${i.buy ? "BUY" : "SELL"}</span>${i.is15 ? '<span class="tag tf">15M</span>' : ""}${i.is1h ? '<span class="tag tf">1H</span>' : ""}${i.isP ? '<span class="tag p">P</span>' : ""}<span class="exp">${esc(i.v.Expiry || "")}</span></small></span>
       <span class="what"><span class="stg"><i></i>${esc(st)}</span><small title="${esc(i.v.Signal || "")}">${esc(i.v.Signal || "-")}</small>
-        <small class="nt">${i.stage === "trade" ? nextT(i) : i.stage === "done" ? `Entry ${px(i.entry)} · ${i.r.rec ? "exit" : "now"} ${px(i.ltp)}` : `Entry ${px(i.entry)} · SL ${px(i.sl || fnum(i.v.LL))}`}</small></span>
+        ${timeChips(i) || `<small class="nt">${i.stage === "trade" ? nextT(i) : i.stage === "done" ? `Entry ${px(i.entry)} · ${i.r.rec ? "exit" : "now"} ${px(i.ltp)}` : `Entry ${px(i.entry)} · SL ${px(i.sl || fnum(i.v.LL))}`}</small>`}</span>
       <span class="ln">${line(i)}</span>
       <span class="rt">${right}</span></div>`;
   }
@@ -317,7 +341,11 @@
     const v = i.v, pos = posOf(i), side = i.buy ? (v.Type === "PE" ? "PE" : "CE") : "SELL";
     const sl = i.sl || fnum(v.LL), risk = i.entry && sl ? Math.abs(i.entry - sl) : 0, t1 = i.tg[0];
     const rr = risk && t1 ? Math.abs(t1 - i.entry) / risk : 0;
-    const lv = [["SL", sl, "sl"], ["Entry", i.entry, "e"], ...i.tg.map((t, j) => [`T${j + 1}`, t, j < i.hits ? "hit" : ""])];
+    let lv = [["SL", sl, "sl"], ["Entry", i.entry, "e"], ...i.tg.map((t, j) => [`T${j + 1}`, t, j < i.hits ? "hit" : ""])];
+    if (!i.buy) lv = lv.reverse();
+    const tt = (i.stage === "trade" || i.stage === "done") ? tradeOf(i) : null;
+    const tline = tt && tt.entry_time ? `<div class="ck-tl"><div><span>Entry time</span><b>${esc(String(tt.entry_time).slice(0, 8))}</b></div><div><span>Entry price</span><b>${px(tt.entry)}</b></div>
+      <div><span>${i.stage === "done" ? "Exit" : "Open for"}</span><b>${i.stage === "done" ? `${esc(String(tt.exit_time || "-").slice(0, 8))} @ ${px(tt.exit)}` : span(secs(tt.entry_time), nowSecs()) || "-"}</b></div></div>` : "";
     const curEL = (PEND.el || s.entry_levels || {})[side] || "";
     const elOpts = (EL[side] || {opts: []}).opts;
     const tf = tfOf(i), zSide = v.Type === "PE" ? "PE" : "CE";
@@ -333,7 +361,7 @@
       <div class="ck-dh"><div><span class="sym">${esc(i.sym || (s.controls || {}).symbol || "")} · ${esc(v.Expiry || "")}</span><h2>${esc(nameOf(i))} <span class="tag ${i.buy ? "buy" : "sell"}">${i.buy ? "BUY" : "SELL"}</span>${i.is15 ? '<span class="tag tf">15M</span>' : ""}${i.is1h ? '<span class="tag tf">1H</span>' : ""}</h2></div>
         <button class="btn icon ck-dx" data-ck="dclose" aria-label="Close">✕</button></div>
       <div class="ck-hero"><div class="l"><span>Last price</span><b>${px(i.ltp)}</b></div>${hero}</div>
-      <div class="ck-big">${line(i)}</div>
+      ${tline}<div class="ck-big">${line(i)}</div>
       <div class="ck-lv">${lv.map(([n, x, c]) => `<div class="${c}${x > 0 ? "" : " none"}"><span>${n}</span><b>${px(x)}</b></div>`).join("")}
         <div class="rr"><span>Risk : reward to T1</span><b>${rr ? "1 : " + rr.toFixed(1) : "-"}</b></div></div>
       <div class="ck-why"><div><span>Signal</span><b>${esc(v.Signal || "-")}</b></div><div><span>5M state</span><b>${esc(v["5M State"] || "-")}</b></div>
@@ -429,9 +457,10 @@
       const open = ts.find((t) => t.status === "OPEN"), t = open || ts[ts.length - 1], buy = t.side === "BUY";
       const status = open ? "Active (from the trade record)"
         : /SL/.test(t.kind || "") && !/Trailing/.test(t.kind || "") ? "SL Hit" : (t.kind || "Exit");   // recInfo marks it closed
-      out.push({k: `rec|${k}`, rec: true, tag: open ? (buy ? "active_buy" : "active_sell") : "",
+      out.push({k: `rec|${k}`, rec: true, trade: t, tag: open ? (buy ? "active_buy" : "active_sell") : "",
         v: {Strike: t.strike, Type: t.type, Side: buy ? "🟢 BUY" : "🔴 SELL", Status: status, Entry: t.entry, SL: t.sl,
-          LTP: t.exit, Expiry: t.expiry || "", "Trading Zone": t.tf === "1H" ? "1H" : "15M", Signal: t.reason || ""}});
+          LTP: t.exit, Expiry: t.expiry || "", "Trading Zone": t.tf === "1H" ? "1H" : "15M", Signal: t.reason || "",
+          ...Object.fromEntries((t.targets || []).map((x, j) => [`T${j + 1}`, x || ""]))}});
     }
     return out;
   }

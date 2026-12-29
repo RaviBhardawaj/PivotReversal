@@ -333,7 +333,7 @@ class GlassDashboard:
         return snap
 
     _TRADE_KEYS = ("id", "strike", "type", "side", "tf", "pts", "status", "kind", "reason", "entry", "sl",
-                   "exit", "entry_time", "exit_time", "expiry", "inst")
+                   "exit", "entry_time", "exit_time", "expiry", "inst", "targets")
 
     def today_trades(self):
         """Today's recorded trades of this engine, short form, so the cockpit shows a closed row's

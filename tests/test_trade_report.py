@@ -118,4 +118,14 @@ assert tr.lot_info(dict(L, Action="SELL", Entry_Price=100, Target_1=90, Target_2
 assert tr.lot_info(dict(L, Lots=5, Lots_Open=1, Booked_Pts=100), True) == (5, 1, 100.0)   # the engine's own lot fields win
 print("E 5-lot trades: lots open and booked points; older and real-order trades one lot: OK")
 
+# F. The last trading day before today (the ALL view after midnight / before the open)
+ld = tempfile.mkdtemp()
+write(ld, [row("NIFTY_CE_25000_01JAN2027_20261224_1", "2026-12-24", "10:00:00", "NIFTY", "CE", 25000, 100, 120, "Target 1 Hit", 20),
+           row("NIFTY_PE_25000_01JAN2027_20261226_1", "2026-12-26", "11:00:00", "NIFTY", "PE", 25000, 90, 80, "SL Hit", -10)])
+day, ts = tr.last_day(ld, "2026-12-28")
+assert day == "2026-12-26" and len(ts) == 1 and ts[0]["status"] == "CLOSED" and ts[0]["pts"] == -10
+assert tr.last_day(ld, "2026-12-26")[0] == "2026-12-24"                       # today's own trades are not the last day
+assert tr.last_day(tempfile.mkdtemp(), "2026-12-28") == ("", [])
+print("F last trading day: OK")
+
 print("TRADE REPORT TESTS PASSED")

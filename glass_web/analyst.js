@@ -108,8 +108,9 @@
     let L = [];
     if (sl > 0) L.push({k: "SL", p: sl, col: COL.SL, kind: "sl"});
     if (i.entry > 0) L.push({k: "E", p: i.entry, col: COL.E, kind: "e"});
-    i.tg.forEach((t, j) => { if (!(t > 0)) return; if (j < i.hits) L.push({k: "✓T" + (j + 1), p: t, col: COL.S, kind: "hit"}); else if (nx && nx.n === j + 1) L.push({k: "T" + (j + 1), p: t, col: COL.N, kind: "next"}); });
-    const piv = Object.entries((d && d.levels) || {}).filter(([, v]) => v > 0).map(([k, v]) => ({k, p: v, col: k === "P" ? COL.P : k[0] === "R" ? COL.R : COL.S, kind: "piv"}));
+    i.tg.forEach((t, j) => { if (t > 0 && nx && nx.n === j + 1) L.push({k: "T" + (j + 1), p: t, col: COL.N, kind: "next"}); });
+    const piv = [];   // design K: the strip under the chart carries the targets; pivots stay off the chart
+    void Object.entries((d && d.levels) || {}).filter(([, v]) => v > 0).map(([k, v]) => ({k, p: v, col: k === "P" ? COL.P : k[0] === "R" ? COL.R : COL.S, kind: "piv"}));
     // a pivot on the same price as a trade level is named with it ("T2 · P")
     const same = (a, b) => Math.abs(a - b) <= Math.max(0.06, Math.abs(b) * 0.002);
     for (const pv of piv) { const hit = L.find((l) => same(l.p, pv.p)); if (hit) hit.k += " · " + pv.k; else L.push(pv); }
@@ -120,9 +121,9 @@
     L = must.concat(rest.slice(0, Math.max(0, 6 - must.filter(inR).length)));
     const above = L.filter((l) => l.p > hi && l.kind !== "piv" && l.kind !== "hit").sort((a, b) => (b.kind === "next") - (a.kind === "next") || a.p - b.p).slice(0, 2);
     const below = L.filter((l) => l.p < lo && l.kind !== "piv" && l.kind !== "hit").sort((a, b) => (b.kind === "next") - (a.kind === "next") || b.p - a.p).slice(0, 2);
-    const ax = 70, pad = 14 + (above.length ? 15 * above.length : 0), bot = 15 + (below.length ? 15 * below.length : 0);
+    const ax = 62, pad = 8 + (above.length ? 15 * above.length : 0), bot = 4 + (below.length ? 15 * below.length : 0);
     const y = (p) => pad + (hi - p) / (hi - lo) * (H - pad - bot);
-    const n = Math.max(bars.length, 40), cw = (W - ax - 8) / n, x = (j) => 4 + j * cw + cw / 2;
+    const n = Math.max(bars.length, 30), cw = (W - ax - 8) / n, x = (j) => 4 + j * cw + cw / 2;
     const fx = (p) => (p >= 1000 ? Math.round(p) : p.toFixed(1));
     let s = `<svg viewBox="0 0 ${W} ${H}" xmlns="http://www.w3.org/2000/svg" font-family="Roboto Mono,monospace">`;
     for (let k = 1; k < 4; k++) { const yy = pad + k * (H - pad - bot) / 4; s += `<line x1="0" x2="${W - ax}" y1="${yy}" y2="${yy}" stroke="#181c23"/>`; }
@@ -141,7 +142,7 @@
     // levels off the scale: a tag on the edge, nearest first, with the distance from the price
     const tagW = Math.min(W - 8, 200);
     const edge = (arr, top) => arr.forEach((l, j) => {
-      const yy = top ? 3 + j * 15 : H - 15 - (j + 1) * 15 + 13, hl = l.kind === "next", dd = i.ltp > 0 ? Math.abs(l.p - i.ltp).toFixed(2) : "-";
+      const yy = top ? 3 + j * 15 : H - (j + 1) * 15, hl = l.kind === "next", dd = i.ltp > 0 ? Math.abs(l.p - i.ltp).toFixed(2) : "-";
       s += `<rect x="${W - tagW - 2}" y="${yy}" width="${tagW}" height="13" rx="2" fill="${l.col}" opacity="${hl ? 0.95 : 0.14}"/><text x="${W - tagW + 3}" y="${yy + 9.5}" fill="${hl ? "#1a1200" : l.col}" font-size="9.5" font-weight="700">${top ? "▲" : "▼"} ${hl ? "NEXT " : ""}${esc(l.k)} ${px(l.p)} · ${dd} away</text>`;
     });
     edge(above, true); edge(below, false);
@@ -149,8 +150,6 @@
       const up = b[4] >= b[1], col = up ? "#26c281" : "#ef5350", bw = Math.max(1.2, cw * 0.62);
       s += `<line x1="${x(j)}" x2="${x(j)}" y1="${y(b[2])}" y2="${y(b[3])}" stroke="${col}"/><rect x="${x(j) - bw / 2}" y="${y(Math.max(b[1], b[4]))}" width="${bw}" height="${Math.max(1, Math.abs(y(b[1]) - y(b[4])))}" fill="${col}"/>`;
     });
-    const step = Math.max(1, Math.ceil(80 / cw));
-    bars.forEach((b, j) => { if (j % step) return; const t = new Date(b[0] * 1000); s += `<text x="${Math.max(2, x(j) - 14)}" y="${H - 3}" fill="#5d6570" font-size="9.5">${String(t.getHours()).padStart(2, "0")}:${String(t.getMinutes()).padStart(2, "0")}</text>`; });
     const tt = CK.tradeOf(i);
     if (tt && tt.entry_time && bars.length && i.entry > lo && i.entry < hi) {
       const es = String(tt.entry_time).slice(0, 5), j = bars.findIndex((b) => { const t = new Date(b[0] * 1000); return `${String(t.getHours()).padStart(2, "0")}:${String(t.getMinutes()).padStart(2, "0")}` >= es; });
@@ -178,7 +177,20 @@
       <div class="an-chips"><small>LTP <b class="mono">${px(i.ltp)}</b></small>
         ${nx ? `<span class="an-nt">Next T${nx.n} <b class="mono pv">${px(nx.t)} ·</b> <b class="mono">${nx.away === null ? "-" : nx.away.toFixed(2)}</b><span class="aw"> away</span></span>` : `<span class="an-nt">All targets hit</span>`}
         <span class="an-sl">SL <b class="mono">${px(slOf(i))}</b><b class="mono sd"> · ${sa === null ? "-" : sa.toFixed(2)}</b></span></div>
-      <div class="an-cv"></div></section>`;
+      <div class="an-cv"></div>${strip(i)}</section>`;
+  }
+  // SL → E → T1…T5 with the price dot: where the trade stands, targets hit in green, the next in yellow
+  function strip(i) {
+    const sl = slOf(i), tg = i.tg.filter((t) => t > 0), nx = nextOf(i);
+    const pts = [sl, i.entry, ...tg].filter((p) => p > 0);
+    if (pts.length < 3 || !(i.entry > 0)) return `<div class="an-strip"></div>`;
+    const lo = Math.min(...pts), hi = Math.max(...pts), w = (hi - lo) || 1;
+    const pc = (p) => Math.max(0, Math.min(100, (i.buy ? p - lo : hi - p) / w * 100));
+    const at = i.ltp > 0 ? pc(i.ltp) : pc(i.entry), e = pc(i.entry), a = Math.min(e, at), z = Math.max(e, at);
+    const mk = [["SL", sl, "sl"], ["E", i.entry, "e"], ...i.tg.map((t, j) => ["T" + (j + 1), t, j < i.hits ? "h" : nx && nx.n === j + 1 ? "n" : ""])].filter(([, p]) => p > 0);
+    return `<div class="an-strip" title="SL ${px(sl)} · entry ${px(i.entry)} · ${i.tg.map((t, j) => `T${j + 1} ${px(t)}`).join(" · ")}"><i class="ln"></i><i class="fill ${(i.move || 0) >= 0 ? "up" : "dn"}" style="left:${a.toFixed(1)}%;width:${(z - a).toFixed(1)}%"></i>` +
+      mk.map(([k, p, c]) => `<i class="mk ${c}" style="left:${pc(p).toFixed(1)}%"></i><span class="lb ${c}" style="left:${pc(p).toFixed(1)}%">${k}</span>`).join("") +
+      `<i class="dot" style="left:${at.toFixed(1)}%"></i></div>`;
   }
   // the chips row never spills: the prices drop out first, then the word "away"
   function fitChips(c) {
@@ -202,13 +214,13 @@
         : `<div class="an-empty">No setup waiting right now.</div>`}</div></section>`;
   }
   function paintGrid() {
-    const os = open().sort((a, b) => (b.move || 0) - (a.move || 0)).slice(0, 8);
-    const cells = os.length + 1, cols = 3, rows = Math.ceil(cells / cols);
+    const os = open().sort((a, b) => (b.move || 0) - (a.move || 0)).slice(0, 11);
+    const cells = os.length + 1, cols = cells <= 6 ? 3 : 4, rows = Math.ceil(cells / cols);
     const g = q("#an-grid");
     const sig = os.map((i) => i.r.k).join(",") + "|" + tf;
     if (g._sig !== sig) {
       g._sig = sig;
-      g.style.setProperty("--rows", rows);
+      g.style.setProperty("--rows", rows); g.style.setProperty("--cols", cols);
       g.style.setProperty("--su", cols * rows - cells + 1);     // the setups pane takes the rest of its row
       g.innerHTML = (os.length ? os.map(chartCard).join("") : `<section class="an-pane an-none"><div class="an-empty"><b>No open trade</b><span>Charts show here when a trade opens. ${(S || {}).feed_running ? "The live scanner is running." : `<button class="btn go" data-ck="startall">▶ Start live scanner</button>`}</span></div></section>`) + setupsCard();
       g.querySelectorAll(".an-cv").forEach((el) => { const ro = new ResizeObserver(() => { const i = open().find((x) => x.r.k === el.parentNode.dataset.k); if (i) { draw(el, i, cache.get(i.r.k)); fitChips(el.parentNode); } }); ro.observe(el); });
@@ -218,7 +230,8 @@
         const c = g.querySelector(`.an-ch[data-k="${CSS.escape(i.r.k)}"]`); if (!c) continue;
         c.classList.toggle("sel", i.r.k === selK);
         const tmp = document.createElement("div"); tmp.innerHTML = chartCard(i);
-        const ph = tmp.querySelector(".an-ph"), ch = tmp.querySelector(".an-chips");
+        const ph = tmp.querySelector(".an-ph"), ch = tmp.querySelector(".an-chips"), st = tmp.querySelector(".an-strip"), st0 = c.querySelector(".an-strip");
+        if (st && st0 && st0.innerHTML !== st.innerHTML) st0.outerHTML = st.outerHTML;
         let ch2 = false;
         if (c.querySelector(".an-ph").innerHTML !== ph.innerHTML) { c.querySelector(".an-ph").innerHTML = ph.innerHTML; ch2 = true; }
         if (c.querySelector(".an-chips").innerHTML !== ch.innerHTML) { c.querySelector(".an-chips").innerHTML = ch.innerHTML; ch2 = true; }

@@ -328,19 +328,31 @@ class GlassDashboard:
             "highlights": self.insights.get_highlights() if getattr(self, "insights", None) else {},
             "day_points": self.day_points(),
             "today_trades": self.today_trades(),
+            "last_day": self.last_day_trades(),
         })
         return snap
+
+    _TRADE_KEYS = ("id", "strike", "type", "side", "tf", "pts", "status", "kind", "reason", "entry", "sl",
+                   "exit", "entry_time", "exit_time", "expiry", "inst")
 
     def today_trades(self):
         """Today's recorded trades of this engine, short form, so the cockpit shows a closed row's
         booked points (from the trade file) instead of its live price."""
         try:
             d, active = self._own_trades()
-            return [{k: t.get(k) for k in ("id", "strike", "type", "side", "tf", "pts", "status", "kind", "reason", "entry", "sl",
-                                                 "exit", "entry_time", "exit_time", "expiry", "inst")}
-                    for t in trade_report.day_trades(d, active)]
+            return [{k: t.get(k) for k in self._TRADE_KEYS} for t in trade_report.day_trades(d, active)]
         except Exception:
             return []
+
+    def last_day_trades(self):
+        """The last trading day's trades before today (date and short rows), for the ALL view when
+        today has none yet (after midnight, before the open). The trade file is cached by its mtime."""
+        try:
+            d, _ = self._own_trades()
+            day, trades = trade_report.last_day(d)
+            return {"date": day, "trades": [{k: t.get(k) for k in self._TRADE_KEYS} for t in trades]}
+        except Exception:
+            return {"date": "", "trades": []}
 
     def _test_figures(self, orders, eng, sym, exch):
         """TEST mode (broker OFF) with no simulated order today: the top boxes show today's
@@ -671,14 +683,21 @@ class GlassDashboard:
         msg = f"Entry levels {lv} saved for {', '.join(done)}." + (f" Not saved: {', '.join(failed)}." if failed else "")
         return {"ok": bool(done), "message": msg, "done": done, "failed": failed}
 
-    def _market_rows(self, st: dict) -> dict:
-        """What the ALL view and the Symbols card need from one engine's /api/state."""
+    # the row columns the ALL view shows (the full row has about 40)
+    _ALL_COLS = ("Strike", "Type", "Side", "Status", "Signal", "Entry", "SL", "LL", "T1", "T2", "T3", "T4", "T5", "LTP",
+                 "Trading Zone", "Expiry", "5M State", "OI", "Volume")
+
+    def _market_rows(self, st: dict, full: bool = False) -> dict:
+        """What the ALL view and the Symbols card need from one engine's /api/state. full (the ALL
+        view): every row, planned setups too, in short form, and the last trading day's trades."""
         o = st.get("orders") or {}
         rows = []
         for r in st.get("rows") or []:
             v, tag = r.get("v") or {}, str(r.get("tag") or "")
             stt = str(v.get("Status") or "")
-            if tag in ("active_buy", "active_sell", "target", "sl") or any(
+            if full:
+                rows.append({"k": r.get("k"), "tag": tag, "v": {c: v.get(c) for c in self._ALL_COLS if c in v}})
+            elif tag in ("active_buy", "active_sell", "target", "sl") or any(
                     k in stt for k in ("Target", "T1", "T2", "T3", "T4", "T5", "SL Hit", "Exit", "Closed", "Square", "Trailing")):
                 rows.append(r)
         sp = st.get("spot") or {}
@@ -687,23 +706,31 @@ class GlassDashboard:
                 "orders": {k: o.get(k) for k in ("trades", "open", "pnl_rs", "source", "max_trades")},
                 "entry_levels": st.get("entry_levels") or {}, "day_points": st.get("day_points") or {},
                 "spot": {"symbol": sp.get("symbol", ""), "price": sp.get("price", 0), "zone": sp.get("zone", "")},
-                "rows": rows, "today_trades": st.get("today_trades") or []}
+                "rows": rows, "today_trades": st.get("today_trades") or [],
+                **({"last_day": st.get("last_day") or {"date": "", "trades": []}, "rows_total": len(st.get("rows") or []),
+                    "time": st.get("time") or st.get("now") or ""} if full else {})}
 
-    def platform_state(self):
+    def platform_state(self, full: bool = False):
         """Every market of the platform with its live trades, mode and day points, for the ALL view
-        and the Symbols card. Each other engine is asked on 127.0.0.1 (3 s at most, in parallel)."""
+        and the Symbols card. Each other engine is asked on 127.0.0.1 (3 s at most, in parallel).
+        full (the ALL view): every row with its planned setups, the last trading day's trades and the
+        futures watchlist too; an engine that does not answer is listed with why (its data is missing)."""
         import urllib.request
         import platform_symbols as ps
         now = time.time()
-        cache = getattr(self, "_plat_cache", None)
+        caches = getattr(self, "_plat_caches", None)
+        if caches is None:
+            caches = self._plat_caches = {}
+        cache = caches.get(full) if getattr(self, "_plat_cache", 1) is not None else None
         if cache and now - cache[0] < 1.5:
             return cache[1]
         rows = ps.load()
         me = (os.getenv("PIVOT_SYMBOL") or ps.MAIN_SYMBOL).strip().upper()
         markets = [{"symbol": me, "label": ps.label(me) if me != ps.MAIN_SYMBOL else me, "url": "", "self": True,
-                    "enabled": True, **self._market_rows(self.live_state())}]
+                    "enabled": True, **self._market_rows(self.live_state(), full)}]
         peers = platform_peers()
         out = [None] * len(peers)
+        fut = {}
 
         def ask(i, p):
             base = {"symbol": p.get("symbol") or p.get("label", ""), "label": p.get("label", ""), "url": p["url"],
@@ -711,14 +738,28 @@ class GlassDashboard:
             try:
                 with urllib.request.urlopen(p["url"].rstrip("/") + "/api/state", timeout=3) as r:
                     st = json.loads(r.read() or b"{}")
-                out[i] = {**base, **self._market_rows(st)}
+                out[i] = {**base, **self._market_rows(st, full)}
             except Exception as e:
-                out[i] = {**base, "up": False, "rows": [], "error": "starting" if "refused" in str(e).lower() else str(e)[:80]}
+                msg = str(e).lower()
+                out[i] = {**base, "up": False, "rows": [],
+                          "error": "starting" if "refused" in msg else "not answering (timed out)" if "timed out" in msg else str(e)[:80]}
+
+        def ask_fut():
+            try:
+                fut["state"] = self.futures_state()
+            except Exception as e:
+                fut["state"] = {"ok": False, "up": False, "rows": [], "note": str(e)[:80]}
         th = [threading.Thread(target=ask, args=(i, p), daemon=True) for i, p in enumerate(peers)]
+        if full:
+            th.append(threading.Thread(target=ask_fut, daemon=True))
         for t in th:
             t.start()
         for t in th:
             t.join(4)
+        for i, p in enumerate(peers):              # still no answer after 4 s: listed as missing, never left out
+            if out[i] is None:
+                out[i] = {"symbol": p.get("symbol") or p.get("label", ""), "label": p.get("label", ""), "url": p["url"],
+                          "self": False, "enabled": True, "up": False, "rows": [], "error": "not answering (timed out)"}
         markets += [x for x in out if x]
         on = {r["symbol"] for r in rows if r["enabled"]}
         for r in rows:                              # switched off: listed in the card, no engine
@@ -729,7 +770,14 @@ class GlassDashboard:
             x["exchange"] = ps.exchange(x["symbol"]) if x["symbol"] else ""
         res = {"ok": True, "markets": markets, "max": ps.MAX_ENGINES, "gen": dict(getattr(self, "_gen", {}) or {}),
                "platform": os.getenv("GLASS_PLATFORM") == "1"}
-        self._plat_cache = (now, res)
+        if full:
+            f = fut.get("state") or {"up": False, "rows": [], "note": "not answering (timed out)"}
+            res["futures"] = {"up": bool(f.get("up")), "note": f.get("note") or f.get("feed_note") or "",
+                              "rows": [{k: r.get(k) for k in ("symbol", "tsym", "expiry", "exchange", "ltp", "fresh", "market_open",
+                                                              "levels", "buy", "sell", "orders", "open", "today", "trades")}
+                                       for r in f.get("rows") or []]}
+        self._plat_cache = res
+        caches[full] = (now, res)
         return res
 
     def platform_scanners(self):
@@ -1626,7 +1674,7 @@ def _make_handler(dash):
                 if u.path == "/api/markets":
                     return self._send(200, markets_info())
                 if u.path == "/api/platform":
-                    return self._send(200, dash.platform_state())
+                    return self._send(200, dash.platform_state(full=parse_qs(u.query).get("full", [""])[0] == "1"))
                 if u.path == "/api/upcoming":
                     return self._send(200, dash.upcoming())
                 if u.path == "/api/platform/scanners":

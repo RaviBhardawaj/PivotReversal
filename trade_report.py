@@ -268,6 +268,19 @@ def day_trades(data_dir, active=None, today=None):
     return out
 
 
+def last_day(data_dir, today=None):
+    """(date, trades) of the last trading day before today that has trades in this engine's file,
+    closed ones as _norm rows (for the ALL view after midnight / before the open); ("", []) if none."""
+    today = today or datetime.now().strftime("%Y-%m-%d")
+    days = {r.get("Date") for r in _read_csv(os.path.join(os.path.abspath(data_dir), TRADES_NAME))
+            if r.get("Trade_ID") and str(r.get("Date") or "") < today and str(r.get("Status") or "").strip().upper() == "CLOSED"}
+    days.discard(None)
+    if not days:
+        return "", []
+    d = max(days)
+    return d, day_trades(data_dir, [], d)
+
+
 def _group(trades, key):
     g = {}
     for t in trades:

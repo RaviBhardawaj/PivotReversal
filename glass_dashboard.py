@@ -25,6 +25,7 @@ from urllib.parse import parse_qs, urlparse
 import deleted_strikes   # dashboard deletes, kept on disk until restored
 import insights_runner   # strike highlights, liquidity sweeps, daily report
 import trade_report      # day's points and the all-symbol points report (trade files on disk)
+import candle_book       # live chart candles from the shared feed's prices (no new broker connection)
 
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 WEB_DIR = os.path.join(BASE_DIR, "glass_web")
@@ -376,6 +377,156 @@ class GlassDashboard:
             rs += float(t["pts"] or 0) * lot * lots
         orders.update(source="TEST_TRADES", trades=len(trades), pnl_rs=round(rs, 2),
                       open=sum(1 for t in trades if t["status"] == "OPEN"), lot_size=lot)
+
+    # ── live chart candles (AJ, 29 Dec: real-time charts with the trade's levels) ──
+    # The sampler reads the shared feed's last price once a second, only while the feed is live
+    # (feed_fresh), for every open trade, this symbol's spot and any contract a chart asked for in
+    # the last 10 minutes. The morning comes once per contract from the 1-minute history the
+    # catch-up uses. No new broker socket; history requests go one at a time.
+    CANDLE_WATCH_S = 600
+
+    def _candle_fetch(self, key):
+        m = self.m
+        if key[0] == "SPOT":
+            # Dhan only, straight: underlying_bars would mark Angel "down" for the level source
+            # (it has no 1-minute interval there)
+            _tok, _aex, did, dseg, dinst = m.underlying_instrument(key[1])
+            now = datetime.now()
+            return m.dhan_intraday_candles(m._dhan_data_login(), did, dseg, dinst, 1,
+                                           now.replace(hour=9, minute=0, second=0, microsecond=0), now)
+        _, sym, ot, stk, exp = key
+        day = datetime.now().strftime("%Y-%m-%d")
+        try:
+            tok = m.LiveOrderManager.find_token(ot, stk, exp, sym)
+        except Exception:
+            tok = ""
+        return m.option_minute_bars(sym, exp, stk, ot, day, token=tok)
+
+    def _candle_keys(self):
+        m, feed = self.m, self.m.feed
+        with self.snap_lock:
+            ctl = dict(self.snap.get("controls") or {})
+        sym = (ctl.get("symbol") or os.getenv("PIVOT_SYMBOL") or "NIFTY").upper()
+        keys = {("SPOT", sym)}
+        tracker = getattr(feed, "forward_tracker", None)
+        try:
+            for t in (tracker.get_active_trades() if tracker else []):
+                keys.add(("OPT", str(t.get("Symbol") or sym).upper(), str(t.get("Type") or "").upper(),
+                          int(_f(t.get("Strike"))), str(t.get("Expiry") or "").upper()))
+        except RuntimeError:
+            pass
+        now = time.time()
+        for k, ts in list(self._candle_watch.items()):
+            if now - ts > self.CANDLE_WATCH_S:
+                del self._candle_watch[k]
+            else:
+                keys.add(k)
+        return keys
+
+    def _candle_price(self, key):
+        feed = self.m.feed
+        if key[0] == "SPOT":
+            with feed.lock:
+                return _f(feed.spot_price.get(key[1], 0))
+        return _f(feed.get_strike_ltp(key[2], key[3], key[4] or None))
+
+    def _feed_live(self) -> bool:
+        """Live prices now: the scanner runs, the session is open and a price came in the last
+        20 s (feed_fresh says True outside the session, when prices are only the last closes)."""
+        feed = self.m.feed
+        try:
+            if not getattr(feed, "running", False):
+                return False
+            sess = getattr(feed, "_ws_session_open", None)
+            if sess is not None and not sess():
+                return False
+            fresh = getattr(feed, "feed_fresh", None)
+            return bool(fresh and fresh())
+        except Exception:
+            return False
+
+    def start_candles(self):
+        self.candle_book = candle_book.CandleBook(fetch=self._candle_fetch)
+        self._candle_watch = {}
+
+        def run():
+            while True:
+                time.sleep(1.0)
+                try:
+                    if not self._feed_live():
+                        continue        # no live price: no candle (get_strike_ltp falls back to closes)
+                    for k in self._candle_keys():
+                        self.candle_book.add(k, self._candle_price(k))
+                except Exception as e:
+                    print(f"[GLASS] candles: {e}")
+        threading.Thread(target=run, name="candles", daemon=True).start()
+
+    def candles(self, q):
+        """GET /api/candles?symbol=SENSEX&type=PE&strike=82100&expiry=31DEC2026&tf=5, or
+        ?spot=SENSEX&tf=5. Bars are [epoch seconds, o, h, l, c], oldest first."""
+        peer = str(q.get("peer") or "").upper()
+        me = (os.getenv("PIVOT_SYMBOL") or "NIFTY").strip().upper()
+        if peer and peer != me:
+            return self._peer_candles(peer, q)
+        book = getattr(self, "candle_book", None)
+        if book is None:
+            return {"ok": False, "error": "Candles are not running"}
+        tf = int(_f(q.get("tf") or 1)) or 1
+        if q.get("spot"):
+            key = ("SPOT", str(q["spot"]).upper())
+        else:
+            try:
+                key = ("OPT", str(q.get("symbol") or "").upper(), str(q.get("type") or "").upper(),
+                       int(_f(q.get("strike"))), str(q.get("expiry") or "").upper())
+            except (TypeError, ValueError):
+                return {"ok": False, "error": "symbol, type, strike and expiry are needed"}
+            if not key[1] or key[2] not in ("CE", "PE") or not key[3]:
+                return {"ok": False, "error": "symbol, type, strike and expiry are needed"}
+        self._candle_watch[key] = time.time()
+        if q.get("retry") == "1":
+            book.retry_failed()
+        hist = book.ensure_seeded(key)
+        live = self._feed_live()
+        return {"ok": True, "key": list(key), "tf": tf, "bars": book.bars(key, tf),
+                "history": hist, "live": live, "levels": self._candle_levels(key)}
+
+    _LV = ("S3", "S2", "S1", "P", "R1", "R2", "R3")
+
+    def _candle_levels(self, key):
+        """The chart's pivots: the strike's own (as the engine trades it), or the spot's 15M ones."""
+        feed = self.m.feed
+        try:
+            with feed.lock:
+                if key[0] == "SPOT":
+                    sp = dict((feed.mtf_pivots or {}).get("15M") or {})
+                else:
+                    _, _sym, ot, stk, exp = key
+                    sp = feed.strike_pivots.get((ot, stk, exp)) or feed.strike_pivots.get((ot, stk)) or {}
+                    if not sp:
+                        for tok, meta in list((getattr(feed, "token_to_meta", {}) or {}).items()):
+                            if str(meta.get("opt_type")) == ot and int(_f(meta.get("strike"))) == stk and \
+                                    (not exp or str(meta.get("expiry") or "").upper() == exp):
+                                sp = feed.strike_pivots.get(str(tok)) or {}
+                                if sp:
+                                    break
+                    sp = dict(sp)
+        except Exception:
+            sp = {}
+        return {k: round(_f(sp.get(k)), 2) for k in self._LV if _f(sp.get(k)) > 0}
+
+    def _peer_candles(self, peer, q):
+        """A chart for a trade on another symbol's engine (the ALL view), asked through this one."""
+        import urllib.request
+        from urllib.parse import urlencode
+        p = next((x for x in platform_peers() if str(x.get("symbol") or x.get("label") or "").upper() == peer), None)
+        if not p:
+            return {"ok": False, "error": f"{peer}: no such engine"}
+        qs = urlencode({k: v for k, v in q.items() if k != "peer"})
+        try:
+            with urllib.request.urlopen(p["url"].rstrip("/") + "/api/candles?" + qs, timeout=3) as r:
+                return json.loads(r.read().decode("utf-8") or "{}")
+        except Exception as e:
+            return {"ok": False, "error": f"{peer}: not answering ({type(e).__name__})"}
 
     # ── points: today's total for this engine, and the report over every symbol ──
     def _own_trades(self):
@@ -1705,6 +1856,8 @@ def _make_handler(dash):
                     return self._send(200, dash.platform_upcoming())
                 if u.path == "/api/futures":
                     return self._send(200, dash.futures_state())
+                if u.path == "/api/candles":
+                    return self._send(200, dash.candles(q))
                 return self._static(u.path)
             except (BrokenPipeError, ConnectionResetError):
                 return          # the page was closed or reloaded mid-reply: nothing to report
@@ -2033,6 +2186,7 @@ def start(app, module, port=None):
     srv.daemon_threads = True
     srv.dash = dash
     dash.start_snapshots()
+    dash.start_candles()
     try:
         dash.insights = insights_runner.InsightsRunner(dash, module)
         dash.insights.start()

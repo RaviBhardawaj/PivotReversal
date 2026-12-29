@@ -139,6 +139,10 @@ strategy on its own price, as paper trades only (nothing is sent to Dhan):
 - Exits as the options' paper trades (SL, T1-T5, one re-entry after an SL). From 29 Dec the 5-lot exit: one lot at each of
   T1-T4, the last lot's SL moves to T1 after T4, anything open closes 5 minutes before the future's own close (NSE 15:25,
   MCX 5 minutes before its close). BUY (S1) and SELL (R1) are both on for a new future. Near month; from its expiry day the next month.
+- NSE index options square off at 3:00 PM (29 Dec): NIFTY, BANKNIFTY, FINNIFTY and MIDCPNIFTY CE / PE, BUY and SELL,
+  test (paper, 5-lot exit) and live trades alike, and no new entries for them from 3:00 PM. SENSEX / BANKEX, stock options,
+  futures and MCX keep their own square-off times. The list is `INDEX_3PM_SYMBOLS` in `.env`
+  (for example `INDEX_3PM_SYMBOLS=NIFTY,BANKNIFTY,SENSEX`).
 - Levels on the tick: every level (options and futures) is the exact pivot rounded to the contract's own price tick
   from the instrument list (Angel `tick_size`; Dhan `SEM_TICK_SIZE` for Dhan orders), so the screen, the entry / SL /
   target checks, the trade record and the order use the same tradable price. A level moves by at most half a tick;

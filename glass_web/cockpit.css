@@ -269,3 +269,17 @@ body.ck-all .ck-r .pk{display:none}body.ck-all .ck-r{padding-left:18px}
 .ck-warn{padding:8px 12px}.ck-warn .btn.sm{min-height:28px;padding:4px 10px}
 @media (max-width:900px){body.ck #mkt-switch{max-width:100%;overflow-x:auto;scrollbar-width:none}body.ck #ck-sub{min-width:0;max-width:100%}}
 .ck-r{overflow:hidden}
+/* trade cards: entry / exit time, SELL mirrored (29 Dec) */
+.ck-r .tm{display:flex;gap:5px;flex-wrap:wrap;margin-top:2px}
+.ck-r .tm span{font:600 11px var(--mono);color:var(--tx);background:var(--pane2);border:1px solid var(--line2);border-radius:6px;padding:0 6px;white-space:nowrap}
+.ck-r .tm span i{font-style:normal;color:var(--mut);font-weight:500;margin-right:4px}
+.ck-r .tm span.d{color:var(--mut)}
+.ck-r.s.trade{box-shadow:inset 3px 0 0 #c084fc}.ck-r.s.trade.loss{box-shadow:inset 3px 0 0 var(--r)}
+.ck-ln .rail{background:linear-gradient(90deg,rgba(251,107,111,.5) 0,rgba(251,107,111,.5) var(--e,16%),rgba(52,211,153,.25) var(--e,16%),rgba(52,211,153,.25))}
+.ck-ln.s .rail{background:linear-gradient(90deg,rgba(52,211,153,.25) 0,rgba(52,211,153,.25) var(--e,84%),rgba(251,107,111,.5) var(--e,84%),rgba(251,107,111,.5))}
+.dirn{display:flex;justify-content:space-between;font:600 9.5px var(--ui);color:var(--dim);letter-spacing:.04em;margin:-6px 6px 0}
+.dirn b{color:var(--mut);font-weight:600}
+.ck-tl{display:grid;grid-template-columns:1fr 1fr 1.3fr;gap:6px;margin:8px 0 0}
+.ck-tl>div{border:1px solid var(--line);border-radius:10px;padding:8px 10px;background:var(--card);min-width:0}
+.ck-tl span{display:block;font:600 10.5px var(--ui);color:var(--mut)}.ck-tl b{display:block;font:600 13.5px var(--mono);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.ck-r .dirn{display:none}.ck-big .dirn{margin:-2px 10px 4px}

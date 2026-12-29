@@ -891,6 +891,9 @@ async function openSettings() {
   setBroker = SET.broker && SET.brokers[SET.broker] ? SET.broker : "DHAN";
   drawBrokers(); drawOrders(); drawStrikes();
   $("s-trail-on").checked = !!SET.trail_sl; $("s-trail-msg").textContent = "";
+  const SW = SET.switches || {options: true, futures: true};
+  $("s-sw-options").checked = SW.options !== false; $("s-sw-futures").checked = SW.futures !== false;
+  $("s-sw-msg").textContent = "";
   $("s-bmsg").textContent = SET.status_msg || "";
 }
 function drawBrokers() {
@@ -936,6 +939,16 @@ $("s-osave").addEventListener("click", async () => {
   const r = await api("/api/settings/save", body);
   $("s-omsg").textContent = r.message || r.error || "";
 });
+
+for (const kind of ["options", "futures"]) {
+  $("s-sw-" + kind).addEventListener("change", async (e) => {
+    const want = e.target.checked;
+    $("s-sw-msg").textContent = "Saving…";
+    const r = await api("/api/settings/switch", {kind, on: want});
+    e.target.checked = r.ok === false ? !want : !!r.on;
+    $("s-sw-msg").textContent = r.message || r.error || "";
+  });
+}
 
 $("s-trail-on").addEventListener("change", async (e) => {
   const want = e.target.checked;

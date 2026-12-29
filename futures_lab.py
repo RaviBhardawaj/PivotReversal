@@ -239,10 +239,56 @@ class FuturesLab:
         except Exception as e:
             self.feed_note = f"subscribe failed: {e}"
 
+    def open_trades(self) -> bool:
+        """A futures trade is still open (it keeps its prices, targets and SL when switched off)."""
+        with self.lock:
+            rows = list(self.rows.values())
+        try:
+            return any(r.tracker.get_active_trades() for r in rows)
+        except Exception:
+            return True
+
+    def idle(self) -> bool:
+        """Futures trading switched OFF (Settings -> Orders) and no futures trade open: no
+        live-price connection (AJ, 29 Dec)."""
+        try:
+            import trading_switches
+            if trading_switches.futures_on():
+                return False
+        except Exception:
+            return False
+        return not self.open_trades()
+
+    @staticmethod
+    def _switch_off() -> bool:
+        try:
+            import trading_switches
+            return not trading_switches.futures_on()
+        except Exception:
+            return False
+
+    def switch_loop(self, every_s=5.0):
+        """Futures switched OFF while connected (and nothing open): close the connection."""
+        while self.running:
+            time.sleep(every_s)
+            f = self.feed
+            if f is not None and self.idle():
+                print("[FUTURES] Futures trading OFF and no open futures trade: live-price connection closed")
+                self.feed = None
+                try:
+                    f.close_connection()
+                except Exception:
+                    pass
+
     def feed_loop(self):
         from feed_hub import HUB_ENV, HubFeed
         wait = 3
         while self.running:
+            if self.idle():
+                self.feed, self.feed_state = None, "off"
+                self.feed_note = "Futures trading is OFF (Settings -> Orders): no new entries, no live prices"
+                time.sleep(5)
+                continue
             addr = os.getenv(HUB_ENV)
             if not addr and not self.feed_factory:
                 self.feed_state, self.feed_note = "waiting", "the shared Dhan socket is not running (start the NIFTY dashboard)"
@@ -408,6 +454,12 @@ class FuturesLab:
         sell_e = m.check_option_sell_entry(lx, tp, "PE", hh=st_sell.hh, state=st_sell.state, level=st_sell.trigger_level,
                                            opt_high=hx)
         mkt_open = m.is_live_market_open(now)
+        try:
+            import trading_switches
+            if not trading_switches.futures_on():
+                mkt_open = False      # Futures trading OFF: no new entries (open trades still exit below)
+        except Exception:
+            pass
         tg = lambda st, e: [y(st.targets[i] if len(st.targets) > i else e[f"T{i + 1}"]) for i in range(5)]
 
         fp = getattr(st_sell, "frozen_pivots", None) or tp
@@ -576,13 +628,14 @@ class FuturesLab:
         out.sort(key=lambda x: [s["symbol"] for s in self.watch["symbols"]].index(x["symbol"])
                  if any(s["symbol"] == x["symbol"] for s in self.watch["symbols"]) else 99)
         return {"ok": True, "up": True, "test": True, "time": now.strftime("%H:%M:%S"),
-                "feed": self.feed_state, "feed_note": self.feed_note, "buy": self.watch["buy"], "sell": self.watch["sell"],
+                "feed": self.feed_state, "feed_note": self.feed_note, "trading_on": not self._switch_off(), "buy": self.watch["buy"], "sell": self.watch["sell"],
                 "bands": self.watch["bands"], "generated_at": getattr(self, "gen_at", ""),
                 "watchlist": self.watch, "missing": dict(self.missing), "rows": out,
                 "scrip": self.m.Session.scrip_df is not None}
 
     def start(self, port=None):
-        for fn, name in ((self.worker, "futures-worker"), (self.feed_loop, "futures-feed"), (self.levels_loop, "futures-levels")):
+        for fn, name in ((self.worker, "futures-worker"), (self.feed_loop, "futures-feed"), (self.levels_loop, "futures-levels"),
+                         (self.switch_loop, "futures-switch")):
             threading.Thread(target=fn, name=name, daemon=True).start()
         if port is None:
             port = int(os.getenv("FUTURES_LAB_PORT", fw.DEFAULT_PORT) or fw.DEFAULT_PORT)

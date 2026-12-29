@@ -1347,7 +1347,29 @@ class GlassDashboard:
                 "settings": s, "timeframes": list(m.TIMEFRAMES), "levels": list(m.ALL_LEVELS),
                 "level_labels": dict(m.LEVEL_LABELS),
                 "levels_on": sorted(m.tf_levels(x for x in str(s.get("levels", "")).split(","))),
-                "trail_sl": m.trail_switch_on()}
+                "trail_sl": m.trail_switch_on(), "switches": _switches()}
+
+    def set_switch(self, body):
+        """Options trading / Futures trading switches (Settings -> Orders, AJ 29 Dec). One file next
+        to the app: every symbol's scanner and the futures watchlist read it within a second, and it
+        stays after a restart. OFF = no new entries and no live-price connection once no trade of
+        that kind is open; open trades keep their targets and SL until they close."""
+        import trading_switches as ts
+        kind = str((body or {}).get("kind") or "").lower()
+        on = bool((body or {}).get("on"))
+        if kind not in ts.KINDS:
+            return {"ok": False, "message": "❌ unknown switch (options or futures)", "switches": _switches()}
+        try:
+            ts.set_switch(kind, on)
+        except Exception as e:
+            return {"ok": False, "message": f"❌ {e}", "switches": _switches()}
+        label = ts.LABELS[kind]
+        print(f"🔀 {label} switched {'ON' if on else 'OFF'} for every symbol")
+        what = "options (every symbol)" if kind == "options" else "futures (the futures watchlist)"
+        msg = (f"✅ {label} ON: new {what} entries allowed, live prices on."
+               if on else f"✅ {label} OFF: no new {what} entries. Open trades keep their targets and SL "
+                          "until they close; then its live-price connection closes too.")
+        return {"ok": True, "on": on, "kind": kind, "message": msg, "switches": _switches()}
 
     def set_trail(self, body):
         """The trailing SL switch (Settings -> Orders). One file next to the app, so every running
@@ -1727,6 +1749,7 @@ def _make_handler(dash):
                 "/api/settings/use": lambda: dash.broker_use(body),
                 "/api/settings/save": lambda: dash.save_settings(body),
                 "/api/settings/trail": lambda: dash.set_trail(body),
+                "/api/settings/switch": lambda: dash.set_switch(body),
                 "/api/settings/strikes-preview": lambda: dash.strikes_preview(body),
                 "/api/mapped-strikes/add": lambda: dash.mapped_strikes_add(body),
                 "/api/mapped-strikes/delete": lambda: dash.mapped_strikes_delete(body),
@@ -1905,6 +1928,15 @@ def start_peers(tries: int = 90, wait_s: float = 10.0):
 
 
 _KEEPER = {"on": False}
+
+
+def _switches() -> dict:
+    try:
+        import trading_switches as ts
+        st = ts.state()
+        return {"options": st["options"], "futures": st["futures"]}
+    except Exception:
+        return {"options": True, "futures": True}
 
 
 def keep_peers_running(dash, every_s: float = 30.0):

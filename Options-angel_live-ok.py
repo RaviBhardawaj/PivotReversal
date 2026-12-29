@@ -6601,7 +6601,7 @@ class FeedEngine:
                 except Exception: pass
 
     def _schedule_reconnect(self, reason="", gen=None):
-        if not self.running:
+        if not self.running or getattr(self, "_switch_idle", False):
             return
         lk = self.__dict__.setdefault("_sched_lock", threading.Lock())
         with lk:
@@ -6645,7 +6645,7 @@ class FeedEngine:
                 since = time.time() - self._last_reconnect_time
                 if since < delay:
                     time.sleep(delay - since)
-                if not self.running:
+                if not self.running or getattr(self, "_switch_idle", False):
                     return
                 self._last_reconnect_time = time.time()
                 self._ws_fail_count = fails + 1
@@ -6691,6 +6691,59 @@ class FeedEngine:
         finally:
             self._reconnect_pending = False
 
+    def _open_option_trades(self) -> bool:
+        """An option trade is still open here (paper tracker, or a broker position)."""
+        try:
+            if self.forward_tracker.get_active_trades():
+                return True
+        except Exception:
+            return True               # cannot tell: keep the prices flowing
+        try:
+            eng = live_order_manager.engine
+            if any(p.get("state") in ("OPENING", "OPEN", "CLOSING") for p in eng.positions.values()):
+                return True
+        except Exception:
+            pass
+        return False
+
+    def options_idle(self) -> bool:
+        """Options trading switched OFF (Settings -> Orders) and no option trade open: this scanner
+        keeps no live-price connection (AJ, 29 Dec). An open trade keeps it until the trade closes."""
+        try:
+            import trading_switches
+            if trading_switches.options_on():
+                return False
+        except Exception:
+            return False
+        return not self._open_option_trades()
+
+    def _apply_options_switch(self) -> bool:
+        """Close or reopen the live-price connection when the Options switch (or the last open
+        trade) changes it. True while idle."""
+        idle = self.options_idle()
+        if idle == getattr(self, "_switch_idle", False):
+            return idle
+        self._switch_idle = idle
+        if idle:
+            print("[FEED] Options trading OFF and no open option trade: live-price connection closed")
+            self._close_ws()
+            self.sws = None
+            self._is_connected = False
+            if self.status_cb:
+                try: self.status_cb("⏸ Options trading OFF: no new entries, live prices off", "#d29922")
+                except Exception: pass
+        else:
+            print("[FEED] Options trading ON (or a trade is open): live-price connection opening")
+            self._last_tick_time = time.time()
+            self._ws_fail_count = 0
+            self._reconnect_pending = False
+            try:
+                self.sws = self._new_ws()
+            except Exception as e:
+                print(f"[FEED] connect failed ({e}): the reconnect takes over")
+                self._schedule_reconnect(reason=f"switch on: {e}")
+        return idle
+
     def _ws_watchdog_loop(self):
         while self.running:
             time.sleep(5)
@@ -6698,6 +6751,8 @@ class FeedEngine:
                 break
             if not self.token_list:
                 continue
+            if self._apply_options_switch():
+                continue              # Options trading OFF: no connection to watch
             now = time.time()
             no_tick = now - self._last_tick_time
             last_pong = getattr(self.sws, "last_pong_timestamp", None) if self.sws else None
@@ -6725,8 +6780,14 @@ class FeedEngine:
         self.data_source = get_live_source()
         if self.data_source == "DHAN":
             self._dhan_plan_ok()           # no Data APIs plan -> Angel at once
-        print(f"[FEED] Live prices from the {self.data_source.title()} WebSocket")
-        self.sws = self._new_ws()
+        self._switch_idle = self.options_idle()
+        if self._switch_idle:
+            # Options trading OFF: the scanner runs (levels, setups on screen) with no connection
+            print("[FEED] Options trading OFF: no live-price connection (switch it on in Settings -> Orders)")
+            self.sws = None
+        else:
+            print(f"[FEED] Live prices from the {self.data_source.title()} WebSocket")
+            self.sws = self._new_ws()
         if not self._ws_watchdog_thread or not self._ws_watchdog_thread.is_alive():
             self._ws_watchdog_thread = threading.Thread(target=self._ws_watchdog_loop, daemon=True)
             self._ws_watchdog_thread.start()
@@ -8092,6 +8153,16 @@ class FeedEngine:
                 # Feed down in market hours: the snapshot holds the last prices before the drop, so
                 # no setup, entry, target or SL exit acts on them until prices flow again (AJ, 29 Dec)
                 _feed_ok = self.feed_fresh()
+                # Options trading switch (Settings -> Orders): OFF = no new option entries; open
+                # trades keep their targets and SL exits (AJ, 29 Dec)
+                try:
+                    import trading_switches
+                    _options_on = trading_switches.options_on()
+                except Exception:
+                    _options_on = True
+                if getattr(self, "_switch_idle", False):
+                    _feed_ok = False          # no connection on purpose: nothing to act on, nothing to warn
+                    self._feed_ok_last = True
                 if _feed_ok != getattr(self, "_feed_ok_last", True):
                     self._feed_ok_last = _feed_ok
                     if _feed_ok:
@@ -8244,7 +8315,7 @@ class FeedEngine:
                     # ── Evaluate SELL Entry ──
                     fp_sell = getattr(st_sell, "frozen_pivots", None) or opt_piv
                     if (sell_entry["entry"] and mkt_open and is_focus_strike and live_tick and sell_enabled()
-                            and at_entry_price(ltp, st_sell.entry_price, "SELL")):
+                            and _options_on and at_entry_price(ltp, st_sell.entry_price, "SELL")):
                         in_sell_zone = (fp_sell["S2"] * 0.95 <= ltp <= fp_sell["R2"] * 1.05)
                         if in_sell_zone:
                             lvl = st_sell.trigger_level
@@ -8282,7 +8353,7 @@ class FeedEngine:
 
                     # ── Evaluate BUY Entry ──
                     fp_buy = getattr(st_buy, "frozen_pivots", None) or opt_piv
-                    if (buy_entry["entry"] and mkt_open and is_focus_strike and live_tick
+                    if (buy_entry["entry"] and mkt_open and is_focus_strike and live_tick and _options_on
                             and buy_entry_ok(ltp, st_buy.entry_price, st_buy.sl,
                                              st_buy.targets[0] if st_buy.targets else 0.0)):
                         in_buy_zone = (fp_buy["S2"] * 0.95 <= ltp <= fp_buy["R2"] * 1.05)

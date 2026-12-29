@@ -101,8 +101,10 @@ check(c and why == "Target 5 Hit", f"old exit: closes at T5 ({why})")
 t = mk(oid="DHAN123")
 check(not app.lot_mode(t), "a trade with a broker order keeps the old exit (LIVE unchanged)")
 check(app.lot_mode(mk(oid="NO ORDER (auto-trading off)")), "auto-trading off: no broker order, 5-lot exit")
-# 6. square-off 5 minutes before the close
-check(app.trade_square_off_time(mk()).strftime("%H:%M") == "15:25", f"NIFTY 5-lot square-off 15:25 ({app.trade_square_off_time(mk())})")
+# 6. square-off: NSE index options at 3:00 PM (AJ, 29 Dec), the rest 5 minutes before the close
+check(app.trade_square_off_time(mk()).strftime("%H:%M") == "15:00", f"NIFTY 5-lot option square-off 15:00 ({app.trade_square_off_time(mk())})")
+_fut = dict(mk(), Type="FUT", Strike=0)
+check(app.trade_square_off_time(_fut).strftime("%H:%M") == "15:25", f"NIFTY 5-lot future: 15:25 ({app.trade_square_off_time(_fut)})")
 check(app.trade_square_off_time(mk(date="2026-12-28")).strftime("%H:%M") == "15:00", "old NIFTY trade: 15:00")
 mcx = app.trade_square_off_time(mk(exchange="MCX", symbol="CRUDEOIL")).strftime("%H:%M")
 check(mcx in ("23:25", "23:50"), f"Crude 5-lot square-off 5 min before its close ({mcx})")
@@ -137,14 +139,14 @@ row = [r for r in csv.DictReader(open(ft)) if r["Trade_ID"] == tt["Trade_ID"]][0
 check(row["Status"] == "CLOSED" and abs(float(row["PnL_Pts"]) - 43.8) < 0.01, f"file row: CLOSED, PnL_Pts per lot {row['PnL_Pts']}")
 check(not tr2._reopen_trailed_exits(), "a 5-lot trade's T1 exit is never reopened at startup")
 
-# 8. candle replay (catch-up / redo) and the 15:25 square-off
+# 8. candle replay (catch-up / redo) and the 3 PM square-off
 def bar(h, m, o, hi, lo, c):
     return (datetime(2026, 12, 29, h, m), o, hi, lo, c)
 t = mk(); t.update({"Entry_Time": "10:00:00"})
-bars = [bar(10, 1, 100, 126, 99, 125), bar(11, 0, 125, 150, 124, 148), bar(15, 20, 148, 150, 140, 145), bar(15, 25, 145, 146, 144, 145)]
+bars = [bar(10, 1, 100, 126, 99, 125), bar(11, 0, 125, 150, 124, 148), bar(14, 55, 148, 150, 140, 145), bar(15, 0, 145, 146, 144, 145)]
 r = app.replay_trade_bars(t, bars, eod=app.trade_square_off_time(t))
-check(r and "15:25" in r["Exit_Reason"] and abs(r["PnL_Pts"] - (20 + 40 + 45 * 3) / 5) < 0.01,
-      f"replay: T1, T2, square-off 15:25 at 145 ({r and r['Exit_Reason']}, {r and r['PnL_Pts']})")
+check(r and "3PM" in r["Exit_Reason"] and abs(r["PnL_Pts"] - (20 + 40 + 45 * 3) / 5) < 0.01,
+      f"replay: T1, T2, square-off 15:00 at 145 ({r and r['Exit_Reason']}, {r and r['PnL_Pts']})")
 t = mk(); t.update({"Entry_Time": "10:00:00"})
 r = app.replay_trade_bars(t, [bar(10, 1, 100, 101, 70, 75)], eod=app.trade_square_off_time(t))
 check(r and r["Exit_Reason"] == "SL Hit" and abs(r["PnL_Pts"] + 20) < 0.01, f"replay: LL inside a candle fills at 80, -20 per lot ({r and r['PnL_Pts']})")
@@ -154,7 +156,7 @@ tr3 = app.ForwardTestTracker(os.path.join(W, "ft3.csv")); tr3.paper_only = True
 tr3.log_entry("NIFTY", "PE", 25900, "BUY", 100.0, 80.0, 120, 140, 160, 180, 200, token="2", exchange="NFO",
               expiry="30DEC2026", place_order=False)
 tr3.update_tick("PE", 25900, 130, expiry="30DEC2026", symbol="NIFTY")
-mc = tr3.manual_close("PE", 25900, 130.0, reason="EOD 15:25 Square-off @ CMP", expiry="30DEC2026", symbol="NIFTY")
+mc = tr3.manual_close("PE", 25900, 130.0, reason="EOD 3PM Square-off @ CMP", expiry="30DEC2026", symbol="NIFTY")
 check(mc and abs(mc["PnL_Pts"] - (20 + 30 * 4) / 5) < 0.01, f"square-off: booked T1 + 4 lots at 130 = {mc and mc['PnL_Pts']} per lot")
 
 # 10. compare_exits.py: the same trade under both exits

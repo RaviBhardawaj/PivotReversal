@@ -90,55 +90,77 @@
 
   // ── chart: candles, the strike's pivots, entry, SL, T1..T5; the next target bold ──
   const COL = {S: "#4fc3a1", R: "#e57373", P: "#cfd6df", SL: "#ef5350", E: "#5b9cff", T: "#c9a040", N: "#ffd24a"};
+  // design J (AJ, 29 Dec): the scale fits the candles, so they never flatten; a level outside it is a
+  // tag on the top or bottom edge with how far it is; one label per price; at most 6 lines
   function draw(el, i, d) {
     const W = el.clientWidth, H = el.clientHeight;
     if (!W || !H) return;
     const bars = (d && d.bars) || [];
     const nx = nextOf(i), sl = slOf(i);
-    const lv = [];
-    for (const [k, v] of Object.entries((d && d.levels) || {})) lv.push([k, v, k === "P" ? COL.P : k[0] === "R" ? COL.R : COL.S, 1, 0, 0]);
-    if (sl > 0) lv.push(["SL", sl, COL.SL, 0, 1, 0]);
-    if (i.entry > 0) lv.push(["E", i.entry, COL.E, 0, 1, 0]);
-    i.tg.forEach((t, j) => { if (t > 0) { const isN = nx && nx.n === j + 1; lv.push([(j < i.hits ? "✓" : "") + "T" + (j + 1), t, isN ? COL.N : COL.T, 1, isN ? 1 : 0, isN ? 1 : 0]); } });
-    const ax = 64, pad = 8, bot = 16;
     const prices = bars.flatMap((b) => [b[2], b[3]]);
     if (i.ltp > 0) prices.push(i.ltp);
     if (!prices.length) { el.innerHTML = `<div class="an-wait">${d && d.ok === false ? esc(d.error || "No chart") : "Waiting for live prices…"}</div>`; return; }
     let lo = Math.min(...prices), hi = Math.max(...prices);
-    const rng0 = (hi - lo) || hi * 0.02 || 1;
-    for (const l of lv) if (l[4] || (l[1] > lo - rng0 * 0.6 && l[1] < hi + rng0 * 0.6)) { lo = Math.min(lo, l[1]); hi = Math.max(hi, l[1]); }
-    const m = (hi - lo) * 0.06 || 1; lo -= m; hi += m;
+    const r0 = (hi - lo) || hi * 0.05 || 1;
+    if (i.entry > 0 && i.entry > lo - r0 * 0.35 && i.entry < hi + r0 * 0.35) { lo = Math.min(lo, i.entry); hi = Math.max(hi, i.entry); }
+    const mg = (hi - lo) * 0.08 || 1; lo -= mg; hi += mg;
+    // the levels: SL, entry, targets already hit, the next target, the strike's pivots
+    let L = [];
+    if (sl > 0) L.push({k: "SL", p: sl, col: COL.SL, kind: "sl"});
+    if (i.entry > 0) L.push({k: "E", p: i.entry, col: COL.E, kind: "e"});
+    i.tg.forEach((t, j) => { if (!(t > 0)) return; if (j < i.hits) L.push({k: "✓T" + (j + 1), p: t, col: COL.S, kind: "hit"}); else if (nx && nx.n === j + 1) L.push({k: "T" + (j + 1), p: t, col: COL.N, kind: "next"}); });
+    const piv = Object.entries((d && d.levels) || {}).filter(([, v]) => v > 0).map(([k, v]) => ({k, p: v, col: k === "P" ? COL.P : k[0] === "R" ? COL.R : COL.S, kind: "piv"}));
+    // a pivot on the same price as a trade level is named with it ("T2 · P")
+    const same = (a, b) => Math.abs(a - b) <= Math.max(0.06, Math.abs(b) * 0.002);
+    for (const pv of piv) { const hit = L.find((l) => same(l.p, pv.p)); if (hit) hit.k += " · " + pv.k; else L.push(pv); }
+    // at most 6 lines on the chart: SL, E and the next target first, then the nearest others
+    const inR = (l) => l.p >= lo && l.p <= hi;
+    const must = L.filter((l) => l.kind === "sl" || l.kind === "e" || l.kind === "next");
+    const rest = L.filter((l) => !must.includes(l) && inR(l)).sort((a, b) => Math.abs(a.p - i.ltp) - Math.abs(b.p - i.ltp));
+    L = must.concat(rest.slice(0, Math.max(0, 6 - must.filter(inR).length)));
+    const above = L.filter((l) => l.p > hi && l.kind !== "piv" && l.kind !== "hit").sort((a, b) => (b.kind === "next") - (a.kind === "next") || a.p - b.p).slice(0, 2);
+    const below = L.filter((l) => l.p < lo && l.kind !== "piv" && l.kind !== "hit").sort((a, b) => (b.kind === "next") - (a.kind === "next") || b.p - a.p).slice(0, 2);
+    const ax = 70, pad = 14 + (above.length ? 15 * above.length : 0), bot = 15 + (below.length ? 15 * below.length : 0);
     const y = (p) => pad + (hi - p) / (hi - lo) * (H - pad - bot);
-    const n = Math.max(bars.length, 30), cw = (W - ax - 6) / n, x = (j) => 4 + j * cw + cw / 2;
-    let s = `<svg viewBox="0 0 ${W} ${H}" xmlns="http://www.w3.org/2000/svg" font-family="var(--mono)">`;
+    const n = Math.max(bars.length, 40), cw = (W - ax - 8) / n, x = (j) => 4 + j * cw + cw / 2;
+    const fx = (p) => (p >= 1000 ? Math.round(p) : p.toFixed(1));
+    let s = `<svg viewBox="0 0 ${W} ${H}" xmlns="http://www.w3.org/2000/svg" font-family="Roboto Mono,monospace">`;
     for (let k = 1; k < 4; k++) { const yy = pad + k * (H - pad - bot) / 4; s += `<line x1="0" x2="${W - ax}" y1="${yy}" y2="${yy}" stroke="#181c23"/>`; }
-    const step = Math.max(1, Math.ceil(90 / cw));
-    bars.forEach((b, j) => { if (j % step) return; const t = new Date(b[0] * 1000); s += `<text x="${Math.max(2, x(j) - 12)}" y="${H - 4}" fill="#5d636e" font-size="10">${String(t.getHours()).padStart(2, "0")}:${String(t.getMinutes()).padStart(2, "0")}</text>`; });
     const used = [];
-    [...lv].sort((a, b) => (b[5] * 2 + b[4]) - (a[5] * 2 + a[4])).forEach(([lb, p, col, dash, , hl]) => {
-      if (p < lo || p > hi) return;
-      const yy = y(p);
-      s += hl ? `<rect x="0" y="${yy - 1.5}" width="${W - ax}" height="3" fill="${col}" opacity=".2"/><line x1="0" x2="${W - ax}" y1="${yy}" y2="${yy}" stroke="${col}" stroke-width="1.6"/>`
-        : `<line x1="0" x2="${W - ax}" y1="${yy}" y2="${yy}" stroke="${col}" ${dash ? 'stroke-dasharray="4 3"' : ""} opacity=".85"/>`;
+    for (const l of L.filter(inR).sort((a, b) => (b.kind === "next") - (a.kind === "next") || (b.kind === "sl") - (a.kind === "sl"))) {
+      const yy = y(l.p), hl = l.kind === "next";
+      s += hl ? `<rect x="0" y="${yy - 1.5}" width="${W - ax}" height="3" fill="${l.col}" opacity=".18"/><line x1="0" x2="${W - ax}" y1="${yy}" y2="${yy}" stroke="${l.col}" stroke-width="1.5"/>`
+        : `<line x1="0" x2="${W - ax}" y1="${yy}" y2="${yy}" stroke="${l.col}" ${l.kind === "piv" || l.kind === "hit" ? 'stroke-dasharray="2 4" opacity=".5"' : 'stroke-dasharray="5 3" opacity=".85"'}/>`;
       let ly = yy; while (used.some((u) => Math.abs(u - ly) < 13)) ly += 13;
-      if (ly > H - bot) return;
+      if (ly > H - bot - 4) continue;
       used.push(ly);
-      if (hl && nx && nx.away !== null) s += `<text x="${W - ax - 6}" y="${yy - 5}" text-anchor="end" fill="${col}" font-size="10.5" font-weight="700">NEXT ${lb} · ${nx.away.toFixed(2)} away</text>`;
-      s += `<rect x="${W - ax + 2}" y="${ly - 7}" width="${ax - 4}" height="14" rx="2" fill="${col}" opacity="${hl ? 0.9 : 0.18}"/><text x="${W - ax + 5}" y="${ly + 3.5}" fill="${hl ? "#1a1200" : col}" font-size="10" font-weight="600">${esc(lb)} ${p >= 1000 ? Math.round(p) : p.toFixed(1)}</text>`;
+      const lk = l.kind === "hit" || l.kind === "piv" ? l.k.split(" · ")[0] : l.k;
+      if (hl && nx && nx.away !== null) s += `<text x="${W - ax - 6}" y="${yy - 5}" text-anchor="end" fill="${l.col}" font-size="10" font-weight="700">NEXT ${esc(l.k)} · ${nx.away.toFixed(2)} away</text>`;
+      s += `<rect x="${W - ax + 2}" y="${ly - 7}" width="${ax - 4}" height="14" rx="2" fill="${l.col}" opacity="${hl ? 0.95 : 0.16}"/><text x="${W - ax + 6}" y="${ly + 3.5}" fill="${hl ? "#1a1200" : l.col}" font-size="10" font-weight="600">${esc(lk)} ${fx(l.p)}</text>`;
+    }
+    // levels off the scale: a tag on the edge, nearest first, with the distance from the price
+    const tagW = Math.min(W - 8, 200);
+    const edge = (arr, top) => arr.forEach((l, j) => {
+      const yy = top ? 3 + j * 15 : H - 15 - (j + 1) * 15 + 13, hl = l.kind === "next", dd = i.ltp > 0 ? Math.abs(l.p - i.ltp).toFixed(2) : "-";
+      s += `<rect x="${W - tagW - 2}" y="${yy}" width="${tagW}" height="13" rx="2" fill="${l.col}" opacity="${hl ? 0.95 : 0.14}"/><text x="${W - tagW + 3}" y="${yy + 9.5}" fill="${hl ? "#1a1200" : l.col}" font-size="9.5" font-weight="700">${top ? "▲" : "▼"} ${hl ? "NEXT " : ""}${esc(l.k)} ${px(l.p)} · ${dd} away</text>`;
     });
+    edge(above, true); edge(below, false);
     bars.forEach((b, j) => {
-      const up = b[4] >= b[1], col = up ? "#26c281" : "#ef5350", bw = Math.max(1, cw * 0.62);
+      const up = b[4] >= b[1], col = up ? "#26c281" : "#ef5350", bw = Math.max(1.2, cw * 0.62);
       s += `<line x1="${x(j)}" x2="${x(j)}" y1="${y(b[2])}" y2="${y(b[3])}" stroke="${col}"/><rect x="${x(j) - bw / 2}" y="${y(Math.max(b[1], b[4]))}" width="${bw}" height="${Math.max(1, Math.abs(y(b[1]) - y(b[4])))}" fill="${col}"/>`;
     });
+    const step = Math.max(1, Math.ceil(80 / cw));
+    bars.forEach((b, j) => { if (j % step) return; const t = new Date(b[0] * 1000); s += `<text x="${Math.max(2, x(j) - 14)}" y="${H - 3}" fill="#5d6570" font-size="9.5">${String(t.getHours()).padStart(2, "0")}:${String(t.getMinutes()).padStart(2, "0")}</text>`; });
     const tt = CK.tradeOf(i);
-    if (tt && tt.entry_time && bars.length) {
+    if (tt && tt.entry_time && bars.length && i.entry > lo && i.entry < hi) {
       const es = String(tt.entry_time).slice(0, 5), j = bars.findIndex((b) => { const t = new Date(b[0] * 1000); return `${String(t.getHours()).padStart(2, "0")}:${String(t.getMinutes()).padStart(2, "0")}` >= es; });
-      if (j >= 0 && i.entry > 0) { const xx = x(j), yy = y(i.entry), dn = i.buy ? 9 : -9;
-        s += `<path d="M${xx - 5} ${yy + dn} L${xx} ${yy} L${xx + 5} ${yy + dn}Z" fill="${i.buy ? "#26c281" : "#b388ff"}"/><text x="${xx + 7}" y="${yy + (i.buy ? 14 : -8)}" fill="#cfd6df" font-size="10">${i.buy ? "BUY" : "SELL"} ${esc(es)}</text>`; }
+      if (j >= 0) { const xx = x(j), yy = y(i.entry), dn = i.buy ? 9 : -9; s += `<path d="M${xx - 5} ${yy + dn} L${xx} ${yy} L${xx + 5} ${yy + dn}Z" fill="${i.buy ? "#26c281" : "#b388ff"}"/>`; }
     }
+    if (d && /^history|pending/.test(String(d.history || "")) && bars.length < 12)
+      s += `<text x="8" y="${pad + 6}" fill="#5d6570" font-size="10" font-family="Inter Tight,sans-serif">${d.history === "pending" ? "morning candles loading…" : "morning candles not loaded yet: asked again in a minute"}</text>`;
     const last = i.ltp > 0 ? i.ltp : (bars.length ? bars[bars.length - 1][4] : 0);
     if (last > 0) { const ly = y(last);
-      s += `<line x1="0" x2="${W - ax}" y1="${ly}" y2="${ly}" stroke="#f1f3f6" stroke-dasharray="1 3" opacity=".6"/><rect x="${W - ax + 2}" y="${ly - 8}" width="${ax - 4}" height="16" rx="2" fill="#f1f3f6"/><text x="${W - ax + 5}" y="${ly + 4}" fill="#07080a" font-size="10.5" font-weight="700">${last >= 1000 ? last.toFixed(1) : last.toFixed(2)}</text>`; }
+      s += `<line x1="0" x2="${W - ax}" y1="${ly}" y2="${ly}" stroke="#e9edf2" stroke-dasharray="1 3" opacity=".5"/><rect x="${W - ax + 2}" y="${ly - 8}" width="${ax - 4}" height="16" rx="2" fill="#e9edf2"/><text x="${W - ax + 6}" y="${ly + 4}" fill="#0b0d10" font-size="10.5" font-weight="700">${last >= 1000 ? last.toFixed(1) : last.toFixed(2)}</text>`; }
     el.innerHTML = s + "</svg>";
   }
 

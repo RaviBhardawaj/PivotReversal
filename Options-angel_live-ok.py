@@ -1103,22 +1103,26 @@ class StrategyStrikeState:
         #    again from WAITING with no LL / HH, touch, confirmation or frozen levels of the old trade.
         #    The setup machine below then builds the sweep, LL / HH, fresh touch, fast reclaim,
         #    confirmation candle and retest the same way as for the first entry. The old trade's SL
-        #    hit is never itself the sweep. "S1 -> S2": after an S1 trade the second try is at S2
-        #    (AJ, 23 Nov); "R1 -> R2" the same at R2.
+        #    hit is never itself the sweep. "S1 -> S2" (AJ, 29 Dec): the re-entry is at S1 again while
+        #    S2 is untouched today, and at S2 once price has reached S2 (S2 + 1%, the day low counts,
+        #    so an SL move down to S2 does too). "R1 -> R2" is the mirror.
         if "Closed" in self.trade_status:
             if self.mode in ("BUY", "BOTH"):
                 _blv = entry_level(self.opt_type)
-                if self.trigger_level == "S1" and _blv == "S1S2":
-                    self.s1_done_day = now.date()      # S1 had its try today: S2 is the level now
-                use_s1 = (_blv == "S1" or s2 <= 0.05 or s2 == 0)
+                s2_hit = s2 > 0 and ((ltp <= s2 * 1.01) or (0 < valid_low <= s2 * 1.01))
+                if _blv == "S1S2" and s2_hit:
+                    self.s2_reached_day = now.date()
+                use_s1 = (_blv == "S1" or s2 <= 0.05 or s2 == 0
+                          or (_blv == "S1S2" and S1_CONTINUATION_BUY and s1 > s2 and not s2_hit))
                 sup_lvl = s1 if use_s1 else s2
                 if _blv != "OFF" and sup_lvl > 0 and ltp <= sup_lvl * 1.01:
                     self._fresh_after_exit("BUY")
             if self.mode in ("SELL", "BOTH"):
                 _slv = entry_level("SELL")
-                if self.trigger_level == "R1" and _slv == "R1R2":
-                    self.r1_done_day = now.date()
-                _rl = r1 if _slv == "R1" else r2
+                r2_hit = r2 > 0 and ((ltp >= r2 * 0.99) or (valid_high >= r2 * 0.99 > 0))
+                if _slv == "R1R2" and r2_hit:
+                    self.r2_reached_day = now.date()
+                _rl = r1 if (_slv == "R1" or (_slv == "R1R2" and r2 > r1 > p > 0 and not r2_hit)) else r2
                 if _slv != "OFF" and _rl > 0 and ltp >= _rl * 0.99:
                     self._fresh_after_exit("SELL")
 
@@ -1183,7 +1187,8 @@ class StrategyStrikeState:
             if S1_CONTINUATION_BUY and _blvl == "S1S2" and not use_s1_for_buy and not use_s3_for_buy and s1 > s2 > 0.05:
                 s2_band = s2 * 1.01
                 s2_touched = (ltp <= s2_band) or (0 < valid_low <= s2_band)
-                s2_touched = s2_touched or getattr(self, "s1_done_day", None) == now.date()   # S1 tried (re-entry at S2)
+                if s2_touched:
+                    self.s2_reached_day = now.date()   # the upcoming-trades list drops the S1 try
                 s1_running = (self.trigger_level == "S1" and self.state not in ("WAITING", "CONFIRMED_BUY"))
                 if s1_running:
                     if s2_touched:
@@ -1447,7 +1452,8 @@ class StrategyStrikeState:
             if _slvl == "R1R2" and r2 > r1 > p > 0:
                 r2_band = r2 * 0.99
                 r2_touched = (ltp >= r2_band) or (valid_high >= r2_band > 0)
-                r2_touched = r2_touched or getattr(self, "r1_done_day", None) == now.date()   # R1 tried (re-entry at R2)
+                if r2_touched:
+                    self.r2_reached_day = now.date()
                 r1_running = (self.trigger_level == "R1" and self.state not in ("WAITING", "CONFIRMED_SELL"))
                 if r1_running:
                     if r2_touched:

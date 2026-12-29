@@ -59,16 +59,52 @@ feed(st,PIV,[(at(11,10),5.5),(at(11,11),6.0),(at(11,12),6.5)])
 assert st.state!="CONFIRMED_BUY" and "Closed" in st.trade_status, (st.state,st.trade_status)
 print("3 price away from S2 after the SL: waits for S2, no re-entry: OK")
 
-# 4. S1 -> S2: after an S1 trade's SL the second try is at S2 (23 Nov), with the first entry's rules
+# 4. S1 -> S2 (29 Dec): after an S1 trade's SL with S2 untouched, the re-entry is at S1 again on the
+#    first entry's rules (fresh sweep, new LL, fresh touch, reclaim)
 app.set_entry_levels({"CE": "S1S2", "PE": "S1S2", "SELL": "OFF"}, save=False)
-st=app.StrategyStrikeState("CE",25500,expiry="29DEC2026",mode="BUY")
-hi[0]=0; lo[0]=1e9
-feed(st,PIV,[(at(9,20),20.0),(at(9,25),12.0),(at(9,26),12.70),(at(9,26,5),12.80)])
-assert st.state=="CONFIRMED_BUY" and st.trigger_level=="S1" and st.entry_price==12.65, (st.state,st.trigger_level,st.entry_price)
-st.trade_status="Active"; sl_close(st)
-feed(st,PIV,[(at(9,40),11.5),(at(9,41),12.80),(at(9,42),12.90)])
-assert st.state!="CONFIRMED_BUY", ("no second S1 entry", st.state, st.signal)
+def s1_trade():
+    st=app.StrategyStrikeState("CE",25500,expiry="29DEC2026",mode="BUY")
+    hi[0]=0; lo[0]=1e9
+    feed(st,PIV,[(at(9,20),20.0),(at(9,25),12.0),(at(9,26),12.70),(at(9,26,5),12.80)])
+    assert st.state=="CONFIRMED_BUY" and st.trigger_level=="S1" and st.entry_price==12.65, (st.state,st.trigger_level,st.entry_price)
+    st.trade_status="Active"; return st
+st=s1_trade(); sl_close(st)
+feed(st,PIV,[(at(9,40),11.5),(at(9,41),12.70),(at(9,41,5),12.80)])
+assert st.state=="CONFIRMED_BUY" and st.trigger_level=="S1" and st.entry_price==12.65 and st.sl==11.5, (st.state,st.trigger_level,st.entry_price,st.sl,st.signal)
+print("4 S1 -> S2, S2 untouched: re-entry at S1 again, new LL %.2f: OK"%st.sl)
+
+# 5. S1 -> S2: the SL move itself reached S2 -> the re-entry is at S2, never S1
+st=s1_trade(); sl_close(st)
+feed(st,PIV,[(at(9,40),8.0),(at(9,45),4.42),(at(9,50),12.70),(at(9,50,5),12.80)])
+assert st.state!="CONFIRMED_BUY", ("no S1 re-entry after S2 was reached", st.state, st.trigger_level, st.signal)
 feed(st,PIV,[(at(10,20),4.30),(at(10,21),4.45),(at(10,21,5),4.50)])
 assert st.state=="CONFIRMED_BUY" and st.trigger_level=="S2" and st.entry_price==4.40, (st.state,st.trigger_level,st.entry_price,st.signal)
-print("4 S1 -> S2: re-entry at S2 only, on the first entry's rules: OK")
+print("5 S1 -> S2, S2 reached: re-entry at S2 only: OK")
+
+# 6. SELL R1 -> R2 mirror: after an R1 SELL's SL with R2 untouched, the re-entry is at R1 again
+app.set_entry_levels({"CE": "OFF", "PE": "OFF", "SELL": "R1R2"}, save=False)
+SP={"P":100.0,"S1":80.0,"S2":70.0,"S3":50.0,"R1":120.0,"R2":130.0,"R3":150.0}
+def r1_trade():
+    st=app.StrategyStrikeState("PE",25500,expiry="29DEC2026",mode="SELL")
+    hi[0]=0; lo[0]=1e9
+    path=[(at(9,20),110.0),(at(9,25),121.0),(at(9,26),119.5),(at(9,30),119.0),(at(9,31),118.0),(at(9,35),118.5),
+          (at(9,36),119.6),(at(9,40),117.0),(at(9,41),116.0),(at(9,45),115.5)]
+    for ts,p in path:
+        feed(st,SP,[(ts,p)])
+        if st.state=="CONFIRMED_SELL": break
+    return st
+st=r1_trade()
+if st.state=="CONFIRMED_SELL":
+    assert st.trigger_level=="R1", st.trigger_level
+    st.trade_status="Active"; sl_close(st)
+    st.trade_status="SL Hit Closed"
+    feed(st,SP,[(at(10,0),122.0)])
+    assert st.trade_status=="Waiting" and st.state.startswith("SWEEP_R1"), ("re-entry setup at R1", st.state, st.trigger_level)
+    print("6 R1 -> R2, R2 untouched: re-entry setup at R1 again: OK")
+    st=r1_trade(); st.trade_status="SL Hit Closed"; st.state="WAITING"; st.sl_hit_count=1
+    feed(st,SP,[(at(10,0),129.0),(at(10,1),122.0)])
+    assert not st.state.startswith(("SWEEP_R1","RECLAIM_R1")), ("R2 reached: no R1 re-entry", st.state, st.trigger_level)
+    print("7 R1 -> R2, R2 reached: no R1 re-entry: OK")
+else:
+    raise AssertionError(("R1 sell did not fire", st.state, st.signal))
 print("RE-ENTRY TESTS PASSED")

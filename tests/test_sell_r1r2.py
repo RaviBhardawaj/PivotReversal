@@ -88,10 +88,11 @@ setups,_=ndo.build_setups("NIFTY","2026-12-28","30DEC2026",{"15M":{"buy_pairs":[
 assert [(s["side"],s["level"]) for s in setups]==[("SELL","R1"),("SELL","R2")], [(s["side"],s["level"]) for s in setups]
 print("5 next-day orders: SELL R1 first try and R2 second try: OK")
 sl_hit={"trade_status":"SL Hit Closed","sl_hit_count":1}
-assert ut._done_today({"side":"SELL","level":"R1","type":"CE"}, sl_hit, {"SELL":"R1R2"})
+assert not ut._done_today({"side":"SELL","level":"R1","type":"CE"}, sl_hit, {"SELL":"R1R2"})   # R2 untouched: R1 again (29 Dec)
+assert ut._done_today({"side":"SELL","level":"R1","type":"CE"}, dict(sl_hit, r2_reached=True), {"SELL":"R1R2"})
 assert not ut._done_today({"side":"SELL","level":"R2","type":"CE"}, sl_hit, {"SELL":"R1R2"})
 assert not ut._done_today({"side":"SELL","level":"R1","type":"CE"}, sl_hit, {"SELL":"R1"})
-print("5b Upcoming: after an R1 SL the one re-entry is from R2: OK")
+print("5b Upcoming: after an R1 SL the re-entry is at R1 while R2 is untouched, from R2 once reached: OK")
 
 # 6. futures watchlist accepts it
 assert "R1R2" in fw.SELL_CHOICES and fw.level_txt("R1R2") == "R1 → R2"

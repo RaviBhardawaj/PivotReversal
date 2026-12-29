@@ -73,7 +73,7 @@ When the entry is confirmed:
 When S2 > 0.05, the **first** buy try is at **S1**, with exactly the S2 structure above (sweep or 1% near-touch, reclaim, first 5-minute candle closing back above S1, retest, break of that candle's high). **S2 is the second try.**
 - **S1 while S2 is untouched.** As long as the day's low and the live price have stayed above S2 + 1%, the buy level is S1 (the dashboard shows the S1 plan).
 - **S2 takes over.** Once price reaches S2 (within 1%), a half-formed S1 setup is dropped and the normal S2 setup runs with its own LL. For the rest of the day the buy level is S2.
-- **After an S1 trade.** If it hits its SL, the one allowed re-entry comes from a fresh S2 sweep (second try), never a second S1 entry. If it hits a target or closes at 3 PM, the strike takes no more BUYs that day.
+- **After an S1 trade.** If it hits its SL, the one allowed re-entry is at S1 again (fresh sweep, new LL, fresh touch, reclaim) while S2 is untouched, and from a fresh S2 sweep once price has reached S2 (AJ, 29 Dec; before, it was always S2). If it hits a target or closes at 3 PM, the strike takes no more BUYs that day.
 - **SL** is the S1 sweep LL (above S2). **Targets:** P, R1, R2, R3, R3 + 5% (levels at/below the entry are skipped, as for S2). Chase room, T1 guard and alerts are the same as S2.
 - Switch: `S1_CONTINUATION_BUY = False` in `Options-angel_live-ok.py` goes back to buying at S2 only.
 - Log lines start with `[S1 FIRST]`; the app prints `S1-first BUY is ON` when it starts.
@@ -107,7 +107,7 @@ When the entry is confirmed:
 - **Trailing SL (AJ, 21 Dec; NIFTY off again 22 Dec, `TRAIL_SL_EXCHANGES = {"MCX"}`), Crude only:** NIFTY keeps the LL / HH until it is hit, T5 or 15:00. Crude: entered with the LL (BUY) / HH (SELL); after T1 the SL moves to cost (entry), after T2 to T1, after T3 to T2, after T4 to T3. The broker SL order follows.
 - **3:00 PM:** every open trade closes at LTP.
 - **Re-entry:** after the first SL hit on a strike, one re-entry is allowed with a new LL/HH SL. A second SL hit blocks that strike for the day.
-  - **Same rules as the first entry (AJ, 29 Dec).** Once price is back at the BUY / SELL level (the same 1% band as the first sweep), the strike starts again from WAITING with nothing kept from the old trade or its setup. The sweep, new LL / HH, fresh touch, fast reclaim, confirmation candle and retest then work exactly as for the first entry; the old SL hit is never itself the sweep. With "S1 → S2" the second try stays at S2 (and "R1 → R2" at R2). Options and futures use the same code.
+  - **Same rules as the first entry (AJ, 29 Dec).** Once price is back at the BUY / SELL level (the same 1% band as the first sweep), the strike starts again from WAITING with nothing kept from the old trade or its setup. The sweep, new LL / HH, fresh touch, fast reclaim, confirmation candle and retest then work exactly as for the first entry; the old SL hit is never itself the sweep. With "S1 → S2" (AJ, 29 Dec evening) the re-entry after an S1 SL is at **S1 again while S2 is untouched today**, and at S2 once price has reached S2 (S2 + 1%, the day low counts, so an SL move down to S2 does too); "R1 → R2" is the mirror at R1 / R2. The Upcoming trades list follows the same rule. Options and futures use the same code; the late-START catch-up replays only the first setup of the day.
 - Active trades are no longer force-closed mid-session. The old "stale reset" is off.
 
 ## 6. Alerts

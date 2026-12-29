@@ -1121,6 +1121,31 @@ class GlassDashboard:
                 res = {"ok": True, "message": "Already running here; starting every other symbol too"}
         return res
 
+    def roll_expiry(self):
+        """The selected expiry has passed (the app kept running from expiry day into the next one): move
+        to the nearest expiry still open and, if the scanner was running, start it again on it, so the
+        strikes, levels, plan and live trading use the next contract (AJ, 29 Dec). Nothing when the
+        expiry is still open, which is the case all of expiry day itself."""
+        a, m = self.app, self.m
+
+        def run():
+            cur = a.expiry_var.get()
+            if not cur or not m.expiry_is_past(cur):
+                return {"ok": True, "rolled": False}
+            running = bool(getattr(m.feed, "running", False))
+            if running:
+                a.stop_feed()
+            a._load_expiries()
+            new = a.expiry_var.get()
+            print(f"[EXPIRY] {cur} has expired: now on {new or 'no open expiry'}"
+                  + (" (scanner started again on it)" if running and new else ""))
+            return {"ok": True, "rolled": True, "from": cur, "to": new, "restart": running and bool(new)}
+        res = self.on_tk(run, timeout=60)
+        if res.get("restart"):
+            time.sleep(2)                          # the old socket closes first
+            self._start_here()
+        return res
+
     def _start_here(self):
         a = self.app
 

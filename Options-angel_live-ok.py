@@ -11376,6 +11376,11 @@ class ControlPanel:
         return None
 
     def start_feed(self):
+        if expiry_is_past(self.expiry_var.get()):
+            # the chosen expiry has passed (e.g. the app kept running from expiry day): move to the
+            # nearest expiry still open, by itself (AJ, 29 Dec: "if expiry goes, next expiry data")
+            print(f"[EXPIRY] {self.expiry_var.get()} has expired: moving to the next expiry")
+            self._load_expiries()
         exch   = self.exchange_var.get()
         symbol = self.symbol_var.get()
         expiry = self.expiry_var.get()

@@ -414,6 +414,13 @@ def auto_start_feed(dash, symbol):
         while True:
             now = datetime.now()
             try:
+                # an expiry that has passed while the app kept running: move to the next one by itself
+                c_exp = ((dash.snap or {}).get("controls") or {}).get("expiry")
+                if c_exp and dash.m.expiry_is_past(c_exp):
+                    dash.roll_expiry()
+            except Exception as e:
+                print(f"[AUTO] {symbol}: expiry roll note: {e}")
+            try:
                 if done_day != now.date() and tc.is_trading_day(now.date(), symbol):
                     o, c = tc.session_times(symbol, now.date())
                     if at:

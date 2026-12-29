@@ -331,10 +331,10 @@ function rowInfo(r) {
   const setup = /ready/.test(tag);
   const entry = fnum(v.Entry), ltp = fnum(v.LTP), sl = fnum(v.SL);
   const tg = ["T1", "T2", "T3", "T4", "T5"].map((t) => fnum(v[t]));
-  const move = entry > 0 && ltp > 0 ? (buy ? ltp - entry : entry - ltp) : null;
+  const move = entry > 0 && ltp > 0 ? (buy ? ltp - entry : entry - ltp) : null;   // one lot's move (lotMove: per lot)
   const gap = entry > 0 && ltp > 0 ? (ltp - entry) / entry * 100 : null;   // LTP vs planned entry
   const zone = String(v["Trading Zone"] || "");
-  return {v, tag, status, buy, hits, isSL, isTrail, live, trade, closed, setup, entry, ltp, sl, tg, move, gap,
+  return {v, tag, status, buy, hits, isSL, isTrail, live, trade, closed, setup, entry, ltp, sl, tg, move, rawMove: move, gap,
     is15: /15M/.test(zone), is1h: /1H/.test(zone), isP: /🔷/.test(String(v.Strike)) || /🔷P/.test(zone)};
 }
 
@@ -401,10 +401,22 @@ function syncRows(tbody, items, sig, emptyHTML) {
   for (const [k, e] of map) if (!seen.has(k)) { e.tr.remove(); map.delete(k); }
 }
 
+// An open 5-lot TEST trade's points are per lot, as when it closes (lot_pnl in Options-angel_live-ok.py,
+// open_pts in trade_report.py): (booked lot-points + open lots x the move) / lots. t: the trade record
+// (today_trades); a one-lot or LIVE trade (lots 1), or no record, keeps the plain move.
+function lotMove(t, move) {
+  if (move === null || move === undefined || !t || t.status !== "OPEN" || !(Number(t.lots) > 1)) return move;
+  return Math.round(((Number(t.booked_lot_pts) || 0) + (Number(t.lots_open) || 0) * move) / Number(t.lots) * 100) / 100;
+}
+// the open trade record of a strike row (strike | type | side), from a list of today's trades
+const openRecOf = (trades, i) => (trades || []).find((t) => t.status === "OPEN" && t.inst !== "FUT" &&
+  `${parseFloat(t.strike)}|${t.type}|${t.side}` === `${parseFloat(strikeNum(i.v.Strike))}|${i.v.Type}|${i.buy ? "BUY" : "SELL"}`) || null;
+
 function renderLive(s, infos) {
   const trades = infos.filter((i) => i.trade);
   trades.sort((a, b) => (a.closed - b.closed));
   const running = trades.filter((i) => !i.closed);
+  for (const i of running) i.move = lotMove(openRecOf(s.today_trades, i), i.rawMove);
   $("lt-count").textContent = running.length;
   $("k-live").textContent = running.length;
   $("live-card").classList.toggle("has", running.length > 0);

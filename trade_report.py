@@ -62,6 +62,15 @@ def lot_info(r, live):
     return LOTS, ((LOTS - hits) if live else 0), round(booked, 2)
 
 
+def open_pts(move, lots, lots_open, booked):
+    """Points of an open trade now: per lot for a 5-lot trade, (booked lot-points + open lots x the
+    move) / lots, so it reads the same as when it closes (lot_pnl in Options-angel_live-ok.py);
+    the plain move for a one-lot or LIVE trade."""
+    if lots > 1:
+        return round((booked + lots_open * move) / lots, 2)
+    return round(move, 2)
+
+
 def _f(v, d=0.0):
     try:
         return float(v)
@@ -153,10 +162,10 @@ def _norm(r, status, folder_symbol, caught, source="APP"):
     live = status == "ACTIVE"
     px = _f(r.get("Current_Price")) if live else _f(r.get("Exit_Price"))
     pts = _f(r.get("PnL_Pts", r.get("Live_PnL")))
-    if live and px > 0 and entry > 0:
-        pts = round((px - entry) if str(r.get("Action", "")).upper() == "BUY" else (entry - px), 2)
-    tid = str(r.get("Trade_ID") or "")
     lots, lots_open, booked = lot_info(r, live)
+    if live and px > 0 and entry > 0:
+        pts = open_pts(px - entry if str(r.get("Action", "")).upper() == "BUY" else entry - px, lots, lots_open, booked)
+    tid = str(r.get("Trade_ID") or "")
     return {
         "lots": lots, "lots_open": lots_open, "booked_lot_pts": booked,
         "id": tid, "date": str(r.get("Date") or ""), "symbol": sym, "exchange": exchange_of(sym),

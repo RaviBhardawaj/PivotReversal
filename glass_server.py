@@ -489,6 +489,18 @@ def main():
             hub = feed_hub.start_hub(make_feed)
         except Exception as e:
             print(f"   ⚠️  Shared Dhan socket not started ({e}): each engine opens its own")
+        if m.angel_backup_allowed():
+            # and one Angel One socket, the backup when Dhan fails (AJ, 29 Dec): Angel refuses more
+            # than a few sockets per account ("429 Connection Limit Exceeded" with 6 scanners)
+            try:
+                def make_angel_feed():
+                    if m.Session.obj is None or not m.Session.feed_token:
+                        m.Session.login()
+                    return m.SmartWebSocketV2(m.Session.auth_token, m.API_KEY, m.CLIENT_ID,
+                                              m.Session.feed_token, max_retry_attempt=0)
+                feed_hub.start_hub(make_angel_feed, kind="ANGEL", refresh=m.Session.login)
+            except Exception as e:
+                print(f"   ⚠️  Shared Angel One socket not started ({e}): each engine opens its own")
     auto_start_feed(srv.dash, symbol)
     stop_crude = None
     if not os.getenv("PIVOT_SYMBOL") and os.getenv("GLASS_PLATFORM_SYMBOLS", "1") != "0":

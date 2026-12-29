@@ -13,6 +13,13 @@ socket and sends each engine only the prices of the contracts it asked for.
 The hub opens the Dhan socket when the first engine connects and closes it when the last one
 leaves. When the Dhan socket drops, every engine is disconnected; each reconnects (its usual
 reconnect) and subscribes again, which opens a new Dhan socket.
+
+Angel One (AJ, 29 Dec): the same for Angel One's WebSocket, the backup when Dhan fails. Angel allows
+only a few sockets per account; with every symbol's scanner opening its own, the later ones were
+refused ("429 Connection Limit Exceeded") and their retries kept it going. A second hub
+(kind="ANGEL", address in PIVOT_ANGEL_HUB) holds the one Angel socket for every engine. After a
+failed connect the hub waits 2, 4, 8 ... 30 s before the next (30 s at once after a 429), so engines
+reconnecting together cannot hammer the broker.
 """
 import json
 import socket
@@ -20,7 +27,43 @@ import threading
 import time
 
 HUB_ENV = "PIVOT_FEED_HUB"
+ANGEL_HUB_ENV = "PIVOT_ANGEL_HUB"      # the one shared Angel One socket (AJ, 29 Dec)
+HUB_ENVS = {"DHAN": HUB_ENV, "ANGEL": ANGEL_HUB_ENV}
 HEARTBEAT_S = 3
+MAX_BACKOFF_S = 30                    # between two upstream connects after failures
+LIMIT_PAUSE_S = 180                   # after a 429 (too many connections / IP blocked): no connect
+GOOD_SOCKET_S = 30                    # a socket that dropped sooner still counts as a failure
+
+
+def angel_tick_keys(token_list):
+    """{(exchange type, token)}: what Angel One's ticks arrive under (exchange_type, token)."""
+    keys = set()
+    for item in token_list or []:
+        try:
+            et = int(item.get("exchangeType"))
+        except (TypeError, ValueError):
+            continue
+        for t in item.get("tokens", []):
+            keys.add((et, str(t)))
+    return keys
+
+
+def dhan_tick_key(tick):
+    return (tick.get("segment"), str(tick.get("token")))
+
+
+def angel_tick_key(tick):
+    try:
+        return (int(tick.get("exchange_type")), str(tick.get("token")))
+    except (TypeError, ValueError):
+        return None
+
+
+def is_limit_error(err) -> bool:
+    """The broker refused the socket for too many connections or requests (HTTP 429): Angel One's
+    "Connection Limit Exceeded", Dhan's "Too many requests from this IP hence client id is blocked"."""
+    t = str(err or "").lower()
+    return "429" in t or "connection limit" in t or "too many requests" in t
 
 
 def tick_keys(token_list):
@@ -51,7 +94,10 @@ class _Client:
     def send(self, obj) -> bool:
         if not self.alive:
             return False
-        data = (json.dumps(obj, separators=(",", ":")) + "\n").encode()
+        try:
+            data = (json.dumps(obj, separators=(",", ":"), default=str) + "\n").encode()
+        except (TypeError, ValueError):
+            return True
         try:
             with self.lock:
                 self.conn.sendall(data)
@@ -70,13 +116,30 @@ class _Client:
 
 
 class FeedHub:
-    def __init__(self, make_feed, host="127.0.0.1", port=0, log=print):
+    """One upstream price socket (Dhan's, or Angel One's with kind="ANGEL") shared by every engine.
+    Angel One allows only a few sockets per account (HTTP 429 "Connection Limit Exceeded" past it),
+    so the engines never open their own: the hub opens one, waits longer between connects after a
+    failure, and refreshes the login every 3rd failed connect (refresh())."""
+
+    def __init__(self, make_feed, host="127.0.0.1", port=0, log=print, kind="DHAN", refresh=None):
         self.make_feed, self.log = make_feed, log
+        self.kind = kind
+        self.label = "Angel One" if kind == "ANGEL" else "Dhan"
+        self.keys_of = angel_tick_keys if kind == "ANGEL" else tick_keys
+        self.key_of = angel_tick_key if kind == "ANGEL" else dhan_tick_key
+        self.refresh = refresh
         self.lock = threading.RLock()
         self.clients = []
-        self.feed = None           # the Dhan socket (DhanFeed) while one is up
+        self.feed = None           # the upstream socket (DhanFeed / SmartWebSocketV2) while one is up
         self.open = False
         self._gen = 0
+        self.fails = 0             # upstream connects in a row that ended without opening
+        self._opened_gen = None
+        self._last_try = 0.0
+        self._retry_at = 0.0       # a delayed connect is waiting (backoff)
+        self._opened_at = 0.0
+        self.pause_until = 0.0     # after a 429: no upstream connect before this time
+        self.connects = 0          # upstream sockets opened so far (tests, log)
         self.srv = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
         self.srv.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
         self.srv.bind((host, port))
@@ -125,21 +188,35 @@ class FeedHub:
             pass
         self._drop(c)
 
+    def _mode(self, mode):
+        """Dhan's hub always subscribed with mode 0 (DhanFeed picks its own); Angel's keeps the
+        engine's mode (3 = SnapQuote: LTP, OHLC, OI, best bid/ask)."""
+        if self.kind != "ANGEL":
+            return 0
+        try:
+            return int(mode) if int(mode) in (1, 2, 3) else 3
+        except (TypeError, ValueError):
+            return 3
+
+    def _subscribe(self, feed, c, mode, lst):
+        try:
+            feed.subscribe("hub01", self._mode(mode), lst)
+        except Exception as e:
+            self.log(f"[FEED HUB] subscribe for {c.name} failed: {e}")
+
     def _from_client(self, c, msg):
         if "hello" in msg:
             c.name = str(msg["hello"])
-            self.log(f"[FEED HUB] {c.name} joined the shared Dhan socket")
+            self.log(f"[FEED HUB] {c.name} joined the shared {self.label} socket")
         if "sub" in msg:
             lst = msg.get("sub") or []
+            mode = msg.get("mode", 3)
             with self.lock:
-                c.lists.append(lst)
-                c.keys |= tick_keys(lst)
+                c.lists.append((mode, lst))
+                c.keys |= self.keys_of(lst)
                 feed = self.feed if self.open else None
             if feed:
-                try:
-                    feed.subscribe("hub", 0, lst)
-                except Exception as e:
-                    self.log(f"[FEED HUB] subscribe for {c.name} failed: {e}")
+                self._subscribe(feed, c, mode, lst)
 
     def _drop(self, c):
         c.close()
@@ -152,33 +229,66 @@ class FeedHub:
                 self.feed, self.open = None, False
                 self._gen += 1
         if last and feed:
-            self.log("[FEED HUB] no engine left: Dhan socket closed")
+            self.log(f"[FEED HUB] no engine left: {self.label} socket closed")
             try:
                 feed.close_connection()
             except Exception:
                 pass
 
-    # ── the Dhan socket ──
+    # ── the upstream socket ──
+    def backoff_s(self) -> float:
+        """Wait before the next upstream connect: 0 after a good socket, then 2, 4, 8 ... 30 s."""
+        return 0.0 if not self.fails else float(min(2 ** self.fails, MAX_BACKOFF_S))
+
+    def wait_s(self, now=None) -> float:
+        """Seconds until the next upstream connect may start (backoff, or the pause after a 429)."""
+        now = now or time.time()
+        return max(self._last_try + self.backoff_s() - now, self.pause_until - now, 0.0)
+
     def _ensure_feed(self):
         with self.lock:
-            if self.feed is not None:
+            if self.feed is not None or not self.running or not self.clients:
                 return
+            wait = self.wait_s()
+            if wait > 0:
+                # engines reconnecting at once must not hammer the broker: one delayed connect
+                if not self._retry_at:
+                    self._retry_at = time.time() + wait
+                    t = threading.Timer(wait, self._retry)
+                    t.daemon = True
+                    t.start()
+                return
+            if self.refresh and self.fails and self.fails % 3 == 0:
+                try:
+                    self.log(f"[FEED HUB] refreshing the {self.label} login before reconnecting")
+                    self.refresh()
+                except Exception as e:
+                    self.log(f"[FEED HUB] {self.label} login refresh failed: {e}")
+            self._last_try = time.time()
             self._gen += 1
             gen = self._gen
             try:
                 feed = self.make_feed()
             except Exception as e:
-                self.log(f"[FEED HUB] Dhan socket not available: {e}")
+                self.fails += 1
+                self.log(f"[FEED HUB] {self.label} socket not available: {e}")
                 for c in list(self.clients):
-                    c.send({"error": f"Dhan: {e}"})
+                    c.send({"error": f"{self.label}: {e}"})
                     c.close()
                 return
             self.feed, self.open = feed, False
+            self.connects += 1
         feed.on_open = lambda ws: self._on_open(gen)
         feed.on_data = lambda ws, tick: self._on_tick(gen, tick)
         feed.on_error = lambda ws, err: self._on_error(gen, err)
         feed.on_close = lambda ws: None
-        threading.Thread(target=self._run_feed, args=(feed, gen), name="feed-hub-dhan", daemon=True).start()
+        threading.Thread(target=self._run_feed, args=(feed, gen), name=f"feed-hub-{self.kind.lower()}",
+                         daemon=True).start()
+
+    def _retry(self):
+        with self.lock:
+            self._retry_at = 0.0
+        self._ensure_feed()
 
     def _run_feed(self, feed, gen):
         try:
@@ -192,20 +302,21 @@ class FeedHub:
             if gen != self._gen:
                 return
             self.open = True
+            self._opened_gen = gen
+            self._opened_at = time.time()
             clients, feed = list(self.clients), self.feed
-        self.log(f"[FEED HUB] Dhan socket open, shared by {len(clients)} engine(s)")
+        self.log(f"[FEED HUB] {self.label} socket open, shared by {len(clients)} engine(s)")
         for c in clients:
-            for lst in list(c.lists):
-                try:
-                    feed.subscribe("hub", 0, lst)
-                except Exception as e:
-                    self.log(f"[FEED HUB] subscribe for {c.name} failed: {e}")
+            for mode, lst in list(c.lists):
+                self._subscribe(feed, c, mode, lst)
             c.send({"open": 1})
 
     def _on_tick(self, gen, tick):
         if gen != self._gen:
             return
-        key = (tick.get("segment"), str(tick.get("token")))
+        key = self.key_of(tick) if isinstance(tick, dict) else None
+        if key is None:
+            return
         with self.lock:
             clients = [c for c in self.clients if key in c.keys]
         for c in clients:
@@ -214,22 +325,34 @@ class FeedHub:
     def _on_error(self, gen, err):
         if gen != self._gen:
             return
-        self.log(f"[FEED HUB] Dhan socket: {err}")
+        self.log(f"[FEED HUB] {self.label} socket: {err}")
         with self.lock:
+            limit = is_limit_error(err)
+            if limit:
+                # the broker counts too many connects: retrying soon only keeps the block going
+                self.fails = max(self.fails, 5)
+                self.pause_until = time.time() + LIMIT_PAUSE_S
             clients = list(self.clients)
+        if limit:
+            self.log(f"[FEED HUB] {self.label} refused the connection (429): next try in {LIMIT_PAUSE_S} s")
         for c in clients:
             c.send({"error": str(err)})
 
     def _feed_ended(self, gen):
-        """The Dhan socket is gone: every engine reconnects (and so opens a new one)."""
+        """The upstream socket is gone: every engine reconnects (and so opens a new one, after the
+        backoff when it never opened)."""
         with self.lock:
             if gen != self._gen:
                 return
+            if self._opened_gen != gen or time.time() - self._opened_at < GOOD_SOCKET_S:
+                self.fails += 1       # never opened, or opened and dropped at once
+            else:
+                self.fails = 0
             self.feed, self.open = None, False
             self._gen += 1
             clients = list(self.clients)
         if clients:
-            self.log("[FEED HUB] Dhan socket closed: engines reconnect")
+            self.log(f"[FEED HUB] {self.label} socket closed: engines reconnect")
         for c in clients:
             c.close()
 
@@ -243,7 +366,7 @@ class FeedHub:
                 continue
             pong = getattr(feed, "last_pong_timestamp", None) or 0
             if time.time() - pong > 30:
-                continue          # the Dhan socket went quiet: engines' watchdogs see it too
+                continue          # the upstream socket went quiet: engines' watchdogs see it too
             for c in clients:
                 c.send({"hb": 1})
 
@@ -267,18 +390,19 @@ class FeedHub:
                 pass
 
 
-_HUB = None
+_HUBS = {}
 
 
-def start_hub(make_feed, port=0, log=print):
-    """Start the hub in this process (once) and publish its address in HUB_ENV."""
+def start_hub(make_feed, port=0, log=print, kind="DHAN", refresh=None):
+    """Start the hub of this kind (DHAN / ANGEL) in this process (once) and publish its address in
+    HUB_ENV / ANGEL_HUB_ENV, which every engine started after it inherits."""
     import os
-    global _HUB
-    if _HUB is None:
-        _HUB = FeedHub(make_feed, port=port, log=log)
-        os.environ[HUB_ENV] = _HUB.address
-        log(f"[FEED HUB] one Dhan socket for NIFTY and Crude on {_HUB.address}")
-    return _HUB
+    if kind not in _HUBS:
+        h = FeedHub(make_feed, port=port, log=log, kind=kind, refresh=refresh)
+        _HUBS[kind] = h
+        os.environ[HUB_ENVS[kind]] = h.address
+        log(f"[FEED HUB] one {h.label} socket for every symbol on {h.address}")
+    return _HUBS[kind]
 
 
 class HubFeed:
@@ -337,7 +461,7 @@ class HubFeed:
             self.on_close(self)
 
     def subscribe(self, correlation_id, mode, token_list):
-        self._send({"sub": token_list})
+        self._send({"sub": token_list, "mode": mode})
 
     def close_connection(self):
         self._closing = True

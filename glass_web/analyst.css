@@ -46,7 +46,7 @@ body.an #an{position:fixed;left:52px;right:0;top:40px;bottom:0;display:grid;grid
 body.an #an.warn{grid-template-rows:auto minmax(0,1fr) minmax(150px,27%)}
 .an-warn{grid-column:1/3;font-size:12px}.an-warn .ck-warn{margin:0 0 0;padding:6px 10px;border-radius:6px}
 #an.warn .an-grid,#an.warn .an-perf{grid-row-start:2}#an.warn .an-pos{grid-row:3}#an.warn .an-perf{grid-row:2/4}
-.an-grid{grid-column:1;grid-row:1;display:grid;grid-template-columns:repeat(3,minmax(0,1fr));grid-template-rows:repeat(var(--rows,1),minmax(0,1fr));gap:4px;min-height:0}
+.an-grid{grid-column:1;grid-row:1;display:grid;grid-template-columns:repeat(var(--cols,3),minmax(0,1fr));grid-template-rows:repeat(var(--rows,1),minmax(0,1fr));gap:4px;min-height:0}
 .an-perf{grid-column:2;grid-row:1/3}
 .an-su{grid-column:span var(--su,1)}
 .an-pos{grid-column:1;grid-row:2}
@@ -105,3 +105,13 @@ body.an .ck-drw{bottom:0;max-width:calc(100% - 52px)}
 .an-ph.t1 .tag.tf+.tag.tf{display:none}.an-ph.t2>.mu{display:none}.an-ph.t3 .tag.tf{display:none}
 #an .an-t th,#an .an-t td{text-align:left;text-transform:none;letter-spacing:normal}#an .an-t .n{text-align:right}
 #an .tag{vertical-align:1px;margin:0;line-height:1.35;position:static}
+/* chart design K (AJ, 29 Dec): the SL → E → T1…T5 strip under each chart, with the price dot */
+.an-strip{position:relative;height:22px;margin:0 10px 6px;flex:none}
+.an-strip i,.an-strip span{position:absolute;display:block}
+.an-strip .ln{left:0;right:0;top:12px;height:4px;border-radius:2px;background:var(--line2)}
+.an-strip .fill{top:12px;height:4px;border-radius:2px;background:var(--g)}.an-strip .fill.dn{background:var(--r)}
+.an-strip .mk{top:8px;width:2px;height:12px;background:var(--line2);transform:translateX(-50%)}.an-strip .mk.h{background:var(--g)}.an-strip .mk.n{background:#ffd24a;width:3px}.an-strip .mk.sl{background:var(--r)}.an-strip .mk.e{background:var(--c)}
+.an-strip .lb{top:-1px;font:600 8.5px var(--mono);color:var(--dim);transform:translateX(-50%);white-space:nowrap}.an-strip .lb.n{color:#ffd24a}.an-strip .lb.h{color:var(--g)}.an-strip .lb.sl{color:var(--r)}.an-strip .lb.e{color:var(--c)}
+.an-strip .dot{top:8px;width:12px;height:12px;border-radius:50%;background:#fff;transform:translateX(-50%);box-shadow:0 0 0 3px rgba(255,255,255,.12)}
+#an .an-ph.t1 .tag.tf+.tag.tf{display:none}#an .an-ph.t2>.mu{display:none}#an .an-ph.t3 .tag.tf{display:none}
+#an .an-chips.t3>small{display:none}#an .an-chips{gap:6px}

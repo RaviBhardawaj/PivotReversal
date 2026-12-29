@@ -100,5 +100,28 @@ for i in range(MAX_MINUTES + 30):
     g.add(K, 100 + i % 7, datetime(2026, 12, 20) .replace(hour=0) + __import__("datetime").timedelta(minutes=i))
 check("F2 at most MAX_MINUTES kept", len(g._bars[K]) == MAX_MINUTES)
 
+# G. a failed or empty history is asked again by itself after RETRY_S (AJ, 29 Dec: charts showed
+#    only the minutes since the page opened)
+import candle_book as _cb
+calls = []
+def flaky(key):
+    calls.append(1)
+    if len(calls) == 1:
+        raise RuntimeError("Dhan: 429 too many requests")
+    if len(calls) == 2:
+        return []
+    return [(t(9, 15), 10, 11, 9, 10.5)]
+h = CandleBook(fetch=flaky, min_gap_s=0)
+h.ensure_seeded(K, wait=True)
+check("G1 error noted", str(h.state(K)).startswith("history:"), h.state(K))
+h.ensure_seeded(K, wait=True)
+check("G2 not asked again at once", len(calls) == 1, len(calls))
+h._err_at[K] -= _cb.RETRY_S + 1
+h.ensure_seeded(K, wait=True)
+check("G3 asked again a minute later; empty answer is not 'ok'", len(calls) == 2 and str(h.state(K)).startswith("history:"), (len(calls), h.state(K)))
+h._err_at[K] -= _cb.RETRY_S + 1
+h.ensure_seeded(K, wait=True)
+check("G4 third try loads the morning", len(calls) == 3 and h.state(K) == "ok" and len(h.bars(K, 1)) >= 1, (len(calls), h.state(K)))
+
 print("ALL PASS" if not fails else f"{fails} FAILED")
 sys.exit(1 if fails else 0)

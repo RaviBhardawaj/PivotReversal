@@ -12,6 +12,7 @@ The Tk launcher is separate and is not touched.
 """
 
 import json
+import re
 import os
 import subprocess
 import sys
@@ -608,7 +609,9 @@ class GlassDashboard:
                 return {"ok": True, "symbol": sym, "orders": n, "session": plan["target_trading_date"],
                         "missing": plan.get("missing_levels") or [],
                         "message": f"{sym}: today's plan is in use ({n} order(s)); the next one is built after the {close} close"}
-            return {"ok": False, "symbol": sym, "error": f"{sym}: market open; the next-day plan is built after the {close} close"}
+            return {"ok": True, "waiting": True, "symbol": sym, "orders": 0, "session": "",
+                    "message": f"{sym}: market open until {close}; its next-day orders are built after the close "
+                               f"(by itself while the scanner runs, or press Generate / run start_today.command then)"}
         if pre_open:            # after midnight, before the open: the plan for today's session
             plan = feed.build_pre_open_plan(sym, now) or {}
         else:
@@ -618,10 +621,31 @@ class GlassDashboard:
             plan = (feed.next_day_plan or {}).get(sym) or {}
         n = len(plan.get("setups") or [])
         miss = plan.get("missing_levels") or []
+        why = self._missing_why(sym, miss, "session" if pre_open else "next")
+        if miss and not pre_open:
+            try:
+                exp = (getattr(feed, "_next_orders_job", None) or (sym, None))[1]
+                feed.retry_next_session_levels(sym, exp)       # fetches the missing ones again every 5 minutes
+            except Exception as e:
+                print(f"[NEXT-DAY ORDERS] {sym}: retry not started ({e})")
         return {"ok": bool(plan), "symbol": sym, "orders": n, "session": plan.get("target_trading_date", ""),
-                "missing": miss, "message": f"{sym}: {n} order(s) for {plan.get('target_trading_date', 'the next session')}"
-                + (f", waiting for levels of {len(miss)} strike(s)" if miss else "") if plan else "",
-                "error": "" if plan else f"{sym}: no next-session levels yet (see the log)"}
+                "missing": miss, "why": why, "retrying": bool(miss),
+                "message": f"{sym}: {n} order(s) for {plan.get('target_trading_date', 'the next session')}"
+                + (f", waiting for levels of {len(miss)} strike(s): {why}; retried every 5 minutes" if miss else "") if plan else "",
+                "error": "" if plan else f"{sym}: no next-session levels yet" + (f" ({why})" if why else " (see the log)")}
+
+    def _missing_why(self, sym, missing, mode="next") -> str:
+        """Why the next session's strikes have no levels, in a few words (the mapper's own reasons)."""
+        fails = ((getattr(self.m.feed, "mapper_failed", {}) or {}).get((sym, mode)) or {})
+        reasons = []
+        for k in (missing or list(fails)):
+            w = fails.get(k)
+            if w and w not in reasons:
+                reasons.append(w)
+        if not reasons:
+            note = str(getattr(self.m.feed, "mapper_note", "") or "")
+            reasons = [note] if (missing and note) else []
+        return plain_data_reason("; ".join(reasons[:2]))[:400]
 
     # ── upcoming trades: every setup not triggered yet, with entry, SL and T1-T5 (AJ, 28 Dec) ──
     def _session_levels(self, sym: str, session: str) -> dict:
@@ -970,7 +994,12 @@ class GlassDashboard:
                 c = tc.session_times(sym, now.date())[1]
             except Exception:
                 phase = "session"
-            out.append(dict(e, phase=phase, **scanner_status(st, phase, c)))
+            row = dict(e, phase=phase, **scanner_status(st, phase, c))
+            mp = str((st or {}).get("mapper") or "")
+            mm = re.search(r"(\d+) without data", mp)
+            if mm and int(mm.group(1)) > 0:
+                row["levels_note"] = plain_data_reason(mp)       # e.g. both broker logins refused
+            out.append(row)
         fut = {"symbol": "FUTURES", "label": "FUTURES", "url": "", "self": False}
         try:
             f = self.futures_state()
@@ -1032,7 +1061,7 @@ class GlassDashboard:
                     else:
                         req = urllib.request.Request(url.rstrip("/") + "/api/next-day/build", data=b"{}", method="POST",
                                                      headers={"Content-Type": "application/json"})
-                        with urllib.request.urlopen(req, timeout=240) as r:
+                        with urllib.request.urlopen(req, timeout=900) as r:     # slow candle sources: up to 15 min
                             res = json.loads(r.read() or b"{}")
                 except Exception as e:
                     res = {"ok": False, "symbol": sym, "error": f"{sym}: {str(e)[:120]}"}
@@ -1090,6 +1119,31 @@ class GlassDashboard:
             keep_peers_running(self)
             if not (res or {}).get("ok") and "already" in str((res or {}).get("error", "")):
                 res = {"ok": True, "message": "Already running here; starting every other symbol too"}
+        return res
+
+    def roll_expiry(self):
+        """The selected expiry has passed (the app kept running from expiry day into the next one): move
+        to the nearest expiry still open and, if the scanner was running, start it again on it, so the
+        strikes, levels, plan and live trading use the next contract (AJ, 29 Dec). Nothing when the
+        expiry is still open, which is the case all of expiry day itself."""
+        a, m = self.app, self.m
+
+        def run():
+            cur = a.expiry_var.get()
+            if not cur or not m.expiry_is_past(cur):
+                return {"ok": True, "rolled": False}
+            running = bool(getattr(m.feed, "running", False))
+            if running:
+                a.stop_feed()
+            a._load_expiries()
+            new = a.expiry_var.get()
+            print(f"[EXPIRY] {cur} has expired: now on {new or 'no open expiry'}"
+                  + (" (scanner started again on it)" if running and new else ""))
+            return {"ok": True, "rolled": True, "from": cur, "to": new, "restart": running and bool(new)}
+        res = self.on_tk(run, timeout=60)
+        if res.get("restart"):
+            time.sleep(2)                          # the old socket closes first
+            self._start_here()
         return res
 
     def _start_here(self):
@@ -1998,6 +2052,27 @@ def platform_peers() -> list:
         return [p for p in json.loads(os.getenv("GLASS_PEERS", "[]") or "[]") if isinstance(p, dict) and p.get("url")]
     except ValueError:
         return []
+
+
+def plain_data_reason(why: str) -> str:
+    """The candle sources' errors in plain words, with what to do (AJ, 29 Dec: "waiting for levels of
+    7 strike(s)" while both logins failed). The original text follows in brackets."""
+    w = str(why or "")
+    if not w:
+        return ""
+    up, out = w.upper(), []
+    if any(k in up for k in ("DH-901", "DH-906", "CANCELLED BY ANOTHER", "KEEPS CANCELLING", "DHAN LOGIN FAILED",
+                             "ANOTHER PART OF THE APP", "ONCE EVERY 2 MINUTES")):
+        out.append("Dhan login cancelled by another Dhan login (another computer or copy of the app with the same "
+                   "Dhan account, or web.dhan.co): Dhan keeps only the newest token. Run the app on one computer only")
+    if any(k in up for k in ("AG8004", "INVALID API KEY", "AG8001")):
+        out.append("Angel One refuses the API key (AG8004): check the key is active and its static IP in the "
+                   "SmartAPI dashboard")
+    if "NOT COMPLETE YET" in up:
+        out.append("today's candle is not complete yet")
+    if "DATA PLAN" in up or "DH-902" in up:
+        out.append("Dhan historical data needs its data plan")
+    return (". ".join(out) + f" [{w[:160]}]") if out else w
 
 
 def scanner_status(st, phase="session", close=None) -> dict:

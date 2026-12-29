@@ -264,6 +264,25 @@ class DhanAdapter(BrokerAdapter):
             except OSError:
                 pass
 
+    def _note_login(self):
+        """One line per new PIN + TOTP token in .dhan_logins.log (time, process, engine), never the token:
+        shows which part of the app logged in when, to find what cancels a token."""
+        import sys, time
+        try:
+            who = os.getenv("GLASS_SYMBOL") or os.getenv("PIVOT_SYMBOL") or os.path.basename(sys.argv[0] or "?")
+            with open(os.path.join(self.token_dir, ".dhan_logins.log"), "a") as f:
+                f.write(f"{time.strftime('%Y-%m-%d %H:%M:%S')}  pid {os.getpid()}  {who}\n")
+        except OSError:
+            pass
+
+    def _token_still_works(self) -> bool:
+        """The current token checked once on /fundlimit, without any new login."""
+        try:
+            r = self._http.request("GET", API + "/fundlimit", headers=self._headers(), timeout=12)
+            return 200 <= r.status_code < 300 and "DH-90" not in (r.text or "")[:300]
+        except Exception:
+            return False
+
     def _recover_token(self, method, path, body, r):
         """A refused token (DH-906 / 401) is replaced by itself: first by the token another engine
         on this PC saved, else by a new PIN + TOTP login (at most one try every 2 minutes, so a
@@ -283,6 +302,14 @@ class DhanAdapter(BrokerAdapter):
             wait = self.RELOGIN_PAUSE_S - (now - max(getattr(self, "_relogin_at", 0), self._last_login_try()))
             if wait > 0:
                 self._token_note = f"new login tried {self.RELOGIN_PAUSE_S - wait:.0f} s ago; next try in {wait:.0f} s"
+                return r
+            if path != "/fundlimit" and self._token_still_works():
+                # Dhan refused this call but the same token works for the account: the token was not
+                # cancelled (a data-plan, permission or contract refusal), so a new login would only
+                # cancel the good token for every engine on this computer (AJ, 29 Dec)
+                self._token_note = (f"Dhan refused {path} but the token still works for the account: "
+                                    "not a login problem (check the Dhan Data API plan), no new login")
+                self.log(f"[DHAN] {path} refused, but the token still works: no new login")
                 return r
             self._relogin_at = now
             try:
@@ -307,13 +334,24 @@ class DhanAdapter(BrokerAdapter):
                 self._token_note = "Dhan gave back the same token"
                 return r
             self.log("[DHAN] ✅ New token saved (.dhan_token and .env; every engine on this PC uses it)")
-        try:
-            r2 = self._http.request(method, API + path, json=body, headers=self._headers(), timeout=12)
+        # A token made a moment ago can be refused for a few seconds (DH-901 one second after the new
+        # token, AJ 29 Dec): try it again a few times before giving up on it.
+        r2 = r
+        for i in range(4):
+            try:
+                r2 = self._http.request(method, API + path, json=body, headers=self._headers(), timeout=12)
+            except Exception:
+                return r
             if 200 <= r2.status_code < 300:
                 self._token_note = ""
-            return r2
-        except Exception:
-            return r
+                return r2
+            txt = (r2.text or "")[:500]
+            if not (r2.status_code == 401 or any(k in txt for k in ("DH-901", "DH-906"))):
+                return r2
+            time.sleep(3)
+        self._token_note = ("the new token was refused too: another Dhan login (another computer, another copy "
+                            "of the app or web.dhan.co) keeps cancelling this one; Dhan keeps only the newest token")
+        return r2
 
     def _new_token(self):
         """Fresh access token from client ID + PIN + TOTP, with file persistence and retry handling."""
@@ -363,6 +401,7 @@ class DhanAdapter(BrokerAdapter):
             tok = d.get("accessToken") or (d.get("data") or {}).get("accessToken")
             if tok:
                 self._persist_token(tok)
+                self._note_login()
                 return
             msg = d.get("message") or d.get("errorMessage") or str(r.status_code)
             if "once every 2 minutes" in str(msg):

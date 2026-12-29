@@ -17,6 +17,10 @@ import logging as _logging, logzero as _logzero
 # (its `finally` sets them), so the message never changed prices or orders.
 _logzero.loglevel(_logging.CRITICAL)
 from SmartApi import SmartConnect
+try:
+    import log_redact; log_redact.install()   # no API key / token in the SmartAPI library's error lines
+except Exception:
+    pass
 from SmartApi.smartWebSocketV2 import SmartWebSocketV2
 from datetime import datetime, date, timedelta
 from datetime import time as dt_time
@@ -4718,7 +4722,7 @@ def _dhan_data_login():
     from brokers.dhan import DhanAdapter
     st = _DHAN_DATA
     if st["ad"] is None:
-        if time.time() - st["fail_at"] < 300:
+        if time.time() - st["fail_at"] < st.get("block_s", 300):
             raise RuntimeError(st["why"])
         creds = {k: (os.getenv(k, "") or "").strip() for k in DhanAdapter.env_keys}
         if not creds.get("DHAN_CLIENT_ID"):
@@ -4728,9 +4732,13 @@ def _dhan_data_login():
         try:
             ad.login()
         except Exception as e:
-            st["fail_at"], st["why"] = time.time(), f"Dhan login failed: {e}"
+            # Another engine is logging in to Dhan right now (one PIN + TOTP login every 2 minutes for
+            # the whole Mac): its token is shared through the token file, so try again in 20 s instead
+            # of failing every strike for 5 minutes (AJ, 29 Dec: no next-day levels after the close).
+            busy = any(k in str(e).lower() for k in ("waits", "another part of the app", "once every 2 minutes"))
+            st["fail_at"], st["block_s"], st["why"] = time.time(), (20 if busy else 300), f"Dhan login failed: {e}"
             raise RuntimeError(st["why"])
-        st["ad"] = ad
+        st["ad"], st["block_s"] = ad, 300
     return st["ad"]
 
 
@@ -4759,6 +4767,14 @@ def dhan_intraday_day(exch: str, token: str, day: date, instrument: str = "OPTID
     if not m:
         return None
     return (day.isoformat(), m[0], m[1], m[2], m[3])
+
+
+def expiry_before(expiry, day) -> bool:
+    """True when an expiry like '29DEC2026' is before day (that contract cannot trade on day)."""
+    try:
+        return datetime.strptime(str(expiry).strip().upper(), "%d%b%Y").date() < day
+    except (TypeError, ValueError):
+        return False
 
 
 def official_strike_candle(exch: str, token: str, instrument: str, mode: str, now: datetime):
@@ -5775,6 +5791,15 @@ class FeedEngine:
                     in_session = is_live_market_open(now) and now.time() >= market_open_time()
                     basis_key = f"{pivot_session_date(now).isoformat()}:session"
                     jobs = dict(getattr(self, "_pivot_jobs", {}))   # (symbol, expiry) -> missing tokens
+                    # a contract that expired today has no next session: stop fetching it after the close
+                    # (AJ, 29 Dec: BANKNIFTY kept mapping 29DEC2026 for the 30 Dec session)
+                    live_jobs = {k: v for k, v in jobs.items() if not expiry_before(k[1], pivot_session_date(now))}
+                    if len(live_jobs) != len(jobs):
+                        for k in jobs:
+                            if k not in live_jobs:
+                                print(f"[STRIKE PIVOTS] {k[0]} {k[1]} has expired: no more level fetches for it")
+                        jobs = live_jobs
+                        self._pivot_jobs = dict(live_jobs)
                     if basis_key != getattr(self, "_pivot_basis", basis_key) and not in_session:
                         print(f"[STRIKE PIVOTS] New session {basis_key[:10]} — rebuilding strike levels")
                         with self.lock:
@@ -5863,6 +5888,7 @@ class FeedEngine:
                       f"→ strike_pivot_cache_next.json")
                 self.build_next_day_orders(symbol, exp, _mtf)
             self._next_orders_job = (symbol, exps[0])
+            self.retry_next_session_levels(symbol, exps[0])
         except Exception as _nd_err:
             print(f"[EOD] next-day level calc error: {_nd_err}")
         try:
@@ -5875,6 +5901,45 @@ class FeedEngine:
             print("[EOD] eod_planner.py started (output: eod_planner_output.log)\n")
         except Exception as _ep_err:
             print(f"[EOD] eod_planner auto-run error: {_ep_err}")
+
+    def retry_next_session_levels(self, symbol: str, expiry=None, every_s: float = None, tries: int = 48):
+        """Next-session strikes still without levels after Generate / the 15:45 build (AJ, 29 Dec: NIFTY,
+        SENSEX, BANKNIFTY "waiting for levels" with 0 orders): fetch only those again every 5 minutes
+        (the official daily candle, else the day rebuilt from 1-minute candles, Dhan then Angel) and
+        rebuild the orders, until every strike has its levels or the next session opens. One loop per
+        symbol; it starts nothing else and changes no order setting."""
+        every_s = float(os.getenv("NEXT_LEVELS_RETRY_S", "300")) if every_s is None else every_s
+        loops = getattr(self, "_next_retry", None)
+        if loops is None:
+            loops = self._next_retry = {}
+        if loops.get(symbol):
+            return False
+        plan = (self.next_day_plan or {}).get(symbol) or {}
+        if plan and not plan.get("missing_levels"):
+            return False
+        loops[symbol] = True
+
+        def run():
+            try:
+                for i in range(tries):
+                    time.sleep(every_s)
+                    if not tcal.is_after_close(datetime.now(), symbol):
+                        return                       # the next session has started (or it is before the open)
+                    plan = (self.next_day_plan or {}).get(symbol) or {}
+                    miss = plan.get("missing_levels") or []
+                    if plan and not miss:
+                        return
+                    print(f"[NEXT-DAY ORDERS] {symbol}: {len(miss) or 'all'} strike(s) still without next-session levels — "
+                          f"fetching them again (try {i + 1})")
+                    self.fetch_and_map_all_strikes(symbol, expiry, force_fetch=False, mode="next")
+                    plan = self.build_next_day_orders(symbol, expiry) or {}
+                    if plan and not plan.get("missing_levels"):
+                        print(f"[NEXT-DAY ORDERS] ✅ {symbol}: every strike has its levels now ({len(plan.get('setups') or [])} order(s))")
+                        return
+            finally:
+                loops[symbol] = False
+        threading.Thread(target=run, name=f"next-levels-retry-{symbol}", daemon=True).start()
+        return True
 
     def build_pre_open_plan(self, symbol: str, now: datetime = None) -> dict:
         """Generate between midnight and the open (AJ, 29 Dec 00:01: "why not now for tomorrow"): the
@@ -6151,6 +6216,10 @@ class FeedEngine:
             for tok, why in failed.items():
                 m = meta_map[tok]
                 print(f"[STRIKE MAPPER] ⚠️ {m['strike']} {m['opt_type']} {target_expiry}: no levels ({why}) — will retry")
+            # why each strike has no levels, for the Generate table (AJ, 29 Dec: "waiting" with no reason)
+            fails = dict(getattr(self, "mapper_failed", {}) or {})
+            fails[(symbol, mode)] = {f"{meta_map[t]['strike']} {meta_map[t]['opt_type']}": str(w)[:200] for t, w in failed.items()}
+            self.mapper_failed = fails
 
             # Merge with what is already saved for this session (all expiries are kept, by token)
             cd = read_json_file(cache_file)
@@ -11307,6 +11376,11 @@ class ControlPanel:
         return None
 
     def start_feed(self):
+        if expiry_is_past(self.expiry_var.get()):
+            # the chosen expiry has passed (e.g. the app kept running from expiry day): move to the
+            # nearest expiry still open, by itself (AJ, 29 Dec: "if expiry goes, next expiry data")
+            print(f"[EXPIRY] {self.expiry_var.get()} has expired: moving to the next expiry")
+            self._load_expiries()
         exch   = self.exchange_var.get()
         symbol = self.symbol_var.get()
         expiry = self.expiry_var.get()

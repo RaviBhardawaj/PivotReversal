@@ -24,7 +24,8 @@
     const startable = list.some((x) => x.symbol !== "FUTURES" && !x.running && ["off", "waiting", "stopped", "closed"].includes(x.status));
     const chips = list.map((x) => `<span class="scn-c ${esc(x.status)}" title="${esc(x.label)}: ${esc(x.reason)}" tabindex="0">`
       + `<i>${DOT[x.status] || "○"}</i>${esc(x.label)}<small>${esc(x.running ? "running" : x.status)}</small></span>`).join("");
-    const why = list.filter((x) => !x.running).map((x) => `${esc(x.label)}: ${esc(x.reason)}`).join(" · ");
+    const why = list.filter((x) => !x.running).map((x) => `${esc(x.label)}: ${esc(x.reason)}`)
+      .concat(list.filter((x) => x.levels_note).map((x) => `<b class="dn">${esc(x.label)} levels:</b> ${esc(x.levels_note)}`)).join(" · ");
     const h = list.length ? `<span class="scn-h">Scanners ${d.running}/${d.total}</span>${chips}`
       + (startable ? `<button class="btn go sm scn-go" type="button"${busy ? " disabled" : ""}>▶ Start all</button>` : "")
       + (why ? `<div class="scn-why small">${why}</div>` : "") : "";

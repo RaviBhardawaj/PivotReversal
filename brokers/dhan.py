@@ -264,6 +264,14 @@ class DhanAdapter(BrokerAdapter):
             except OSError:
                 pass
 
+    def _token_still_works(self) -> bool:
+        """The current token checked once on /fundlimit, without any new login."""
+        try:
+            r = self._http.request("GET", API + "/fundlimit", headers=self._headers(), timeout=12)
+            return 200 <= r.status_code < 300 and "DH-90" not in (r.text or "")[:300]
+        except Exception:
+            return False
+
     def _recover_token(self, method, path, body, r):
         """A refused token (DH-906 / 401) is replaced by itself: first by the token another engine
         on this PC saved, else by a new PIN + TOTP login (at most one try every 2 minutes, so a
@@ -283,6 +291,14 @@ class DhanAdapter(BrokerAdapter):
             wait = self.RELOGIN_PAUSE_S - (now - max(getattr(self, "_relogin_at", 0), self._last_login_try()))
             if wait > 0:
                 self._token_note = f"new login tried {self.RELOGIN_PAUSE_S - wait:.0f} s ago; next try in {wait:.0f} s"
+                return r
+            if path != "/fundlimit" and self._token_still_works():
+                # Dhan refused this call but the same token works for the account: the token was not
+                # cancelled (a data-plan, permission or contract refusal), so a new login would only
+                # cancel the good token for every engine on this computer (AJ, 29 Dec)
+                self._token_note = (f"Dhan refused {path} but the token still works for the account: "
+                                    "not a login problem (check the Dhan Data API plan), no new login")
+                self.log(f"[DHAN] {path} refused, but the token still works: no new login")
                 return r
             self._relogin_at = now
             try:

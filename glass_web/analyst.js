@@ -56,7 +56,7 @@
   // an open trade without a strike row (deleted row, another symbol) takes its price from its live candles
   const open = () => CK.infos().filter((i) => i.stage === "trade").map((i) => {
     if (!(i.ltp > 0)) { const d = cache.get(i.r.k), b = d && d.live && d.bars && d.bars[d.bars.length - 1];
-      if (b && b[4] > 0) { i.ltp = b[4]; if (i.entry > 0) i.move = Math.round((i.buy ? b[4] - i.entry : i.entry - b[4]) * 100) / 100; } }
+      if (b && b[4] > 0) { i.ltp = b[4]; if (i.entry > 0) { i.rawMove = Math.round((i.buy ? b[4] - i.entry : i.entry - b[4]) * 100) / 100; i.move = lotMove(CK.tradeOf(i), i.rawMove); } } }
     return i;
   });
   const done = () => CK.infos().filter((i) => i.stage === "done");

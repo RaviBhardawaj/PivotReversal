@@ -487,7 +487,9 @@
     (rows || []).forEach((r) => { if (staleOpen(r, openKeys, closedKeys)) replaced.add(rowKey(r)); });
     return (rows || []).filter((r) => !replaced.has(rowKey(r))).concat(rec);
   }
-  const recInfo = (i) => { if (i.r.rec) { i.trade = true; i.closed = !/Active/.test(i.status); } i.stage = stageOf(i); return i; };
+  // an open 5-lot TEST trade shows its points per lot (booked lots included), the same as its record
+  const recInfo = (i) => { if (i.r.rec) { i.trade = true; i.closed = !/Active/.test(i.status); } i.stage = stageOf(i);
+    if (i.stage === "trade") i.move = lotMove(tradeOf(i), i.rawMove); return i; };
   let allDay = store.get("allday", "today");
   // each symbol's own last trading day (an MCX day can differ from an NSE one)
   const niceDay = (d) => d ? new Date(d + "T00:00").toLocaleDateString("en-IN", {day: "numeric", month: "short"}) : "";

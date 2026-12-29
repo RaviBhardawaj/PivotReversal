@@ -29,7 +29,12 @@ class Feed:
         self.spot_price = {"SENSEX": 82410.2}
         self.forward_tracker = Tracker()
         self.fresh = True
+        self.running = True
+        self.session = True
         self.px = 221.1
+
+    def _ws_session_open(self):
+        return self.session
 
     def feed_fresh(self):
         return self.fresh
@@ -105,6 +110,15 @@ n_before = dash.candles({"symbol": "SENSEX", "type": "PE", "strike": "82100", "e
 time.sleep(1.5)
 after = dash.candles({"symbol": "SENSEX", "type": "PE", "strike": "82100", "expiry": "31DEC2026"})
 check("D1 no candle from a dead feed", after["bars"][-1] == n_before and after["live"] is False, after["bars"][-1])
+
+M.feed.fresh = True
+M.feed.session = False
+time.sleep(1.5)
+closed = dash.candles({"symbol": "SENSEX", "type": "PE", "strike": "82100", "expiry": "31DEC2026"})
+check("D2 no candle outside the session (prices are only closes then)", closed["bars"][-1] == n_before and closed["live"] is False, closed["bars"][-1])
+M.feed.session = True
+M.feed.running = False
+check("D3 scanner stopped: not live", dash.candles({"spot": "SENSEX"})["live"] is False)
 
 bad = dash.candles({"symbol": "SENSEX", "type": "XX", "strike": "1"})
 check("E1 bad request is refused", bad.get("ok") is False)

@@ -159,6 +159,8 @@
     ["Place a manual order", () => { openDrawer("orders"); setTimeout(() => document.getElementById("mo-contract").focus(), 50); }],
     ["Add a symbol", () => shell.querySelector("[data-ck=addsym]").click()],
     ["Add a future (futures watchlist)", () => { openDrawer("futures"); setTimeout(() => { const e = document.getElementById("fu-add"); if (e) e.focus(); }, 50); }],
+    ["Chart desk (live charts)", () => { store.set("desk", "charts"); location.reload(); }],
+    ["List view (rows, filters)", () => { store.set("desk", "list"); location.reload(); }],
     ["Classic view (the old page)", () => { store.set("view", "classic"); location.reload(); }],
     ["STOP everything", () => document.getElementById("b-kill").click()],
   ];
@@ -563,6 +565,10 @@
     paintFilt(); paintList(s); paintDetail(s); paintTop(s); paintTiles(s);
   };
   window.addEventListener("pending-change", () => { if (S) paintDetail(S); });
+  // the chart desk (analyst.js) reads the same rows and opens the same detail panel and drawers
+  window.CK = {infos: () => infos, tradeOf, nameOf, posOf, booked, allOn, allDay: () => allDay, openDrawer, closeDrawer,
+    select(k) { sel = k; store.set("sel", sel); q("#ck-d").classList.add("open"); if (S) cockpitRender(S); },
+    closeDetail() { q("#ck-d").classList.remove("open"); }, store};
 
   // ── clicks ──
   async function exitMany(ids) {

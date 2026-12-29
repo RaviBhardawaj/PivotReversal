@@ -430,6 +430,21 @@ class GlassDashboard:
                 return _f(feed.spot_price.get(key[1], 0))
         return _f(feed.get_strike_ltp(key[2], key[3], key[4] or None))
 
+    def _feed_live(self) -> bool:
+        """Live prices now: the scanner runs, the session is open and a price came in the last
+        20 s (feed_fresh says True outside the session, when prices are only the last closes)."""
+        feed = self.m.feed
+        try:
+            if not getattr(feed, "running", False):
+                return False
+            sess = getattr(feed, "_ws_session_open", None)
+            if sess is not None and not sess():
+                return False
+            fresh = getattr(feed, "feed_fresh", None)
+            return bool(fresh and fresh())
+        except Exception:
+            return False
+
     def start_candles(self):
         self.candle_book = candle_book.CandleBook(fetch=self._candle_fetch)
         self._candle_watch = {}
@@ -438,9 +453,7 @@ class GlassDashboard:
             while True:
                 time.sleep(1.0)
                 try:
-                    feed = self.m.feed
-                    fresh = getattr(feed, "feed_fresh", None)
-                    if fresh is None or not fresh():
+                    if not self._feed_live():
                         continue        # no live price: no candle (get_strike_ltp falls back to closes)
                     for k in self._candle_keys():
                         self.candle_book.add(k, self._candle_price(k))
@@ -451,6 +464,10 @@ class GlassDashboard:
     def candles(self, q):
         """GET /api/candles?symbol=SENSEX&type=PE&strike=82100&expiry=31DEC2026&tf=5, or
         ?spot=SENSEX&tf=5. Bars are [epoch seconds, o, h, l, c], oldest first."""
+        peer = str(q.get("peer") or "").upper()
+        me = (os.getenv("PIVOT_SYMBOL") or "NIFTY").strip().upper()
+        if peer and peer != me:
+            return self._peer_candles(peer, q)
         book = getattr(self, "candle_book", None)
         if book is None:
             return {"ok": False, "error": "Candles are not running"}
@@ -469,10 +486,47 @@ class GlassDashboard:
         if q.get("retry") == "1":
             book.retry_failed()
         hist = book.ensure_seeded(key)
-        feed = self.m.feed
-        live = bool(getattr(feed, "feed_fresh", lambda: False)())
+        live = self._feed_live()
         return {"ok": True, "key": list(key), "tf": tf, "bars": book.bars(key, tf),
-                "history": hist, "live": live}
+                "history": hist, "live": live, "levels": self._candle_levels(key)}
+
+    _LV = ("S3", "S2", "S1", "P", "R1", "R2", "R3")
+
+    def _candle_levels(self, key):
+        """The chart's pivots: the strike's own (as the engine trades it), or the spot's 15M ones."""
+        feed = self.m.feed
+        try:
+            with feed.lock:
+                if key[0] == "SPOT":
+                    sp = dict((feed.mtf_pivots or {}).get("15M") or {})
+                else:
+                    _, _sym, ot, stk, exp = key
+                    sp = feed.strike_pivots.get((ot, stk, exp)) or feed.strike_pivots.get((ot, stk)) or {}
+                    if not sp:
+                        for tok, meta in list((getattr(feed, "token_to_meta", {}) or {}).items()):
+                            if str(meta.get("opt_type")) == ot and int(_f(meta.get("strike"))) == stk and \
+                                    (not exp or str(meta.get("expiry") or "").upper() == exp):
+                                sp = feed.strike_pivots.get(str(tok)) or {}
+                                if sp:
+                                    break
+                    sp = dict(sp)
+        except Exception:
+            sp = {}
+        return {k: round(_f(sp.get(k)), 2) for k in self._LV if _f(sp.get(k)) > 0}
+
+    def _peer_candles(self, peer, q):
+        """A chart for a trade on another symbol's engine (the ALL view), asked through this one."""
+        import urllib.request
+        from urllib.parse import urlencode
+        p = next((x for x in platform_peers() if str(x.get("symbol") or x.get("label") or "").upper() == peer), None)
+        if not p:
+            return {"ok": False, "error": f"{peer}: no such engine"}
+        qs = urlencode({k: v for k, v in q.items() if k != "peer"})
+        try:
+            with urllib.request.urlopen(p["url"].rstrip("/") + "/api/candles?" + qs, timeout=3) as r:
+                return json.loads(r.read().decode("utf-8") or "{}")
+        except Exception as e:
+            return {"ok": False, "error": f"{peer}: not answering ({type(e).__name__})"}
 
     # ── points: today's total for this engine, and the report over every symbol ──
     def _own_trades(self):

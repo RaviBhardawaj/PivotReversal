@@ -66,10 +66,15 @@ r = [r for r in ut.build_rows("NIFTY", "NIFTY", "x", "today", setups, s, None, E
 check(len(r) == 1 and r[0]["stage"] == "reentry", "first SL hit: the one re-entry is upcoming")
 s = ut.states_from_feed({("CE", 25800, EXP, "BUY"): St(trade_status="SL Hit Closed", sl_hit_count=2)})
 check(not [r for r in ut.build_rows("NIFTY", "NIFTY", "x", "today", setups, s, None, EL) if r["type"] == "CE"], "second SL hit: blocked for the day")
-# "S1 then S2": after an S1 SL the re-entry is the S2 try only; once S2 is reached the S1 try is over
+# "S1 then S2" (29 Dec): after an S1 SL with S2 untouched the re-entry can be at S1 again (and S2 stays
+# listed); once S2 has been reached today the S1 try is over and only S2 is left
 s = ut.states_from_feed({("PE", 25500, EXP, "BUY"): St(trade_status="SL Hit Closed", sl_hit_count=1)})
+r = sorted(x["level"] for x in ut.build_rows("NIFTY", "NIFTY", "x", "today", setups, s, None, EL) if x["type"] == "PE")
+check(r == ["S1", "S2"], f"S1 then S2 after an S1 SL, S2 untouched: S1 re-entry still upcoming ({r})")
+import datetime as _dt
+s = ut.states_from_feed({("PE", 25500, EXP, "BUY"): St(trade_status="SL Hit Closed", sl_hit_count=1, s2_reached_day=_dt.date.today())})
 r = [x["level"] for x in ut.build_rows("NIFTY", "NIFTY", "x", "today", setups, s, None, EL) if x["type"] == "PE"]
-check(r == ["S2"], f"S1 then S2 after an S1 SL: only the S2 second try ({r})")
+check(r == ["S2"], f"S1 then S2 after an S1 SL, S2 reached: only the S2 second try ({r})")
 s = ut.states_from_feed({("PE", 25500, EXP, "BUY"): St(state="SWEEP_S2", trigger_level="S2", ll=27.5)})
 r = [(x["level"], x["stage"]) for x in ut.build_rows("NIFTY", "NIFTY", "x", "today", setups, s, None, EL) if x["type"] == "PE"]
 check(r == [("S2", "sweep")], f"S2 reached: the S1 try is dropped, S2 swept ({r})")

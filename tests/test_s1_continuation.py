@@ -115,13 +115,20 @@ print("7b far-entry skip off: enters, T1 = R1: OK")
 st=run(PIV,OPEN+SWEEP+RETEST+BREAK+[(at(9,40),S1*1.05),(at(9,45),S1*0.99),(at(9,50),S1*1.03)])
 assert st.entry_count==1, st.entry_count
 print("8 one S1 entry per setup (no duplicate while the trade is open): OK")
-# 9. after an S1 SL hit: no second S1 entry; the one re-entry comes from a fresh S2 sweep
+# 9. after an S1 SL hit with S2 untouched (AJ, 29 Dec): the one re-entry can be at S1 again, as a fresh S1 setup
 st=run(PIV,OPEN+SWEEP+RETEST+BREAK)
 st.trade_status="SL Hit Closed"; st.state="WAITING"; st.sl_hit_count=1     # what the live loop does on the SL exit
-for ts,p in [(at(9,45),S1*1.05),(at(9,50),S1*0.98),(at(9,52),S1*1.01),(at(9,56),S1*1.008),(at(9,58),S1*1.03)]:
-    FakeDT.v=ts; st.update_tick(p,PIV,ts,opt_high=S1*1.08,opt_low=min(S1*0.97,p))
-assert st.trade_status=="SL Hit Closed" and st.entry_count==1, (st.state,st.trade_status)
+FakeDT.v=at(9,45); st.update_tick(S1*1.05,PIV,at(9,45),opt_high=S1*1.08,opt_low=S1*0.97)
+assert st.trade_status=="SL Hit Closed", (st.state,st.trade_status)          # away from S1: still waiting
+FakeDT.v=at(9,50); st.update_tick(S1*0.98,PIV,at(9,50),opt_high=S1*1.08,opt_low=S1*0.97)
+assert st.trade_status=="Waiting" and st.state=="SWEEP_S1" and st.trigger_level=="S1", (st.state,st.trade_status,st.trigger_level)
+print("9 after an S1 SL, S2 untouched: re-entry setup is a fresh S1 sweep: OK")
+# 9b. after an S1 SL once S2 was reached today: the re-entry is only from S2
+st=run(PIV,OPEN+SWEEP+RETEST+BREAK)
+st.trade_status="SL Hit Closed"; st.state="WAITING"; st.sl_hit_count=1
+FakeDT.v=at(9,50); st.update_tick(S1*0.98,PIV,at(9,50),opt_high=S1*1.08,opt_low=S2*1.002)
+assert st.trade_status=="SL Hit Closed", (st.state,st.trade_status)
 FakeDT.v=at(10,5); st.update_tick(S2*1.002,PIV,at(10,5),opt_high=S1*1.08,opt_low=S2*1.002)
 assert st.trade_status=="Waiting" and st.state in ("SWEEP_S2","RECLAIM_S2") and st.trigger_level=="S2", (st.state,st.trade_status)
-print("9 after an S1 SL: no second S1 entry, re-entry only from a fresh S2 sweep: OK")
+print("9b after an S1 SL, S2 reached: re-entry only from a fresh S2 sweep: OK")
 print("S1 CONTINUATION TESTS PASSED")

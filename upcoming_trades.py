@@ -35,7 +35,13 @@ def state_view(st) -> dict:
     return {"state": str(g("state", "WAITING") or "WAITING"), "trigger_level": str(g("trigger_level", "") or ""),
             "trade_status": str(g("trade_status", "Waiting") or "Waiting"), "ll": _f(g("ll")), "hh": _f(g("hh")),
             "conf_high": _f(g("conf_high")), "conf_low": _f(g("conf_low")), "retest_done": bool(g("retest_done", False)),
-            "sl_hit_count": int(_f(g("sl_hit_count"))), "last_ltp": _f(g("last_ltp"))}
+            "sl_hit_count": int(_f(g("sl_hit_count"))), "last_ltp": _f(g("last_ltp")),
+            "s2_reached": g("s2_reached_day", None) == _today(), "r2_reached": g("r2_reached_day", None) == _today()}
+
+
+def _today():
+    from datetime import date
+    return date.today()
 
 
 def states_from_feed(strategy_states: dict) -> dict:
@@ -109,12 +115,13 @@ def _done_today(setup: dict, sv: dict, entry_levels: dict) -> bool:
         return True                                     # target, 15:00 close ...: no more trades on it today
     if sv.get("sl_hit_count", 0) >= 2:
         return True                                     # the re-entry hit its SL too
-    # "S1 then S2": the one re-entry after an S1 trade comes from S2, never a second S1 entry
-    if (setup.get("side") == "BUY" and setup.get("level") == "S1"
+    # "S1 then S2" (AJ, 29 Dec): after an S1 SL the re-entry is at S1 again while S2 is untouched;
+    # once S2 has been reached today the S1 try is over and the re-entry is the S2 try
+    if (setup.get("side") == "BUY" and setup.get("level") == "S1" and sv.get("s2_reached")
             and str(entry_levels.get(setup.get("type"), "")).upper() == "S1S2"):
         return True
-    # "R1 then R2" (SELL): likewise the one re-entry after an R1 trade comes from R2
-    if (setup.get("side") == "SELL" and setup.get("level") == "R1"
+    # "R1 then R2" (SELL): the mirror
+    if (setup.get("side") == "SELL" and setup.get("level") == "R1" and sv.get("r2_reached")
             and str(entry_levels.get("SELL", "")).upper() == "R1R2"):
         return True
     return False

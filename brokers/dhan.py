@@ -264,6 +264,17 @@ class DhanAdapter(BrokerAdapter):
             except OSError:
                 pass
 
+    def _note_login(self):
+        """One line per new PIN + TOTP token in .dhan_logins.log (time, process, engine), never the token:
+        shows which part of the app logged in when, to find what cancels a token."""
+        import sys, time
+        try:
+            who = os.getenv("GLASS_SYMBOL") or os.getenv("PIVOT_SYMBOL") or os.path.basename(sys.argv[0] or "?")
+            with open(os.path.join(self.token_dir, ".dhan_logins.log"), "a") as f:
+                f.write(f"{time.strftime('%Y-%m-%d %H:%M:%S')}  pid {os.getpid()}  {who}\n")
+        except OSError:
+            pass
+
     def _token_still_works(self) -> bool:
         """The current token checked once on /fundlimit, without any new login."""
         try:
@@ -390,6 +401,7 @@ class DhanAdapter(BrokerAdapter):
             tok = d.get("accessToken") or (d.get("data") or {}).get("accessToken")
             if tok:
                 self._persist_token(tok)
+                self._note_login()
                 return
             msg = d.get("message") or d.get("errorMessage") or str(r.status_code)
             if "once every 2 minutes" in str(msg):

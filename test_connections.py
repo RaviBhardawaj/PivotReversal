@@ -49,6 +49,7 @@ def test_angel():
         return False, "missing in .env: " + ", ".join(missing)
     import pyotp
     from SmartApi import SmartConnect
+    import log_redact; log_redact.install()     # the library's error lines carry the API key
     obj = SmartConnect(api_key=env("ANGEL_API_KEY"))
     s = obj.generateSession(env("ANGEL_CLIENT_ID"), env("ANGEL_MPIN"), pyotp.TOTP(env("ANGEL_TOTP_SECRET")).now())
     if not s or not s.get("status"):
@@ -91,6 +92,11 @@ def main():
             ok, msg = False, str(e)
         except Exception as e:
             ok, msg = False, f"{type(e).__name__}: {e}"
+        try:
+            import log_redact
+            msg = log_redact.redact(msg)       # never a key or token on screen
+        except Exception:
+            pass
         mark = "✅" if ok else ("⏭" if ok is None else "❌")
         print(f"  {mark} {name:<11} {msg}")
         results.append(ok)

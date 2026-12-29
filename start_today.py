@@ -22,7 +22,8 @@ What it does, by case:
     starts a scanner that should run and does not; it never starts a second copy.
   - Before 09:00: each symbol's strike levels are mapped at once (so Upcoming trades shows the
     planned trades) and each scanner starts by itself at 09:00.
-  - Weekend / holiday / after a market's close: that market is shown as closed; nothing is started.
+  - Weekend / holiday / after a market's close: that market is shown as closed; nothing is started,
+    and its next-day orders are generated (NSE / BSE after 15:30, MCX after its own close).
 Orders are never switched to LIVE and AUTO-TRADE is never turned on here: each symbol keeps its own
 TEST / LIVE and AUTO-TRADE setting. The trading rules are not touched.
 
@@ -333,6 +334,26 @@ def main(argv=None):
         else:
             txt = PHASE_TEXT.get(act_e, act_e).format(at=f"{at:%H:%M}")
         print(f"  {label:<13} {txt}")
+
+    # Next-day orders for every market that has closed (AJ, 29 Dec: "if i run today.command it need to
+    # generate new order if nse market is close, same goes to mcx"): NSE / BSE symbols after 15:30,
+    # MCX after its own close, all day at the weekend or on a holiday. A market still open is left alone.
+    gen = [x for x in rows if x[3] in ("closed", "holiday")]
+    if gen:
+        print("\n  Next-day orders (markets closed now):")
+    for sym, label, port, phase, _ in gen:
+        r = post(port, "/api/next-day/build", timeout=900) or {}
+        if r.get("ok") and r.get("missing"):
+            txt = f"{r.get('orders', 0)} order(s) for {r.get('session', '')}, {len(r['missing'])} strike(s) still without levels" \
+                  + (f": {r['why']}" if r.get("why") else "") + " (fetched again every 5 minutes by itself)"
+        elif r.get("ok"):
+            txt = r.get("message") or f"{r.get('orders', 0)} order(s) for {r.get('session', '')}"
+        else:
+            txt = "⚠️ " + str(r.get("error") or "not built")
+        print(f"  {label:<13} {txt}")
+    open_now = [x[1] for x in rows if x[3] in ("session", "before")]
+    if gen and open_now:
+        print(f"  {', '.join(open_now)}: market open; next-day orders after its close (run this command again then)")
 
     # The planned trades (Upcoming trades) and the futures watchlist
     if any(x[4] in ("started", "mapped") for x in rows):

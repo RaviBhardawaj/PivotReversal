@@ -307,13 +307,24 @@ class DhanAdapter(BrokerAdapter):
                 self._token_note = "Dhan gave back the same token"
                 return r
             self.log("[DHAN] ✅ New token saved (.dhan_token and .env; every engine on this PC uses it)")
-        try:
-            r2 = self._http.request(method, API + path, json=body, headers=self._headers(), timeout=12)
+        # A token made a moment ago can be refused for a few seconds (DH-901 one second after the new
+        # token, AJ 29 Dec): try it again a few times before giving up on it.
+        r2 = r
+        for i in range(4):
+            try:
+                r2 = self._http.request(method, API + path, json=body, headers=self._headers(), timeout=12)
+            except Exception:
+                return r
             if 200 <= r2.status_code < 300:
                 self._token_note = ""
-            return r2
-        except Exception:
-            return r
+                return r2
+            txt = (r2.text or "")[:500]
+            if not (r2.status_code == 401 or any(k in txt for k in ("DH-901", "DH-906"))):
+                return r2
+            time.sleep(3)
+        self._token_note = ("the new token was refused too: another Dhan login (another computer, another copy "
+                            "of the app or web.dhan.co) keeps cancelling this one; Dhan keeps only the newest token")
+        return r2
 
     def _new_token(self):
         """Fresh access token from client ID + PIN + TOTP, with file persistence and retry handling."""

@@ -350,6 +350,35 @@ def is_index_option_3pm(trade: dict, exchange: str = None) -> bool:
     return sym in INDEX_3PM_SYMBOLS and ex != 'MCX'
 
 
+def trade_exchange(trade: dict) -> str:
+    trade = trade or {}
+    return str(trade.get('Exchange') or '').upper() or get_symbol_exchange(trade.get('Symbol', ''))
+
+
+def market_closed_for(trade: dict, now: datetime = None) -> bool:
+    """Has the trade's own exchange closed for the day (NSE 15:30, MCX 23:30 / 23:55)?"""
+    now = now or datetime.now()
+    day = str((trade or {}).get('Date') or now.strftime('%Y-%m-%d'))
+    if day < now.strftime('%Y-%m-%d'):
+        return True
+    return now.time() >= session_close_time(trade_exchange(trade))
+
+
+def sync_state_closed(st, tracker, symbol="") -> dict:
+    """A strike still shown as an open trade ("Active" / "Target N Hit") whose trade the tracker
+    has closed (the 3 PM square-off, a restart, a manual exit) is shown closed too, so it leaves
+    "Act on" for "Done today". Returns the closed trade, or None when nothing changed."""
+    if st is None or tracker is None or st.trade_status not in OPEN_TRADE_STATUSES:
+        return None
+    side = "BUY" if getattr(st, "mode", "BUY") == "BUY" else "SELL"
+    c = tracker.closed_for_state(symbol, st.opt_type, st.strike, getattr(st, "expiry", ""), side)
+    if not c:
+        return None
+    st.trade_status = f"{c.get('Exit_Reason', 'Exit')} Closed"
+    st.state = "WAITING"
+    return c
+
+
 def eod_square_off_time(exchange: str = None) -> dt_time:
     return session_times(exchange)["square_off"]
 
@@ -3144,9 +3173,18 @@ class ForwardTestTracker:
             if same_day and now.time() < sq:
                 still_open.append(t)
                 continue
+            if same_day and self._has_live_order(t):
+                # LIVE, today: never called closed without the broker; watched again, marked to check
+                if market_closed_for(t, now):
+                    self.flag_attention(t)
+                still_open.append(t)
+                continue
             e = _safe_float(t.get('Entry_Price', 0))
             px = _safe_float(t.get('Current_Price', 0)) or e
             pnl = round((px - e) if t.get('Action') == 'BUY' else (e - px), 2)
+            if lot_mode(t):                 # 5-lot trade: booked lots + the open lots at the last price
+                set_lot_fields(t, px, closed=True)
+                pnl = t['Lot_PnL']
             t.update({'Exit_Price': round(px, 2), 'Exit_Time': sq.strftime('%H:%M:%S'), 'PnL_Pts': pnl, 'Live_PnL': pnl,
                       'Exit_Reason': f'EOD {hhmm(sq)} Square-off @ last LTP (app off at {hhmm(sq)})', 'Status': 'CLOSED'})
             self._update_trade_in_file(t)
@@ -3733,6 +3771,12 @@ class ForwardTestTracker:
             sq = trade_square_off_time(t)
             if now_t < sq:
                 continue      # e.g. a Crude (MCX) trade at NIFTY's 3 PM: it squares off at 23:25
+            if not self.paper_only and self._has_live_order(t) and market_closed_for(t):
+                # LIVE, its market already closed: an exit order cannot fill now, so the screen must
+                # not call the position closed. It stays open, marked for the trader to check.
+                if self.flag_attention(t):
+                    self._save_snapshot()
+                continue
             cmp_px = _safe_float(t.get('Current_Price', 0)) or _safe_float(t.get('Entry_Price', 0))
             opt_type, strike, exp = t.get('Type'), t.get('Strike'), t.get('Expiry', '')
             sym = t.get('Symbol', '')
@@ -3744,6 +3788,34 @@ class ForwardTestTracker:
             net = sum(_safe_float(c.get('PnL_Pts', 0)) for c in closed)
             print(f"⏰ [EOD 3PM] Squared off {len(closed)} open trade(s) @ CMP | Net: {net:+.2f} pts")
         return closed
+
+    @staticmethod
+    def flag_attention(t) -> bool:
+        """Mark an open LIVE trade whose market closed before it was squared off (once)."""
+        if t.get('Needs_Attention'):
+            return False
+        t['Needs_Attention'] = (f"Market closed at {hhmm(session_close_time(trade_exchange(t)))} with the broker "
+                                f"position still open: check it at the broker")
+        print(f"⚠️  [LIVE] {t.get('Symbol')} {t.get('Action')} {t.get('Type')} {t.get('Strike')}: "
+              f"{t['Needs_Attention']}")
+        return True
+
+    def closed_for_state(self, symbol, opt_type, strike, expiry, side):
+        """Today's last closed trade on this strike and side when no trade is open on it (None
+        otherwise): the strike's screen row follows the tracker after a square-off."""
+        try:
+            stk = int(_safe_float(strike))
+        except Exception:
+            return None
+        same = lambda t: (t.get('Action') == side and t.get('Type') == opt_type
+                          and int(_safe_float(t.get('Strike', 0))) == stk
+                          and (not expiry or not t.get('Expiry') or t.get('Expiry') == expiry)
+                          and (not symbol or not t.get('Symbol') or t.get('Symbol') == symbol))
+        if any(same(t) for t in self.get_active_trades()):
+            return None
+        today = datetime.now().strftime('%Y-%m-%d')
+        done = [c for c in self._closed_today if same(c) and str(c.get('Date') or today) == today]
+        return max(done, key=lambda c: str(c.get('Exit_Time', ''))) if done else None
 
     def get_closed_trades_from_file(self):
         """Read all CLOSED trades from CSV (full audit log — NOT used for dashboard)."""
@@ -8643,6 +8715,11 @@ class FeedEngine:
                         self._last_ft_sync_ts = 0.0   # record SL/target exit immediately
                         self.sync_forward_test_to_sheet()
                         self.sync_multi_symbol_sheet()
+
+                    # A trade the tracker closed elsewhere (3 PM square-off, restart, manual exit)
+                    # leaves the strike's open-trade status: the row moves to "Done today"
+                    for _st_inst in (st_buy, st_sell):
+                        sync_state_closed(_st_inst, self.forward_tracker, symbol)
 
                     # Stale-reset hook: sync ForwardTestTracker with state machines
                     for _st_inst in (st_buy, st_sell):

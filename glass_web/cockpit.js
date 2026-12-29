@@ -275,7 +275,8 @@
       : i.stage === "trade"
       ? `<b class="big ${cls(i.move)}">${i.move === null ? "-" : sg(i.move)}</b><small>${pos && pos.entry ? `<span class="${cls(pos.pnl)}">${rs(pos.pnl)}</span>` : "pts"}</small>`
       : `<b class="big">${i.gap === null ? "-" : Math.abs(i.gap).toFixed(1)}<i>%</i></b><small>to entry</small>`;
-    const st = i.stage === "trade" ? (i.hits ? `T${i.hits} hit` : (i.move || 0) >= 0 ? "In profit" : "In loss") : i.stage === "done" ? (String(i.status).replace(/^[^\w]+/u, "").replace(/\s*Closed$/, "") || "Closed") + " · closed"
+    const att = i.stage === "trade" ? (tradeOf(i) || {}).attention : "";
+    const st = att ? "Check broker · market closed" : i.stage === "trade" ? (i.hits ? `T${i.hits} hit` : (i.move || 0) >= 0 ? "In profit" : "In loss") : i.stage === "done" ? (String(i.status).replace(/^[^\w]+/u, "").replace(/\s*Closed$/, "") || "Closed") + " · closed"
       : i.setup ? (i.v["5M State"] || "Setup forming") : i.stage === "near" ? "Near entry" : "Waiting";
     return `<div class="ck-r ${i.stage}${i.buy ? "" : " s"}${i.stage === "trade" && (i.move || 0) < 0 ? " loss" : ""}${k === sel ? " sel" : ""}" data-row="${esc(k)}" role="button" tabindex="0">
       <span class="pk${picked.has(k) ? " on" : ""}" data-pick="${esc(k)}" role="checkbox" aria-checked="${picked.has(k)}" aria-label="Select ${esc(nameOf(i))}"></span>
@@ -455,9 +456,13 @@
   // A strike's screen row can still show its earlier closed trade while the engine follows a newer open
   // one (restored after a restart): the open trade from the record then takes that row's place.
   const openNow = (r) => { const i = rowInfo(r); return i.trade && !i.closed; };
+  // A screen row still shown open whose trade the record has closed (square-off, restart): the
+  // record's closed trade takes its place, so it moves from "Act on" to "Done today".
+  const staleOpen = (r, openKeys, closedKeys) => openNow(r) && !openKeys.has(rowKey(r)) && closedKeys.has(rowKey(r));
   function recordRows(rows, trades) {
     const openKeys = new Set((trades || []).filter((t) => t.status === "OPEN").map(keyOf));
-    const have = new Set((rows || []).filter((r) => !openKeys.has(rowKey(r)) || openNow(r)).map(rowKey)), groups = new Map();
+    const closedKeys = new Set((trades || []).filter((t) => t.status === "CLOSED").map(keyOf));
+    const have = new Set((rows || []).filter((r) => (!openKeys.has(rowKey(r)) || openNow(r)) && !staleOpen(r, openKeys, closedKeys)).map(rowKey)), groups = new Map();
     for (const t of trades || []) {
       if (t.inst === "FUT" || !t.strike) continue;                 // futures have their own watchlist (F)
       const k = keyOf(t); if (have.has(k)) continue;
@@ -476,7 +481,10 @@
     return out;
   }
   function withRecords(rows, trades) {
+    const openKeys = new Set((trades || []).filter((t) => t.status === "OPEN").map(keyOf));
+    const closedKeys = new Set((trades || []).filter((t) => t.status === "CLOSED").map(keyOf));
     const rec = recordRows(rows, trades), replaced = new Set(rec.filter((r) => r.tag).map((r) => r.k.slice(4)));
+    (rows || []).forEach((r) => { if (staleOpen(r, openKeys, closedKeys)) replaced.add(rowKey(r)); });
     return (rows || []).filter((r) => !replaced.has(rowKey(r))).concat(rec);
   }
   const recInfo = (i) => { if (i.r.rec) { i.trade = true; i.closed = !/Active/.test(i.status); } i.stage = stageOf(i); return i; };

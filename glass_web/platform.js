@@ -170,7 +170,8 @@ function renderGen() {
   $("gen-note").textContent = g.running ? `Building ${g.current || ""}… ${done} of ${tot} (one symbol at a time, within Dhan's request limit)`
     : tot ? `Done at ${g.finished || ""}: ${done} of ${tot} symbols. The orders are in each symbol's Next-day plan.` : "Not run yet today.";
   const rows = (g.results || []).map((x) => `<tr><td class="l"><b>${esc(x.symbol || "")}</b></td><td class="l">${esc(x.session || "-")}</td>
-    <td>${x.ok ? esc(x.orders) : "-"}</td><td class="l small ${x.ok ? "" : "dn"}">${esc(x.ok ? (x.missing && x.missing.length ? `waiting for levels of ${x.missing.length} strike(s)` : "ready") : x.error || "failed")}</td></tr>`).join("");
+    <td>${x.ok ? esc(x.orders) : "-"}</td><td class="l small ${x.ok ? "" : "dn"}">${esc(x.ok ? (x.waiting ? (x.message || "market open: built after the close")
+      : x.missing && x.missing.length ? `waiting for levels of ${x.missing.length} strike(s)${x.why ? ": " + x.why : ""}${x.retrying ? " (fetched again every 5 min by itself)" : ""}` : "ready") : x.error || "failed")}</td></tr>`).join("");
   $("gen-body").innerHTML = rows || `<tr class="empty"><td colspan="4">Press Generate to build every symbol's next-day plan.</td></tr>`;
   $("gen-run").disabled = !!g.running;
 }

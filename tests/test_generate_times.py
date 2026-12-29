@@ -64,6 +64,6 @@ saved["NIFTY"] = {"setups": [1] * 27, "target_trading_date": "2026-12-29", "miss
 r, c = gen("NIFTY", datetime(2026, 12, 29, 11, 0))
 assert r["ok"] and r["orders"] == 27 and not c and "today's plan is in use" in r["message"], r
 r, c = gen("BANKNIFTY", datetime(2026, 12, 29, 11, 0))
-assert not r["ok"] and not c and "market open" in r["error"], r
+assert r["ok"] and r.get("waiting") and not c and "market open" in r["message"], r     # waiting, not failed (29 Dec)
 print("market hours: today's plan reported in use (27 orders); none saved -> a clear note: OK")
 print("GENERATE TIME TESTS PASSED")

@@ -25,6 +25,8 @@ INDEX_IDS = {"NIFTY": "13", "BANKNIFTY": "25", "FINNIFTY": "27", "MIDCPNIFTY": "
 # The app's spot tokens (Angel instrument list) of those indices -> Dhan IDX_I security ID
 ANGEL_INDEX_TO_DHAN = {"99926000": "13", "99926009": "25", "99926037": "27", "99926074": "442",
                        "99919000": "51", "99919012": "69"}
+# The app's own BSE index spot tokens (EXCHANGE_CONFIG["BFO"]): "1" = SENSEX, "500112" = BANKEX
+APP_BSE_INDEX = {"1": "51", "500112": "69"}
 # The app's exchange-type numbers -> Dhan feed segment
 EXCHANGE_TYPE_TO_SEG = {1: "NSE_EQ", 2: "NSE_FNO", 3: "BSE_EQ", 4: "BSE_FNO", 5: "MCX_COMM", 7: "BSE_FNO"}
 # Dhan feed packet header byte 3 -> segment name
@@ -237,8 +239,8 @@ class DhanFeed:
             et = item.get("exchangeType")
             for t in item.get("tokens", []):
                 t = str(t)
-                if t in ANGEL_INDEX_TO_DHAN or (et == 3 and t == "1"):
-                    did = ANGEL_INDEX_TO_DHAN.get(t, "51")
+                if t in ANGEL_INDEX_TO_DHAN or (et == 3 and t in APP_BSE_INDEX):
+                    did = ANGEL_INDEX_TO_DHAN.get(t) or APP_BSE_INDEX[t]
                     self._back[("IDX_I", did)] = t
                     out.append((self.QUOTE, {"ExchangeSegment": "IDX_I", "SecurityId": did}))
                 else:

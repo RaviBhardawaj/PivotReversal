@@ -78,6 +78,8 @@ f2 = types.SimpleNamespace(data_source="DHAN", status_cb=None, _ws_fail_count=5,
 app.FeedEngine._dhan_failed(f2, "connect refused")
 assert f2.data_source == "DHAN" and f2._ws_fail_count == 0 and f2._dhan_drops == 0, vars(f2)
 os.environ["PIVOT_SERVER"] = "0"
+assert app.angel_backup_allowed() is False      # since 29 Dec: Dhan only on the Mac too (AJ)
+os.environ["ANGEL_BACKUP"] = "1"                # the Angel backup only when asked for
 assert app.angel_backup_allowed() is True
 f3 = types.SimpleNamespace(data_source="DHAN", status_cb=None, _ws_fail_count=5)
 app.FeedEngine._dhan_failed(f3, "connect refused")

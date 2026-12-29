@@ -321,9 +321,29 @@ def trade_square_off_time(trade: dict) -> dt_time:
     exchange this app instance is switched to right now."""
     trade = trade or {}
     ex = str(trade.get('Exchange') or '').upper() or get_symbol_exchange(trade.get('Symbol', ''))
+    if is_index_option_3pm(trade, ex):
+        return eod_square_off_time(ex)                 # NSE index options, BUY and SELL: 3:00 PM
     if lot_mode(trade):
         return session_times(ex)["lot_square_off"]     # 5-lot trades: 5 minutes before the close
     return eod_square_off_time(ex)
+
+
+# ── NSE index options square off at 3:00 PM (AJ, 29 Dec), BUY and SELL, paper and live: the
+#    5-lot exit's "5 minutes before the close" does not apply to them. Entries stop at 3:00 PM too
+#    (eod_square_off_time is the entry cutoff). SENSEX / BANKEX (BSE), stock options, futures and
+#    MCX keep their own times. Change the list with INDEX_3PM_SYMBOLS="NIFTY,BANKNIFTY,SENSEX".
+INDEX_3PM_SYMBOLS = {s.strip().upper() for s in (os.getenv("INDEX_3PM_SYMBOLS")
+                     or "NIFTY,BANKNIFTY,FINNIFTY,MIDCPNIFTY").split(",") if s.strip()}
+
+
+def is_index_option_3pm(trade: dict, exchange: str = None) -> bool:
+    """Is this an option (CE / PE) on one of INDEX_3PM_SYMBOLS, which squares off at 3:00 PM?"""
+    trade = trade or {}
+    if str(trade.get('Type') or '').strip().upper() not in ('CE', 'PE'):
+        return False                                   # futures rows are Type FUT
+    sym = str(trade.get('Symbol') or '').strip().upper()
+    ex = (exchange or str(trade.get('Exchange') or '') or get_symbol_exchange(sym)).upper()
+    return sym in INDEX_3PM_SYMBOLS and ex != 'MCX'
 
 
 def eod_square_off_time(exchange: str = None) -> dt_time:
@@ -3237,7 +3257,7 @@ class ForwardTestTracker:
             return None   # Autopilot OFF on the web dashboard: open trades run to their exit, no new ones
         if not is_live_market_open():
             return None   # Entries strictly allowed during live market hours
-        if datetime.now().time() >= eod_square_off_time():
+        if datetime.now().time() >= eod_square_off_time(exchange or None):
             return None   # No fresh intraday entries after 3:00 PM square-off (MCX: 30 min before close)
         if trade_key in self.active_trades:
             return None   # already tracking this strike — do not duplicate

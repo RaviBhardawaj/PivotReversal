@@ -114,7 +114,7 @@ g = by.pop(7250, {})
 check(not g, f"7250 PE now runs above S2 but never traded at S2: no trade at a price it never had ({g.get('Entry_Price')})")
 check(set(by) == {7600, 7750}, f"two setups added; 7450 open trade kept, not re-added ({sorted(by)})")
 t = by.get(7600, {})
-check(t.get("Status") not in ("CLOSED",) and abs(t.get("Entry_Price", 0) - round(S1, 2)) < 0.6,
+check(t.get("Status") not in ("CLOSED",) and round(S1, 2) - 0.05 <= t.get("Entry_Price", 0) <= S1 * 1.01 + 0.05,   # the traded price at the fire (29 Dec)
       f"7600 CE live from its entry price near S1 {S1} ({t.get('Entry_Price')}, {t.get('Status')})")
 check(t.get("Entry_Time", "").startswith("10:0"), f"entry time is when the rule fired ({t.get('Entry_Time')})")
 check(str(t.get("Order_ID", "")).startswith("CAUGHT UP"), "marked as caught up")

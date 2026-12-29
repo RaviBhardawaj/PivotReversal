@@ -4796,18 +4796,41 @@ _SRC_WHY = {"Dhan": "", "Angel": ""}
 LIVE_SOURCES = {"DHAN": "Dhan WebSocket (Angel backup)", "ANGEL": "Angel WebSocket"}
 DHAN_FAILOVER_FAILS = int(os.getenv("DHAN_FAILOVER_FAILS", "3"))  # failed Dhan connects before Angel takes over
 FEED_STALE_S = float(os.getenv("FEED_STALE_S", "20"))   # no price this long in session: the feed is down
+CONTRACT_STALE_S = float(os.getenv("CONTRACT_STALE_S", "120"))  # an open trade's contract silent this long
+                                                                # while the feed ticks: warn and resubscribe
+
+# Angel One's socket numbers BSE differently from the app (AJ, 29 Dec: SENSEX options froze for
+# hours on the Angel backup). The app keeps BFO options as exchange type 7, which Dhan's feed maps
+# to BSE_FNO; on Angel's SmartWebSocketV2, 7 is ncx_fo and bse_fo is 4. The app's BSE index spots
+# ("1" = SENSEX, "500112" = BANKEX) are 99919000 / 99919012 on Angel. Translated only at the Angel
+# socket: subscriptions out, tick tokens back.
+ANGEL_WS_EXCHANGE = {7: 4}
+ANGEL_BSE_INDEX = {"1": "99919000", "500112": "99919012"}
+ANGEL_TOKEN_BACK = {v: k for k, v in ANGEL_BSE_INDEX.items()}
+
+
+def angel_token_list(token_list):
+    """The app's [{"exchangeType", "tokens"}] as Angel One's socket wants it (see ANGEL_WS_EXCHANGE)."""
+    out = []
+    for item in token_list or []:
+        et = item.get("exchangeType", 2)
+        toks = [str(t) for t in item.get("tokens", [])]
+        if et == 3:
+            toks = [ANGEL_BSE_INDEX.get(t, t) for t in toks]
+        out.append({"exchangeType": ANGEL_WS_EXCHANGE.get(et, et), "tokens": toks})
+    return out
 
 
 def angel_backup_allowed() -> bool:
-    """Angel One's WebSocket as the backup when Dhan fails. Off on the cloud server
-    (PIVOT_SERVER=1), which cannot reach Angel One; ANGEL_BACKUP=1/0 overrides."""
-    v = (os.getenv("ANGEL_BACKUP") or "").strip()
-    if v in ("0", "1"):
-        return v == "1"
-    return os.getenv("PIVOT_SERVER") != "1"
+    """Angel One's WebSocket as the live-price backup when Dhan fails. OFF by default since 29 Dec
+    (AJ: "do everything with Dhan"): live prices come only from Dhan, which reconnects by itself
+    (shared socket, growing waits, a pause after a 429) while entries, SL and targets wait for
+    prices. ANGEL_BACKUP=1 brings the Angel backup and the "Angel WebSocket" choice back."""
+    return (os.getenv("ANGEL_BACKUP") or "").strip() == "1"
 
 
 if not angel_backup_allowed():
+    LIVE_SOURCES.pop("ANGEL", None)       # a saved "Angel WebSocket" choice now means Dhan
     LIVE_SOURCES["DHAN"] = "Dhan WebSocket (auto-reconnect)"
 
 
@@ -6176,6 +6199,8 @@ class FeedEngine:
         if not isinstance(message,dict): return
         token=str(message.get("token",""))
         if not token: return
+        if token in ANGEL_TOKEN_BACK and getattr(self, "data_source", "") == "ANGEL":
+            token = ANGEL_TOKEN_BACK[token]          # Angel's BSE index token -> the app's ("1" = SENSEX)
         ltp    = message.get("last_traded_price",       0)/100
         oi     = message.get("open_interest",            0)
         vol    = message.get("volume_trade_for_the_day", 0)
@@ -6255,7 +6280,8 @@ class FeedEngine:
                 "low":   r_low,
                 "close": r_close,
                 "open":  r_open,
-                "time":  now_str
+                "time":  now_str,
+                "ts":    self._last_real_tick,      # when this contract last ticked (contract_stale)
             }
 
             # Strike levels come only from the official daily candles (fetch_and_map_all_strikes),
@@ -6329,7 +6355,9 @@ class FeedEngine:
         self._last_tick_time = time.time()
         print("[WS] ✅ WebSocket connected! Subscribing tokens in batches...")
         total_tokens = 0
-        for item in self.token_list:
+        # Angel One numbers BSE differently (bse_fo = 4, SENSEX spot 99919000): translated here
+        lists = angel_token_list(self.token_list) if getattr(self, "data_source", "") == "ANGEL" else self.token_list
+        for item in lists:
             tokens = item.get("tokens", [])
             extype = item.get("exchangeType", 2)
             total_tokens += len(tokens)
@@ -6741,6 +6769,59 @@ class FeedEngine:
                 self._schedule_reconnect(reason=f"switch on: {e}")
         return idle
 
+    def stale_open_contracts(self, now: float = None) -> list:
+        """[(token, label, seconds silent)] for each open trade whose contract has had no price for
+        CONTRACT_STALE_S while the feed itself ticks (other contracts or the spot): its SL and
+        targets cannot act on a price that does not move. Empty outside market hours or while the
+        whole feed is down (feed_fresh covers that)."""
+        now = now or time.time()
+        if not self._ws_session_open() or not self.feed_fresh(now):
+            return []
+        try:
+            trades = self.forward_tracker.get_active_trades()
+        except Exception:
+            return []
+        out, seen = [], set()
+        with self.lock:
+            for t in trades:
+                tok = str(t.get("Token", "") or "")
+                if not tok or tok in seen:
+                    continue
+                seen.add(tok)
+                d = self.live_data.get(tok) or {}
+                last = float(d.get("ts") or 0) or getattr(self, "_feed_started", 0.0)
+                if last and now - last > CONTRACT_STALE_S:
+                    label = f"{t.get('Symbol', '')} {t.get('Strike', '')} {t.get('Type', '')}".strip()
+                    out.append((tok, label, int(now - last)))
+        return out
+
+    def _check_open_contracts(self):
+        """Watchdog step: an open trade's contract went silent while the feed ticks: say so on the
+        page and log, and resubscribe (reconnect) at most every 5 minutes."""
+        stale = self.stale_open_contracts()
+        key = tuple(sorted(t for t, _, _ in stale))
+        if not stale:
+            if getattr(self, "_stale_key", ()):
+                print("[FEED] Every open trade's contract is ticking again")
+                if self.status_cb:
+                    try: self.status_cb("● Live prices: every open trade's contract is ticking", "#3fb950")
+                    except Exception: pass
+            self._stale_key = ()
+            return
+        names = ", ".join(f"{lbl} ({secs // 60}m)" for _, lbl, secs in stale[:4])
+        if key != getattr(self, "_stale_key", ()):
+            self._stale_key = key
+            print(f"[FEED] ⚠️ No live price for open trade(s): {names}. Their SL and targets cannot act "
+                  "until prices arrive; resubscribing")
+            if self.status_cb:
+                try: self.status_cb(f"⚠ No live price for open trade: {names}. SL / targets wait; resubscribing",
+                                    "#f0883e")
+                except Exception: pass
+        now = time.time()
+        if now - getattr(self, "_stale_resub_at", 0.0) >= 300:
+            self._stale_resub_at = now
+            self._schedule_reconnect(reason="open trade's contract has no live price")
+
     def _ws_watchdog_loop(self):
         while self.running:
             time.sleep(5)
@@ -6750,6 +6831,10 @@ class FeedEngine:
                 continue
             if self._apply_options_switch():
                 continue              # Options trading OFF: no connection to watch
+            try:
+                self._check_open_contracts()
+            except Exception as e:
+                print(f"[WS WATCHDOG] open-trade price check: {e}")
             now = time.time()
             no_tick = now - self._last_tick_time
             last_pong = getattr(self.sws, "last_pong_timestamp", None) if self.sws else None
@@ -6775,6 +6860,7 @@ class FeedEngine:
         self._dhan_drops = 0
         self._dhan_got_tick = False
         self.data_source = get_live_source()
+        self._feed_started = time.time()
         if self.data_source == "DHAN":
             self._dhan_plan_ok()           # no Data APIs plan -> Angel at once
         self._switch_idle = self.options_idle()

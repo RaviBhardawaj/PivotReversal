@@ -107,6 +107,7 @@ When the entry is confirmed:
 - **Trailing SL (AJ, 21 Dec; NIFTY off again 22 Dec, `TRAIL_SL_EXCHANGES = {"MCX"}`), Crude only:** NIFTY keeps the LL / HH until it is hit, T5 or 15:00. Crude: entered with the LL (BUY) / HH (SELL); after T1 the SL moves to cost (entry), after T2 to T1, after T3 to T2, after T4 to T3. The broker SL order follows.
 - **3:00 PM:** every open trade closes at LTP.
 - **Re-entry:** after the first SL hit on a strike, one re-entry is allowed with a new LL/HH SL. A second SL hit blocks that strike for the day.
+  - **Same rules as the first entry (AJ, 29 Dec).** Once price is back at the BUY / SELL level (the same 1% band as the first sweep), the strike starts again from WAITING with nothing kept from the old trade or its setup. The sweep, new LL / HH, fresh touch, fast reclaim, confirmation candle and retest then work exactly as for the first entry; the old SL hit is never itself the sweep. With "S1 → S2" the second try stays at S2 (and "R1 → R2" at R2). Options and futures use the same code.
 - Active trades are no longer force-closed mid-session. The old "stale reset" is off.
 
 ## 6. Alerts

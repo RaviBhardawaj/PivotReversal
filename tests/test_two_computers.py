@@ -60,7 +60,8 @@ for f in (".dhan_claim", ".dhan_aside", ".dhan_cancel_at"):
 ad = adapter(9 * 60)
 ad._recover_token("GET", "/fundlimit", None, refused)
 check(ad.new_tokens == [1] and not bd.dhan_login_state(TD)["aside"], "first cancel: one new login, no step aside")
-ad = adapter(9 * 60)
+time.sleep(0.05)
+ad = adapter()                       # the new token made here is cancelled too
 ad._recover_token("GET", "/fundlimit", None, refused)
 check(not ad.new_tokens, "cancelled again within 30 minutes: no new Dhan login here (no login fight)")
 check(bd.dhan_login_state(TD)["aside"], "this computer stepped aside")

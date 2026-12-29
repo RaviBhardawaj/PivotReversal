@@ -398,10 +398,9 @@ class DhanAdapter(BrokerAdapter):
             age = None
         if age is None or age >= TOKEN_LIFE_S:
             return False                      # first login or an expired token: renew as always
-        if st["claim"] and time.time() - st["claim"] < CLAIM_FRESH_S and st["claim"] > os.path.getmtime(self.token_file):
-            return False                      # this computer just took the login over: log in once
         # The first cancel is answered with one new login, as before (one computer, or Dhan dropping a
-        # token). A second cancel within 30 minutes means another computer keeps logging in: step aside.
+        # token). The new token cancelled again within 30 minutes means another computer keeps logging
+        # in: step aside.
         cancel_file = _state_path(self.token_dir, ".dhan_cancel_at")
         last = _read_time(cancel_file)
         try:
@@ -409,7 +408,12 @@ class DhanAdapter(BrokerAdapter):
                 f.write(str(time.time()))
         except OSError:
             pass
-        if not last or time.time() - last > 1800 or (st["claim"] and st["claim"] > last):
+        if st["claim"] and time.time() - st["claim"] < CLAIM_FRESH_S and st["claim"] > os.path.getmtime(self.token_file):
+            return False                      # this computer just took the login over: log in once
+        # it is a second cancel only when a new token was made after the first one and that one was
+        # cancelled too; the same old token refused again (a login that failed) is not
+        made_since = os.path.getmtime(self.token_file) > last if last else False
+        if not last or time.time() - last > 1800 or not made_since or (st["claim"] and st["claim"] > last):
             return False
         step_aside(self.token_dir)
         self.log("[DHAN] ⚠️ The Dhan token was cancelled by a login on another computer (or web.dhan.co). This "

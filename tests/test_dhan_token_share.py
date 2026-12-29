@@ -89,6 +89,11 @@ assert len(n) <= 3, n
 print("D token never accepted: error, no loop: OK")
 
 # E: refused login -> logged, error says why, and no second login inside 2 minutes
+for _f in (".dhan_cancel_at", ".dhan_aside"):        # a fresh case, as in D
+    try:
+        os.remove(os.path.join(root, _f))
+    except OSError:
+        pass
 DhanAdapter._shared_token = ""
 open(os.path.join(root, ".dhan_token"), "w").write("STALE")
 logs = []
@@ -117,6 +122,11 @@ assert any("New token saved" in l for l in logs), logs
 print("F after the pause a new token is made and the call works: OK")
 
 # G: a token this PC made minutes ago gets cancelled -> says another login did it
+for _f in (".dhan_cancel_at", ".dhan_aside"):        # a fresh case (a first cancel), as in D
+    try:
+        os.remove(os.path.join(root, _f))
+    except OSError:
+        pass
 DhanAdapter._shared_token = ""
 open(os.path.join(root, ".dhan_token"), "w").write("MINE")
 logs2 = []

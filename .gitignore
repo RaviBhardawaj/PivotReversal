@@ -65,3 +65,4 @@ trading_switches.json
 tests/.trading_switches_test.json
 .dhan_claim
 .dhan_aside
+.dhan_cancel_at

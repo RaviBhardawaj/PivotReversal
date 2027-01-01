@@ -52,7 +52,28 @@ AFTER_CLOSE_BY_EXCHANGE = {"MCX": (timedelta(minutes=2), timedelta(minutes=3))}
 HOLIDAYS = {
     "NSE": {"2026-12-25"},
     "BSE": {"2026-12-25"},
-    "MCX": {"2026-12-25"},
+    # MCX 2027, both sessions closed (MCX circular, as listed by Angel One for 2027). Diwali
+    # 29 Oct: Muhurat trading timings come later; put them in market_holidays.json "sessions".
+    "MCX": {"2026-12-25", "2027-01-26", "2027-03-26", "2027-10-29"},
+}
+
+# Days with only one of MCX's two sessions (morning 09:00-17:00, evening 17:00-close):
+# date -> (open, close); None keeps the normal time. Evening closed: the day ends at 17:00, so
+# the square-off (30 min before) is 16:30 and 5-lot trades close at 16:55. Morning closed: the
+# day starts at 17:00. market_holidays.json can add more: {"sessions": {"MCX": {"2027-10-29":
+# ["18:00", "19:15"]}}}.
+MCX_MORNING_CLOSE = dt_time(17, 0)
+SPECIAL_SESSIONS = {
+    "MCX": {
+        "2027-01-01": (None, MCX_MORNING_CLOSE),            # New Year: evening session closed
+        "2027-03-10": (MCX_MORNING_CLOSE, None),            # Id-Ul-Fitr: morning closed
+        "2027-03-22": (MCX_MORNING_CLOSE, None),            # Holi: morning closed
+        "2027-04-14": (MCX_MORNING_CLOSE, None),            # Ambedkar Jayanti: morning closed
+        "2027-04-15": (MCX_MORNING_CLOSE, None),            # Ram Navami: morning closed
+        "2027-04-19": (MCX_MORNING_CLOSE, None),            # Mahavir Jayanti: morning closed
+        "2027-05-17": (MCX_MORNING_CLOSE, None),            # Bakri Id: morning closed
+        "2027-06-16": (MCX_MORNING_CLOSE, None),            # Muharram: morning closed
+    },
 }
 
 _file_cache = {"mtime": None, "data": {}}
@@ -87,10 +108,35 @@ def us_summer_time(d: date) -> bool:
 def session_times(symbol=None, day: date = None):
     """(open, close) of the symbol's session on day (default today; only MCX's close depends on it)."""
     ex = exchange_of(symbol)
+    day = day or date.today()
     o, c = SESSIONS.get(ex, SESSIONS[DEFAULT_EXCHANGE])
-    if ex == "MCX" and not us_summer_time(day or date.today()):
+    if ex == "MCX" and not us_summer_time(day):
         c = MCX_WINTER_CLOSE
-    return o, c
+    so, sc = special_session(ex, day)
+    return so or o, sc or c
+
+
+def _hm(v):
+    if isinstance(v, dt_time) or v is None:
+        return v
+    try:
+        h, m = str(v).strip().split(":")[:2]
+        return dt_time(int(h), int(m))
+    except Exception:
+        return None
+
+
+def special_session(exchange, day: date):
+    """(open, close) that differ from the normal session on day (None = the normal time):
+    SPECIAL_SESSIONS plus market_holidays.json "sessions"."""
+    key = day.isoformat()
+    sp = SPECIAL_SESSIONS.get(exchange, {}).get(key)
+    f = _file_sessions().get(exchange, {}).get(key)
+    if f:
+        sp = f
+    if not sp:
+        return None, None
+    return _hm(sp[0]), _hm(sp[1])
 
 
 def market_close_time(symbol=None, day: date = None) -> dt_time:
@@ -139,11 +185,21 @@ def _file_holidays() -> dict:
                 raw = json.load(fh)
             _file_cache["data"] = {str(k).upper(): {str(x)[:10] for x in v}
                                    for k, v in (raw or {}).items() if isinstance(v, list)}
+            ses = (raw or {}).get("sessions") or {}
+            _file_cache["sessions"] = {str(ex).upper(): {str(d)[:10]: tuple((list(v) + [None, None])[:2])
+                                                         for d, v in (days or {}).items() if isinstance(v, (list, tuple))}
+                                       for ex, days in ses.items() if isinstance(days, dict)}
         except Exception as e:
             print(f"[CALENDAR] could not read {HOLIDAYS_FILE}: {e}")
             _file_cache["data"] = {}
+            _file_cache["sessions"] = {}
         _file_cache["mtime"] = mt
     return _file_cache["data"]
+
+
+def _file_sessions() -> dict:
+    _file_holidays()
+    return _file_cache.get("sessions") or {}
 
 
 def holidays(symbol=None) -> set:

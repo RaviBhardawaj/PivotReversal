@@ -27,6 +27,7 @@ D=tempfile.mkdtemp(); F=os.path.join(D,"forward_test_trades.csv")
 def tracker():
     t=app.ForwardTestTracker(F); t.paper_only=True; return t
 def rows(): return {r["Trade_ID"]:r for r in csv.DictReader(open(F))}
+FakeDT.v=datetime(2026,12,21,11,0)   # a normal December day (US winter: MCX closes 23:55)
 assert app.trade_square_off_time({"Exchange":"MCX"}).strftime("%H:%M")=="23:25"
 assert app.trade_square_off_time({"Symbol":"CRUDEOIL"}).strftime("%H:%M")=="23:25"
 assert app.trade_square_off_time({"Exchange":"NFO","Symbol":"NIFTY"}).strftime("%H:%M")=="15:00"

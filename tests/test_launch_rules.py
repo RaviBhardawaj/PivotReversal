@@ -86,9 +86,9 @@ closed, why, _ = app.fwd_exit_check(cl, 139.5)
 check(not closed, f"Crude with a broker order: a dip to 139.5 after T3 does not close it ({why})")
 
 # square-off times
-check(app.trade_square_off_time({"Exchange": "NFO", "Symbol": "NIFTY"}).strftime("%H:%M") == "15:00",
+check(app.trade_square_off_time({"Exchange": "NFO", "Symbol": "NIFTY", "Date": "2026-12-21"}).strftime("%H:%M") == "15:00",
       "NIFTY squares off at 15:00")
-mcx = app.trade_square_off_time({"Exchange": "MCX", "Symbol": "CRUDEOIL"}).strftime("%H:%M")
+mcx = app.trade_square_off_time({"Exchange": "MCX", "Symbol": "CRUDEOIL", "Date": "2026-12-21"}).strftime("%H:%M")
 check(mcx in ("23:00", "23:25"), f"Crude squares off 30 min before its close ({mcx})")
 
 print(f"\n{len(fails)} failure(s)" if fails else "\nall passed")

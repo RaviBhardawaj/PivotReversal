@@ -307,6 +307,7 @@ def session_times(exchange: str = None, day: date = None) -> dict:
     before the close: 15:00 for NSE), roll (show next session's levels from here) and
     next_levels (build next session's levels and orders)."""
     ex = (exchange or ACTIVE_EXCHANGE or "NFO").upper()
+    day = day or datetime.now().date()      # the app's clock: MCX half-days / special sessions by date
     o, c = tcal.session_times(ex, day)
     return {"open": o, "close": c, "square_off": _t_add(c, -30), "lot_square_off": _t_add(c, -LOT_SQUARE_OFF_MIN),
             "roll": tcal.levels_roll_time(ex, day), "next_levels": tcal.next_day_build_time(ex, day)}
@@ -325,11 +326,12 @@ def trade_square_off_time(trade: dict) -> dt_time:
     exchange this app instance is switched to right now."""
     trade = trade or {}
     ex = str(trade.get('Exchange') or '').upper() or get_symbol_exchange(trade.get('Symbol', ''))
+    day = _trade_day(trade)
     if is_index_option_3pm(trade, ex):
-        return eod_square_off_time(ex)                 # NSE index options, BUY and SELL: 3:00 PM
+        return eod_square_off_time(ex, day)            # NSE index options, BUY and SELL: 3:00 PM
     if lot_mode(trade):
-        return session_times(ex)["lot_square_off"]     # 5-lot trades: 5 minutes before the close
-    return eod_square_off_time(ex)
+        return session_times(ex, day)["lot_square_off"]   # 5-lot trades: 5 minutes before the close
+    return eod_square_off_time(ex, day)
 
 
 # ── NSE index options square off at 3:00 PM (AJ, 29 Dec), BUY and SELL, paper and live: the
@@ -400,8 +402,17 @@ def sync_state_closed(st, tracker, symbol="", ltp=0.0, exchange="", token="", ti
     return c
 
 
-def eod_square_off_time(exchange: str = None) -> dt_time:
-    return session_times(exchange)["square_off"]
+def eod_square_off_time(exchange: str = None, day: date = None) -> dt_time:
+    return session_times(exchange, day)["square_off"]
+
+
+def _trade_day(trade):
+    """The trade's own session date (its Date), so a past trade replays on that day's clock
+    (an MCX half-day, the US summer / winter close); today when it has none."""
+    try:
+        return datetime.strptime(str((trade or {}).get('Date') or '')[:10], '%Y-%m-%d').date()
+    except Exception:
+        return None
 
 
 def levels_roll_time(exchange: str = None) -> dt_time:
@@ -2926,7 +2937,7 @@ def replay_trade_bars(trade, bars, eod=None):
     trade.setdefault('Trade_Low', entry)
     trade.setdefault('Target_Hit', 0)
     last_px, done = None, None
-    eod = eod or eod_square_off_time()
+    eod = eod or eod_square_off_time(None, _trade_day(trade))
     for t, o, h, l, c in bars:
         tn = t.replace(tzinfo=None)
         if tn <= start:

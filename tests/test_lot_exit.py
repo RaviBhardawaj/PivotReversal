@@ -104,10 +104,10 @@ check(app.lot_mode(mk(oid="NO ORDER (auto-trading off)")), "auto-trading off: no
 # 6. square-off: NSE index options at 3:00 PM (AJ, 29 Dec), the rest 5 minutes before the close
 check(app.trade_square_off_time(mk()).strftime("%H:%M") == "15:00", f"NIFTY 5-lot option square-off 15:00 ({app.trade_square_off_time(mk())})")
 _fut = dict(mk(), Type="FUT", Strike=0)
-check(app.trade_square_off_time(_fut).strftime("%H:%M") == "15:25", f"NIFTY 5-lot future: 15:25 ({app.trade_square_off_time(_fut)})")
+check(app.trade_square_off_time(_fut).strftime("%H:%M") == "15:00", f"NIFTY 5-lot future: 15:00 (one time for all, 1 Jan) ({app.trade_square_off_time(_fut)})")
 check(app.trade_square_off_time(mk(date="2026-12-28")).strftime("%H:%M") == "15:00", "old NIFTY trade: 15:00")
 mcx = app.trade_square_off_time(mk(exchange="MCX", symbol="CRUDEOIL")).strftime("%H:%M")
-check(mcx in ("23:25", "23:50"), f"Crude 5-lot square-off 5 min before its close ({mcx})")
+check(mcx == "23:00", f"Crude 5-lot square-off 23:00 as LIVE ({mcx})")
 
 # 7. the tracker: live ticks, lot fields, the file row, a restart
 app.set_active_exchange("NFO")

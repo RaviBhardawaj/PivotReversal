@@ -127,5 +127,41 @@ for live in (False, True):
         st = app.StrategyStrikeState("CE", 26000, expiry="30DEC2026", mode="BUY"); st.trade_status = "Active"
         check(app.sync_state_closed(st, tr2, "NIFTY") is not None, "TEST restart: its row shows closed")
 
+# 5. a SELL the strategy confirmed but never recorded (e.g. after the 15:00 entry cutoff): not an
+#    open trade; from the square-off time its row goes back to watching (AJ, 1 Jan: 63000 CE SELL)
+tr = tracker("phantom", live=False)
+FakeDT.v = at(15, 10)
+ph = app.StrategyStrikeState("CE", 63000, expiry="27JAN2027", mode="SELL")
+ph.trade_status, ph.state, ph.entry_price, ph.targets = "Target 1 Hit", "CONFIRMED_SELL", 1070.0, [1000, 873.5, 800, 700, 600]
+check(tr.log_entry("BANKNIFTY", "CE", 63000, "SELL", 1070.0, 1095.0, 1000, 873.5, 800, 700, 600, token="9",
+                   exchange="NFO", expiry="27JAN2027", place_order=False) is None, "15:10: the tracker refuses the SELL (entry cutoff)")
+ph.entry_time, ph.entry_sl, ph.post_entry_ll = "14:40:00", 1095.0, 990.0
+c = app.sync_state_closed(ph, tr, "BANKNIFTY", ltp=972.0, exchange="NFO")
+check(c and c["Status"] == "CLOSED" and float(c["Exit_Price"]) == 972.0 and "Square-off" in c["Exit_Reason"],
+      f"TEST: the unrecorded SELL is squared off at its last price 972 ({c and c['Exit_Reason']})")
+check(c and c["Entry_Time"] == "14:40:00" and c["Action"] == "SELL" and abs(c["PnL_Pts"] - (70 + 98 * 4) / 5) < 0.01,
+      f"booked as shown: SELL from 14:40 @ 1070, T1 lot +70, 4 lots +98 ({c and c['PnL_Pts']} per lot)")
+check(ph.trade_status.endswith("Closed") and not tr.has_open_on("BANKNIFTY", "CE", 63000, "27JAN2027", "SELL"),
+      f"its row moves to Closed ({ph.trade_status})")
+import csv as _csv
+rows_f = [r for r in _csv.DictReader(open(os.path.join(W, "phantom.csv"))) if r["Strike"] == "63000"]
+check(len(rows_f) == 1 and rows_f[0]["Status"] == "CLOSED", "one CLOSED row in the trade file")
+# LIVE: no order was ever sent, so nothing is booked; the row just goes back to watching
+trl = tracker("phantom_live", live=True)
+FakeDT.v = at(15, 10); sent.clear()
+phl = app.StrategyStrikeState("CE", 63000, expiry="27JAN2027", mode="SELL")
+phl.trade_status, phl.state, phl.entry_price, phl.targets = "Target 1 Hit", "CONFIRMED_SELL", 1070.0, [1000, 873.5, 800, 700, 600]
+check(app.sync_state_closed(phl, trl, "BANKNIFTY", ltp=972.0, exchange="NFO") is None and phl.trade_status == "Waiting"
+      and sent == [] and not trl.has_open_on("BANKNIFTY", "CE", 63000, "27JAN2027", "SELL"),
+      f"LIVE: nothing booked, no order, row back to watching ({phl.trade_status})")
+ph2 = app.StrategyStrikeState("CE", 7800, expiry="15JAN2027", mode="SELL"); ph2.trade_status = "Active"
+app.sync_state_closed(ph2, tr, "CRUDEOIL")
+check(ph2.trade_status == "Active", "an unrecorded Crude row waits for Crude's own square-off")
+live_ph = app.StrategyStrikeState("CE", 26000, expiry="30DEC2026", mode="BUY"); live_ph.trade_status = "Active"
+check(app.sync_state_closed(live_ph, tr, "NIFTY") is None and live_ph.trade_status == "Active", "a trade the tracker still has open is left open")
+st = app.StrategyStrikeState("CE", 63000, expiry="27JAN2027", mode="SELL"); st.trade_status = "Active"; st.state = "CONFIRMED_SELL"
+st.unconfirm_sell("RECLAIM_R1", quiet=True)
+check(st.trade_status == "Waiting" and st.state == "RECLAIM_R1" and st.entry_price == 0, "unconfirm_sell: back to its setup, no trade")
+
 print(f"\n{'ALL OK' if not fails else str(len(fails)) + ' FAILED'}")
 sys.exit(1 if fails else 0)

@@ -207,7 +207,7 @@ assert fw.level_offset(PIV, "PRICE") == 0.0 and fw.change({"action": "levels", "
 print("I bands: PRICE sweeps 243 pts away, RANGE only within ~6.5 pts of S1: OK")
 
 # ── J. from 29 Dec (5-lot exit): one lot at each of T1-T4, last lot's SL moves to T1 after T4,
-#       square-off 5 minutes before the close (15:25 NSE), as the option paper trades ──
+#       square-off at 15:00 NSE (since 1 Jan 2027), as the option paper trades ──
 fw.change({"action": "add", "symbol": "NIFTY"}, LAB)
 d29 = lambda h, m_, s_=0: datetime(2026, 12, 29, h, m_, s_)
 ROWS2 = [dict(ROWS[0], token="21", symbol="NIFTY26JAN27FUT", expiry="26JAN2027")]
@@ -234,15 +234,15 @@ for ts, px in [(d29(10, 0), 25905), (d29(10, 30), 26060), (d29(11, 0), 26150), (
     tick3(ts, px)
 t = r3.tracker.get_active_trades()[0]
 assert t["Target_Hit"] == 4 and t["SL"] == t["Target_1"] and t["Lots_Open"] == 1, t
-assert app.trade_square_off_time(t).strftime("%H:%M") == "15:25"
-tick3(d29(15, 20), 26290)
-lab3.housekeeping(d29(15, 20))
-assert r3.tracker.get_active_trades()                     # still open at 15:20
-FakeDT.v = d29(15, 25, 1)
-lab3.housekeeping(d29(15, 25, 1))
+assert app.trade_square_off_time(t).strftime("%H:%M") == "15:00"     # one time for all (1 Jan 2027)
+tick3(d29(14, 55), 26290)
+lab3.housekeeping(d29(14, 55))
+assert r3.tracker.get_active_trades()                     # still open at 14:55
+FakeDT.v = d29(15, 0, 1)
+lab3.housekeeping(d29(15, 0, 1))
 assert not r3.tracker.get_active_trades()
 c = r3.tracker.get_closed_today()[-1]
-assert "15:25" in c["Exit_Reason"], c
+assert "15:00" in c["Exit_Reason"] or "3PM" in c["Exit_Reason"], c
 print(f"J 29 Dec 5-lot: T4 -> last lot SL at T1, square-off {c['Exit_Reason']} ({c['PnL_Pts']:+.2f} pts/lot): OK")
 
 # ── K. Generate orders: the planned BUY / SELL orders of every future, on its tick; a press never

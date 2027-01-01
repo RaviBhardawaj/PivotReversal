@@ -32,6 +32,8 @@
 # AI analyst removed (28 Dec): ai_analyst.py and its demo go to the backup; the top boxes show today's
 # forward-test trades in TEST (broker OFF) and the real Dhan orders in LIVE.
 # Every replaced file is backed up first; advanced_strategy* files are moved to the backup.
+# One square-off (1 Jan 2027), TEST and LIVE alike: NSE / BSE 15:00, Crude 23:00 (30 min before an MCX
+# early close). CLOSE_DAY=YYYY-MM-DD [CLOSE_AT="MCX=17:00"] also closes that day's TEST trades left open.
 set -e
 APP="${APP:-$HOME/Downloads/Pivot Reversal Strategy}"
 BRANCH="${BRANCH:-main}"
@@ -135,14 +137,12 @@ done
 # Restart the dashboard with the new files, and START every scanner again (28 Dec).
 AUTO=0
 launchctl list com.pivotreversal.auto >/dev/null 2>&1 && AUTO=1
-if [ "$AUTO" = "1" ]; then
-  # Auto mode runs the app: it starts it again within a minute (and it presses START by itself)
-  pkill -INT -f "glass_server[.]py" || true
-  echo "Auto mode: the app restarts by itself with the new files in about a minute."
-elif pgrep -f "glass_server[.]py" >/dev/null || pgrep -f "run_glass_dashboard[.]command" >/dev/null; then
+WAS_RUNNING=0
+if pgrep -f "glass_server[.]py" >/dev/null || pgrep -f "run_glass_dashboard[.]command" >/dev/null; then
+  WAS_RUNNING=1
   # The running window's loop is the old run_glass_dashboard.command: stop it too, so the app
   # comes back from the new one (which presses START by itself) in a new Terminal window
-  pkill -f "run_glass_dashboard[.]command" || true
+  [ "$AUTO" = "1" ] || pkill -f "run_glass_dashboard[.]command" || true
   pkill -INT -f "glass_server[.]py" || true
   for _ in $(seq 1 30); do
     pgrep -f "glass_server[.]py" >/dev/null || break
@@ -150,6 +150,17 @@ elif pgrep -f "glass_server[.]py" >/dev/null || pgrep -f "run_glass_dashboard[.]
   done
   pkill -9 -f "glass_server[.]py" 2>/dev/null || true
   sleep 1
+fi
+# With the app stopped: close the TEST trades of CLOSE_DAY left open after their market's close
+# (1 Jan 2027: CLOSE_DAY=2027-01-01 CLOSE_AT="MCX=17:00"). LIVE trades are only listed.
+if [ -n "$CLOSE_DAY" ]; then
+  _AT=(); for x in $CLOSE_AT; do _AT+=(--at "$x"); done
+  "$PY" "$APP/close_day_trades.py" --date "$CLOSE_DAY" "${_AT[@]}" || echo "Closing the trades of $CLOSE_DAY did not finish: see above."
+fi
+if [ "$AUTO" = "1" ]; then
+  # Auto mode runs the app: it starts it again within a minute (and it presses START by itself)
+  echo "Auto mode: the app restarts by itself with the new files in about a minute."
+elif [ "$WAS_RUNNING" = "1" ]; then
   echo "Restarting the app with the new files..."
   open "$APP/run_glass_dashboard.command"
 else

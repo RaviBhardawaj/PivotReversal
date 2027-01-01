@@ -65,8 +65,8 @@ check(tcal.session_date(datetime(2026, 12, 24, 23, 59), "CRUDEOIL") == date(2026
 # ── app session clock follows the active exchange ──
 app.set_active_exchange("MCX")
 st = app.session_times(day=WINTER)
-check(st["open"] == dt_time(9, 0) and st["close"] == dt_time(23, 55) and st["square_off"] == dt_time(23, 25),
-      f"MCX clock: open 09:00, close 23:55, square-off 23:25 ({st})")
+check(st["open"] == dt_time(9, 0) and st["close"] == dt_time(23, 55) and st["square_off"] == dt_time(23, 0),
+      f"MCX clock: open 09:00, close 23:55, square-off 23:00 ({st})")
 check(app.is_live_market_open(datetime(2026, 12, 21, 21, 0)), "MCX open at 21:00")
 check(not app.is_live_market_open(datetime(2026, 12, 21, 8, 55)), "MCX closed before 09:00")
 check(tcal.exchange_of(None) == "MCX", "calendar default follows the Crude instance")
@@ -82,7 +82,7 @@ tr = {"Date": "2026-12-21", "Entry_Time": "21:00:00", "Action": "BUY", "Entry_Pr
 bars = [(datetime(2026, 12, 21, 21, m), 101.0, 102.0, 100.5, 101.5) for m in range(1, 59)] + \
        [(datetime(2026, 12, 21, 23, 25), 103.0, 104.0, 102.0, 103.5)]
 r = app.replay_trade_bars(dict(tr), bars)
-check(bool(r) and "23:25" in str(r), f"Crude trade replay squares off at 23:25 ({r})")
+check(bool(r) and "23:00" in str(r), f"Crude trade replay squares off at 23:00 ({r})")
 app.set_active_exchange("NFO")
 
 # ── brokers ──

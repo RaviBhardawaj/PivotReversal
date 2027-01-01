@@ -49,17 +49,13 @@ for sym in ("NIFTY", "BANKNIFTY", "FINNIFTY", "MIDCPNIFTY"):
                 got = sq(Symbol=sym, Type=typ, Action=act, Order_ID=oid)
                 check(got == "15:00", f"{mode} {sym} {typ} {act}: 15:00 ({got})")
 check(sq(Exchange="") == "15:00", "NIFTY with no exchange on the row: 15:00")
-check(sq(Type="FUT", Strike=0) == "15:25", "NIFTY future (5-lot paper): 15:25, unchanged")
-check(sq(Symbol="RELIANCE") == "15:25", "stock option (5-lot paper): 15:25, unchanged")
-check(sq(Symbol="SENSEX", Exchange="BFO") == "15:25", "SENSEX (BSE, 5-lot paper): unchanged")
-check(sq(Symbol="CRUDEOIL", Exchange="MCX") in ("23:25", "23:50"), "Crude (MCX): unchanged")
+# since 1 Jan 2027 one time per exchange for every trade, TEST and LIVE (AJ): NSE / BSE 15:00, Crude 23:00
+check(sq(Type="FUT", Strike=0) == "15:00", "NIFTY future (5-lot paper): 15:00")
+check(sq(Symbol="RELIANCE") == "15:00", "stock option (5-lot paper): 15:00")
+check(sq(Symbol="SENSEX", Exchange="BFO") == "15:00", "SENSEX (BSE, 5-lot paper): 15:00")
+check(sq(Symbol="CRUDEOIL", Exchange="MCX") == "23:00", "Crude (MCX): 23:00")
+check(sq(Symbol="CRUDEOIL", Exchange="MCX", Order_ID="DHAN1") == "23:00", "Crude LIVE: 23:00 as TEST")
 check(sq(Date="2026-12-28") == "15:00", "an older NIFTY trade: 15:00")
-
-# 2. the symbol list can be changed
-app.INDEX_3PM_SYMBOLS = {"NIFTY", "SENSEX"}
-check(sq(Symbol="SENSEX", Exchange="BFO") == "15:00", "SENSEX added to the list: 15:00")
-check(sq(Symbol="BANKNIFTY") == "15:25", "BANKNIFTY taken off the list: back to 15:25")
-app.INDEX_3PM_SYMBOLS = {"NIFTY", "BANKNIFTY", "FINNIFTY", "MIDCPNIFTY"}
 
 # 3. TEST and LIVE trades: open, then squared off at 15:00 (not before), exit order only in LIVE
 sent = []

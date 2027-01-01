@@ -307,8 +307,13 @@ def session_times(exchange: str = None, day: date = None) -> dict:
     before the close: 15:00 for NSE), roll (show next session's levels from here) and
     next_levels (build next session's levels and orders)."""
     ex = (exchange or ACTIVE_EXCHANGE or "NFO").upper()
+    day = day or datetime.now().date()      # the app's clock: MCX half-days / special sessions by date
     o, c = tcal.session_times(ex, day)
-    return {"open": o, "close": c, "square_off": _t_add(c, -30), "lot_square_off": _t_add(c, -LOT_SQUARE_OFF_MIN),
+    sq = _t_add(c, -30)
+    if ex == "MCX":
+        sq = min(sq, MCX_SQUARE_OFF)        # Crude 23:00 (AJ, 1 Jan); an early close: 30 min before it
+    # one square-off for every trade, TEST and LIVE alike (AJ, 1 Jan): NSE / BSE 15:00, Crude 23:00
+    return {"open": o, "close": c, "square_off": sq, "lot_square_off": sq,
             "roll": tcal.levels_roll_time(ex, day), "next_levels": tcal.next_day_build_time(ex, day)}
 
 
@@ -320,22 +325,22 @@ def session_close_time(exchange: str = None) -> dt_time:
     return session_times(exchange)["close"]
 
 
+# Crude (MCX) square-off on a normal day (AJ, 1 Jan 2027: "NSE BSE square-off at 3 PM and crude at
+# 11 PM", TEST and LIVE the same). On an MCX early close (1 Jan 2027: 17:00) it is 30 min before it.
+MCX_SQUARE_OFF = dt_time(23, 0)
+
+
 def trade_square_off_time(trade: dict) -> dt_time:
-    """Square-off time of the exchange the trade is on (Crude/MCX 23:25, NIFTY 15:00), whatever
-    exchange this app instance is switched to right now."""
+    """Square-off time of the exchange the trade is on, on the trade's own day, whatever exchange
+    this app instance is switched to: NSE / BSE 15:00, Crude 23:00 (16:30 on an MCX day that ends
+    at 17:00). The same for TEST (5-lot) and LIVE trades, options and futures."""
     trade = trade or {}
     ex = str(trade.get('Exchange') or '').upper() or get_symbol_exchange(trade.get('Symbol', ''))
-    if is_index_option_3pm(trade, ex):
-        return eod_square_off_time(ex)                 # NSE index options, BUY and SELL: 3:00 PM
-    if lot_mode(trade):
-        return session_times(ex)["lot_square_off"]     # 5-lot trades: 5 minutes before the close
-    return eod_square_off_time(ex)
+    return eod_square_off_time(ex, _trade_day(trade))
 
 
-# ── NSE index options square off at 3:00 PM (AJ, 29 Dec), BUY and SELL, paper and live: the
-#    5-lot exit's "5 minutes before the close" does not apply to them. Entries stop at 3:00 PM too
-#    (eod_square_off_time is the entry cutoff). SENSEX / BANKEX (BSE), stock options, futures and
-#    MCX keep their own times. Change the list with INDEX_3PM_SYMBOLS="NIFTY,BANKNIFTY,SENSEX".
+# ── NSE index options (29 Dec). Since 1 Jan 2027 every trade squares off at its exchange's one
+#    time (trade_square_off_time), so this list no longer changes the time; kept for callers.
 INDEX_3PM_SYMBOLS = {s.strip().upper() for s in (os.getenv("INDEX_3PM_SYMBOLS")
                      or "NIFTY,BANKNIFTY,FINNIFTY,MIDCPNIFTY").split(",") if s.strip()}
 
@@ -364,7 +369,7 @@ def market_closed_for(trade: dict, now: datetime = None) -> bool:
     return now.time() >= session_close_time(trade_exchange(trade))
 
 
-def sync_state_closed(st, tracker, symbol="") -> dict:
+def sync_state_closed(st, tracker, symbol="", ltp=0.0, exchange="", token="", timeframe="15M Intraday") -> dict:
     """A strike still shown as an open trade ("Active" / "Target N Hit") whose trade the tracker
     has closed (the 3 PM square-off, a restart, a manual exit) is shown closed too, so it leaves
     "Act on" for "Done today". Returns the closed trade, or None when nothing changed."""
@@ -373,14 +378,44 @@ def sync_state_closed(st, tracker, symbol="") -> dict:
     side = "BUY" if getattr(st, "mode", "BUY") == "BUY" else "SELL"
     c = tracker.closed_for_state(symbol, st.opt_type, st.strike, getattr(st, "expiry", ""), side)
     if not c:
+        # No closed trade either: if no trade is open on it, the row is a confirmation that was
+        # never recorded. From the square-off time: in TEST it is squared off at its last price like
+        # any test trade (listed under Closed); in LIVE there was never an order, so the row just
+        # goes back to watching.
+        if (not tracker.has_open_on(symbol, st.opt_type, st.strike, getattr(st, "expiry", ""), side)
+                and datetime.now().time() >= trade_square_off_time({'Symbol': symbol, 'Type': st.opt_type})):
+            px = _safe_float(ltp)
+            try:
+                c = tracker.square_off_unrecorded(symbol, st, px, exchange=exchange or get_symbol_exchange(symbol),
+                                                  token=token, timeframe=timeframe) if px > 0 else None
+            except Exception as _e:
+                print(f"[SQUARE-OFF] unrecorded {side} {st.opt_type} {st.strike}: {_e}")
+                c = None
+            if c:
+                st.trade_status = f"{c.get('Exit_Reason', 'Exit')} Closed"
+                st.state = "WAITING"
+                return c
+            st.state, st.trade_status = "WAITING", "Waiting"
+            st.entry_price = st.sl = st.entry_sl = 0.0
+            st.entry_time, st.targets = "", []
+            st.signal = f"{'★' if side == 'BUY' else '▼'} {side} {st.opt_type}: confirmed but never recorded as a trade (nothing to square off)"
         return None
     st.trade_status = f"{c.get('Exit_Reason', 'Exit')} Closed"
     st.state = "WAITING"
     return c
 
 
-def eod_square_off_time(exchange: str = None) -> dt_time:
-    return session_times(exchange)["square_off"]
+def eod_square_off_time(exchange: str = None, day: date = None) -> dt_time:
+    return session_times(exchange, day)["square_off"]
+
+
+def _trade_day(trade):
+    """The trade's own session date (its Date), so a past trade replays on that day's clock
+    (an MCX half-day, the US summer / winter close); today when it has none."""
+    try:
+        return datetime.strptime(str((trade or {}).get('Date') or '')[:10], '%Y-%m-%d').date()
+    except Exception:
+        return None
 
 
 def levels_roll_time(exchange: str = None) -> dt_time:
@@ -966,6 +1001,21 @@ class StrategyStrikeState:
             return
         print(f"[S2 SKIP] {self.opt_type} {self.strike} {self.expiry}: confirmed BUY was not recorded "
               f"(not a 15M/1H strike, outside the zone, or the tracker refused it) — watching again")
+
+    def unconfirm_sell(self, prev_state: str = "TRADING_IN_FAVOR_SELL", quiet: bool = False):
+        """Undo a SELL confirmation that was never recorded as a trade (as unconfirm_buy): keep the
+        setup (HH, confirmation low) and wait for the next break / return to the entry."""
+        self.state         = prev_state if prev_state in SELL_SETUP_STATES else "TRADING_IN_FAVOR_SELL"
+        self.trade_status  = "Waiting"
+        self.entry_count   = max(0, self.entry_count - 1)
+        self.entry_price   = self.sl = self.entry_sl = 0.0
+        self.entry_time    = ""
+        self.targets       = []
+        self.signal        = f"▼ {self.opt_type} SELL not recorded — still watching the break below {self.conf_low:.2f}"
+        if quiet:
+            return
+        print(f"[R2 SKIP] {self.opt_type} {self.strike} {self.expiry}: confirmed SELL was not recorded "
+              f"(not a 15M/1H strike, outside the zone, after the entry cutoff, or the tracker refused it) — watching again")
 
     def seed_from_closed(self, trade: dict, sl_hits: int = 0, entries: int = 1):
         """After an app restart: show the strike's last trade of the day (entry, SL, exit) as it
@@ -2146,7 +2196,8 @@ def trail_enabled(trade=None) -> bool:
 # ── 5-lot exit (AJ, 28 Dec), one rule for every symbol: enter with LOT_EXIT_LOTS lots; one lot
 #    closes at each of T1, T2, T3 and T4, the SL of the lots still open stays the LL (HH for a
 #    SELL); after T4 the last lot's SL moves to T1 and it runs on past T5; anything still open
-#    closes LOT_SQUARE_OFF_MIN minutes before the market close. Forward-test (paper) trades only:
+#    closes at the square-off (since 1 Jan 2027 the same as every trade: NSE / BSE 15:00, Crude
+#    23:00; it was LOT_SQUARE_OFF_MIN minutes before the close). Forward-test (paper) trades only:
 #    a trade with a real broker order keeps the old exit. Trades from LOT_EXIT_FROM on; earlier
 #    trades keep the exit they were taken with. PnL_Pts of a 5-lot trade is the points per lot
 #    (all lots' points / LOT_EXIT_LOTS); lot_pnl() gives the total too.
@@ -2890,7 +2941,7 @@ def replay_trade_bars(trade, bars, eod=None):
     trade.setdefault('Trade_Low', entry)
     trade.setdefault('Target_Hit', 0)
     last_px, done = None, None
-    eod = eod or eod_square_off_time()
+    eod = eod or eod_square_off_time(None, _trade_day(trade))
     for t, o, h, l, c in bars:
         tn = t.replace(tzinfo=None)
         if tn <= start:
@@ -3283,8 +3334,10 @@ class ForwardTestTracker:
                   t3: float = 0.0, t4: float = 0.0, t5: float = 0.0,
                   opt_piv: dict = None, timeframe: str = "15M Intraday",
                   token: str = "", exchange: str = "NFO", expiry: str = "", levels=None,
-                  bid: float = 0.0, ask: float = 0.0, place_order: bool = True):
+                  bid: float = 0.0, ask: float = 0.0, place_order: bool = True, book_only: bool = False):
         """Log a new trade entry with Timeframe, Expiry, and High/Low tracking.
+        book_only=True (TEST only): record a trade the screen already showed, whatever the time,
+        so it can be squared off (square_off_unrecorded); never a broker order.
         place_order=False records the trade without a broker order (late-start catch-up).
         opt_piv: option Fibonacci pivots at time of entry (used to record S2/R2 entry zone).
         timeframe: '15M Intraday', '1H Structure' or '15M / 1H'.
@@ -3299,24 +3352,27 @@ class ForwardTestTracker:
         # Allows same strike to go BUY→target→SELL→target (bidirectional loop)
         closed_key = (symbol, opt_type, strike, expiry, action, date_str) if (symbol and expiry) else ((opt_type, strike, expiry, action, date_str) if expiry else (opt_type, strike, action, date_str))
 
-        if not self.expiry_allowed(expiry):
-            return None   # Next expiry not enabled — only current-expiry trades/orders
-        if os.path.exists(os.path.join(BASE_DIR, ".autopilot_off")):
-            return None   # Autopilot OFF on the web dashboard: open trades run to their exit, no new ones
-        if not is_live_market_open():
-            return None   # Entries strictly allowed during live market hours
-        if datetime.now().time() >= eod_square_off_time(exchange or None):
-            return None   # No fresh intraday entries after 3:00 PM square-off (MCX: 30 min before close)
         if trade_key in self.active_trades:
             return None   # already tracking this strike — do not duplicate
-        try:
-            import deleted_strikes
-            if deleted_strikes.is_deleted(symbol, opt_type, strike, expiry, now=datetime.now()):
-                return None   # strike deleted on the dashboard: no new entry until restored
-        except Exception as _del_err:
-            print(f"[DELETED STRIKES] check note: {_del_err}")
-        if closed_key in self._closed_keys_today:
-            return None   # same direction already had SL/target close today — no re-entry
+        if book_only:
+            place_order = False
+        else:
+            if not self.expiry_allowed(expiry):
+                return None   # Next expiry not enabled — only current-expiry trades/orders
+            if os.path.exists(os.path.join(BASE_DIR, ".autopilot_off")):
+                return None   # Autopilot OFF on the web dashboard: open trades run to their exit, no new ones
+            if not is_live_market_open():
+                return None   # Entries strictly allowed during live market hours
+            if datetime.now().time() >= eod_square_off_time(exchange or None):
+                return None   # No fresh intraday entries after 3:00 PM square-off (MCX: 30 min before close)
+            try:
+                import deleted_strikes
+                if deleted_strikes.is_deleted(symbol, opt_type, strike, expiry, now=datetime.now()):
+                    return None   # strike deleted on the dashboard: no new entry until restored
+            except Exception as _del_err:
+                print(f"[DELETED STRIKES] check note: {_del_err}")
+            if closed_key in self._closed_keys_today:
+                return None   # same direction already had SL/target close today — no re-entry
         # Entry, SL and targets on the exchange tick (0.05; Crude 0.10): these are the order prices
         _tk = contract_tick(token, symbol, exchange)
         entry_price, sl, t1, t2, t3, t4, t5 = (tick_px(v, tick=_tk) for v in (entry_price, sl, t1, t2, t3, t4, t5))
@@ -3805,6 +3861,44 @@ class ForwardTestTracker:
         print(f"⚠️  [LIVE] {t.get('Symbol')} {t.get('Action')} {t.get('Type')} {t.get('Strike')}: "
               f"{t['Needs_Attention']}")
         return True
+
+    def square_off_unrecorded(self, symbol, st, ltp, exchange="NFO", token="", timeframe="15M Intraday"):
+        """TEST only (AJ, 1 Jan: "test trade also needs to be squared off"): a trade the screen showed
+        (the strike's confirmed entry, SL and targets) that was never recorded is booked and squared
+        off at its last price, so it is listed under Closed with its points. Returns the closed trade."""
+        if not self.paper_only or st is None or ltp <= 0 or _safe_float(getattr(st, 'entry_price', 0)) <= 0:
+            return None
+        side = "BUY" if getattr(st, "mode", "BUY") == "BUY" else "SELL"
+        tg = [round(_safe_float(x), 2) for x in list(getattr(st, 'targets', []) or [])[:5]] + [0.0] * 5
+        sl = _safe_float(getattr(st, 'entry_sl', 0)) or _safe_float(getattr(st, 'sl', 0))
+        t = self.log_entry(symbol, st.opt_type, st.strike, side, st.entry_price, sl, *tg[:5], timeframe=timeframe,
+                           token=token, exchange=exchange, expiry=getattr(st, 'expiry', '') or '',
+                           place_order=False, book_only=True)
+        if not t:
+            return None
+        rank = {"Target 1 Hit": 1, "Target 2 Hit": 2, "Target 3 Hit": 3, "Target 4 Hit": 4, "Target 5 Hit": 5}
+        t.update({'Entry_Time': str(getattr(st, 'entry_time', '') or t['Entry_Time']),
+                  'Order_ID': 'NO ORDER (not recorded at entry)',
+                  'Entry_Reason': 'Shown on screen, not recorded at entry',
+                  'Target_Hit': rank.get(st.trade_status, 0), 'Current_Price': round(ltp, 2)})
+        hh, ll = _safe_float(getattr(st, 'post_entry_hh', 0)), _safe_float(getattr(st, 'post_entry_ll', 0))
+        if hh > 0:
+            t['Trade_High'] = round(max(t['Trade_High'], hh), 2)
+        if ll > 0:
+            t['Trade_Low'] = round(min(t['Trade_Low'], ll), 2)
+        sq = trade_square_off_time(t)
+        return self.manual_close(st.opt_type, st.strike, ltp, reason=f"EOD {hhmm(sq)} Square-off @ last LTP (not recorded at entry)",
+                                 expiry=t.get('Expiry', ''), symbol=symbol)
+
+    def has_open_on(self, symbol, opt_type, strike, expiry, side) -> bool:
+        try:
+            stk = int(_safe_float(strike))
+        except Exception:
+            return False
+        return any(t.get('Action') == side and t.get('Type') == opt_type and int(_safe_float(t.get('Strike', 0))) == stk
+                   and (not expiry or not t.get('Expiry') or t.get('Expiry') == expiry)
+                   and (not symbol or not t.get('Symbol') or t.get('Symbol') == symbol)
+                   for t in self.get_active_trades())
 
     def closed_for_state(self, symbol, opt_type, strike, expiry, side):
         """Today's last closed trade on this strike and side when no trade is open on it (None
@@ -8709,8 +8803,11 @@ class FeedEngine:
                     live_tick = bool(token in snapshot and d.get("s_live")
                                      and d.get("s_date") == now_tick.strftime("%Y-%m-%d")
                                      and _feed_ok)
-                    _buy_was_waiting = (st_buy.trade_status == "Waiting")
+                    # not an open trade before this tick ("Waiting", or an earlier trade's "… Closed")
+                    _buy_was_waiting = st_buy.trade_status not in OPEN_TRADE_STATUSES
                     _buy_recorded = False
+                    _sell_was_waiting, _sell_prev_state = st_sell.trade_status not in OPEN_TRADE_STATUSES, st_sell.state
+                    _sell_recorded = False
                     if live_tick:
                         sm_high = d.get("s_high", 0) or ltp
                         sm_low  = d.get("s_low", 0) or ltp
@@ -8800,12 +8897,19 @@ class FeedEngine:
                                 expiry=exp, levels=strike_levels_tf(strike, f15_focus, f1h_focus),
                                 bid=_b_val, ask=_a_val
                             )
+                            _sell_recorded = bool(_new_trade)
                             if _new_trade:   # alert only when a trade was actually recorded
                                 self.alert_mgr.send_alert_once(
                                     symbol, opt_type, strike, sig_act, ltp,
                                     f"{sell_ctx} | {lvl} Reject | New HH SL:{sell_entry['SL']:.1f}",
                                     sell_entry['SL'], sell_entry['T1']
                                 )
+
+                    # A SELL confirmed on this tick but not recorded (after the 3 PM entry cutoff, not a
+                    # traded strike, outside the zone, or the tracker refused it) must not leave the strike
+                    # shown as an open trade that no tracker, square-off or broker order follows.
+                    if _sell_was_waiting and st_sell.trade_status == "Active" and not _sell_recorded:
+                        st_sell.unconfirm_sell(_sell_prev_state)
 
                     # ── Evaluate BUY Entry ──
                     fp_buy = getattr(st_buy, "frozen_pivots", None) or opt_piv
@@ -8931,7 +9035,8 @@ class FeedEngine:
                     # A trade the tracker closed elsewhere (3 PM square-off, restart, manual exit)
                     # leaves the strike's open-trade status: the row moves to "Done today"
                     for _st_inst in (st_buy, st_sell):
-                        sync_state_closed(_st_inst, self.forward_tracker, symbol)
+                        sync_state_closed(_st_inst, self.forward_tracker, symbol, ltp=_safe_float(d.get("ltp", 0)), exchange=self.exchange,
+                                          token=token, timeframe=trade_tf or "15M Intraday")
 
                     # Stale-reset hook: sync ForwardTestTracker with state machines
                     for _st_inst in (st_buy, st_sell):

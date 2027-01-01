@@ -5196,7 +5196,9 @@ def _note_source_error(name: str, e) -> None:
         if not _source_down(name):
             print(f"[STRIKE MAPPER] {name} refused the login: {str(e)[:200]} — skipping {name} for 2 minutes")
         _SRC_DOWN[name] = time.time()
-        _SRC_WHY[name] = "login refused in the last 2 minutes"
+        # the broker's own words, not only "refused" (AJ, 1 Jan: Crude's plan said only "login
+        # refused in the last 2 minutes" for both brokers, so the cause could not be seen)
+        _SRC_WHY[name] = f"login refused in the last 2 minutes: {str(e)[:160]}"
 
 
 def get_level_source() -> str:

@@ -5694,6 +5694,13 @@ class FeedEngine:
         }
 
         option_tokens = combined["token"].astype(str).tolist()
+        # Every open trade's contract is subscribed too, focus strike today or not (AJ, 30 Dec:
+        # BANKNIFTY 61600 PE stayed open with a frozen price because its strike was not in today's
+        # subscription): its SL, targets and price on screen need its ticks
+        for tok, meta in self.open_trade_contracts(symbol, exchange).items():
+            if tok not in self.token_to_meta:
+                self.token_to_meta[tok] = meta
+                option_tokens.append(tok)
 
         self.spot_token = {symbol: stok} if stok else {}
         self.token_list = [{"exchangeType": extype, "tokens": option_tokens}]
@@ -7046,6 +7053,79 @@ class FeedEngine:
                 self._schedule_reconnect(reason=f"switch on: {e}")
         return idle
 
+    def open_trade_contracts(self, symbol: str = None, exchange: str = None) -> dict:
+        """{token: meta} of this engine's open trades (paper tracker and broker positions) on its
+        symbol and exchange, in token_to_meta's shape."""
+        symbol = str(symbol or (self._prep_args[1] if getattr(self, "_prep_args", None) else "")).upper()
+        exchange = str(exchange or getattr(self, "exchange", "") or "").upper()
+        trades = []
+        try:
+            trades += list(self.forward_tracker.get_active_trades())
+        except Exception:
+            pass
+        try:                          # broker positions too (a manual order on any strike)
+            for p in live_order_manager.engine.positions.values():
+                if p.get("state") in ("OPENING", "OPEN", "CLOSING"):
+                    i = p.get("inst") or {}
+                    trades.append({"Token": i.get("token"), "Symbol": i.get("symbol"), "Exchange": i.get("exchange"),
+                                   "Strike": i.get("strike"), "Type": i.get("opt_type"), "Expiry": i.get("expiry")})
+        except Exception:
+            pass
+        out = {}
+        for t in trades:
+            tok = str(t.get("Token", "") or "").strip()
+            if not tok or str(t.get("Symbol", "") or "").upper() != symbol:
+                continue
+            ex = str(t.get("Exchange", "") or "").upper()
+            if ex and exchange and ex != exchange:
+                continue
+            try:
+                strike = int(float(t.get("Strike", 0) or 0))
+            except (TypeError, ValueError):
+                continue
+            ot = str(t.get("Type", "") or "").upper()
+            if strike <= 0 or ot not in ("CE", "PE"):
+                continue
+            out[tok] = {"symbol": symbol, "strike": strike, "opt_type": ot,
+                        "expiry": str(t.get("Expiry", "") or ""), "token": tok, "open_trade": True}
+        return out
+
+    def _ensure_open_trades_subscribed(self):
+        """Watchdog step: a trade opened on a contract this scanner does not subscribe (a manual
+        order, a strike dropped from today's focus, another expiry) gets its ticks within 5 s."""
+        if not getattr(self, "_prep_args", None) or not self.token_list:
+            return []
+        exchange, symbol = self._prep_args[0], self._prep_args[1]
+        added = []
+        with self.lock:
+            # new objects, never changed in place: the strike loop may be iterating the old ones
+            metas = dict(self.token_to_meta)
+            for tok, meta in self.open_trade_contracts(symbol, exchange).items():
+                if tok in metas:
+                    continue
+                metas[tok] = meta
+                added.append(tok)
+            if not added:
+                return []
+            extype = EXCHANGE_CONFIG.get(exchange, EXCHANGE_CONFIG["NFO"])["exchange_type"]
+            lists = [dict(item) for item in self.token_list]
+            for item in lists:
+                if item.get("exchangeType") == extype:
+                    item["tokens"] = list(item.get("tokens", [])) + added
+                    break
+            else:
+                lists.insert(0, {"exchangeType": extype, "tokens": list(added)})
+            self.token_to_meta, self.token_list = metas, lists
+        names = ", ".join(f"{metas[t]['strike']} {metas[t]['opt_type']}" for t in added)
+        print(f"[WS] Open trade(s) not subscribed yet, adding: {names}")
+        lst = [{"exchangeType": extype, "tokens": added}]
+        try:
+            if self.sws is not None and getattr(self, "_is_connected", False):
+                self.sws.subscribe("oc001", 3, angel_token_list(lst) if getattr(self, "data_source", "") == "ANGEL" else lst)
+        except Exception as e:
+            print(f"[WS] subscribe for open trade(s) failed ({e}): next reconnect subscribes them")
+        return added      # no levels needed: the strike loop exits an open trade without them
+
     def stale_open_contracts(self, now: float = None) -> list:
         """[(token, label, seconds silent)] for each open trade whose contract has had no price for
         CONTRACT_STALE_S while the feed itself ticks (other contracts or the spot): its SL and
@@ -7109,6 +7189,7 @@ class FeedEngine:
             if self._apply_options_switch():
                 continue              # Options trading OFF: no connection to watch
             try:
+                self._ensure_open_trades_subscribed()
                 self._check_open_contracts()
             except Exception as e:
                 print(f"[WS WATCHDOG] open-trade price check: {e}")
@@ -8577,7 +8658,15 @@ class FeedEngine:
                                   or (self.strike_pivots.get((opt_type, strike, meta.get("expiry"))) if meta.get("expiry") else None)
                                   or self.strike_pivots.get((opt_type, strike)))
                     if not strike_piv:
-                        # No official-candle levels for this strike yet: check get_strike_data cache
+                        # No official-candle levels for this strike yet. An open trade on it (a strike
+                        # added only because a trade is open there) still exits at its SL / targets.
+                        if (token in snapshot and d.get("s_live") and _feed_ok
+                                and d.get("s_date") == datetime.now().strftime("%Y-%m-%d")):
+                            closed_np = self.forward_tracker.update_tick(
+                                opt_type, strike, ltp, expiry=meta.get("expiry", ""), symbol=symbol,
+                                bid=_safe_float(d.get("bid", 0.0)), ask=_safe_float(d.get("ask", 0.0)))
+                            if closed_np:
+                                self.alert_mgr.send_exit_alert(closed_np)
                         continue
                     opt_piv = strike_piv
 

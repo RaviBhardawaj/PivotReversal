@@ -150,6 +150,23 @@ s = json.load(open(REFUSED)); s["at"] = time.time() - 301; json.dump(s, open(REF
 engines[1].Session.login()
 check(engines[1].Session.auth_token and not os.path.exists(REFUSED), "a login that works clears the pause")
 
+# a refused login leaves no session behind (AJ, 1 Jan: a tokenless SmartConnect stayed in Session.obj,
+# so every candle call got AG8003 "Token missing" and no new login was ever tried)
+REFUSE["on"] = True
+s = json.load(open(REFUSED)) if os.path.exists(REFUSED) else None
+if os.path.exists(REFUSED): os.remove(REFUSED)
+if os.path.exists(SHARED): os.remove(SHARED)
+e = prep(engine())
+try:
+    e.Session.login()
+except Exception:
+    pass
+check(e.Session.obj is None, "refused login: Session.obj stays empty, so the next call logs in again")
+REFUSE["on"] = False
+os.remove(REFUSED)
+e.Session.login()
+check(e.Session.obj is not None and e.Session.obj.jwt and e.Session.auth_token, "the next login fills it")
+
 # the dashboard starts with Angel refused: glass_server's angel_login reports it and keeps going
 import glass_server
 REFUSE["on"] = True

@@ -4601,18 +4601,25 @@ class Session:
                 raise Exception(f"Angel One refused the login {cls.REFUSED_PAUSE_S - r[0]} s ago ({r[1]}); "
                                 f"next try in {r[0]} s (Dhan carries on)")
         from clock_sync import totp_now   # TOTP for the broker's time, even when the PC clock is off
+        # The new session goes into Session.obj only once Angel accepts it (AJ, 1 Jan: a refused
+        # login left a SmartConnect with no session in Session.obj, so every candle call after it
+        # got AG8003 "Token missing" and no new login was tried, as Session.obj was not None)
         try:
             totp=totp_now(TOTP_SECRET)
-            cls.obj=SmartConnect(api_key=API_KEY)
-            s=cls.obj.generateSession(CLIENT_ID,MPIN,totp)
+            obj=SmartConnect(api_key=API_KEY)
+            s=obj.generateSession(CLIENT_ID,MPIN,totp)
         except Exception as e:
+            cls.obj = None
             if shared:
                 cls._note_refused(e)
             raise
-        if not s["status"]:
+        if not (isinstance(s, dict) and s.get("status")):
+            cls.obj = None
+            msg = s.get("message") if isinstance(s, dict) else str(s)
             if shared:
-                cls._note_refused(f"{s.get('errorcode') or ''} {s.get('message') or ''}".strip())
-            raise Exception(s["message"])
+                cls._note_refused(f"{(s.get('errorcode') if isinstance(s, dict) else '') or ''} {msg or ''}".strip())
+            raise Exception(msg or "Angel One login refused")
+        cls.obj = obj
         try:
             os.remove(cls.REFUSED_FILE)
         except OSError:

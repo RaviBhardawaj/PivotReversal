@@ -61,7 +61,7 @@
   });
   const done = () => CK.infos().filter((i) => i.stage === "done");
   const near = () => CK.infos().filter((i) => i.stage === "near").sort((a, b) => Math.abs(a.gap ?? 1e9) - Math.abs(b.gap ?? 1e9));
-  const nextOf = (i) => { const n = Math.min((i.hits || 0) + 1, 5), t = i.tg[n - 1]; return t > 0 ? {n, t, away: i.ltp > 0 ? Math.abs(t - i.ltp) : null} : null; };
+  const nextOf = (i) => { const n = Math.min((i.hits || 0) + 1, 5), t = i.tg[n - 1]; return t > 0 ? {n, t, away: i.ltp > 0 ? Math.max(0, i.buy ? t - i.ltp : i.ltp - t) : null} : null; };   // 0: price is at / past it
   const slOf = (i) => i.sl || fnum(i.v.LL);
   const slAway = (i) => (slOf(i) > 0 && i.ltp > 0 ? Math.abs(i.ltp - slOf(i)) : null);
   const ptsOf = (i) => (i.stage === "done" ? ((CK.booked(i) || {}).pts || 0) : (i.move || 0));
@@ -152,11 +152,16 @@
     });
     const tt = CK.tradeOf(i);
     if (tt && tt.entry_time && bars.length && i.entry > lo && i.entry < hi) {
-      const es = String(tt.entry_time).slice(0, 5), j = bars.findIndex((b) => { const t = new Date(b[0] * 1000); return `${String(t.getHours()).padStart(2, "0")}:${String(t.getMinutes()).padStart(2, "0")}` >= es; });
+      // the candle the entry fell in: the last one that started at or before the entry time (a bar's
+      // time is its start, so the first bar at / after the entry was the next candle: AJ, 1 Jan)
+      const es = String(tt.entry_time).slice(0, 8), hm = (b) => { const t = new Date(b[0] * 1000); return [t.getHours(), t.getMinutes(), t.getSeconds()].map((x) => String(x).padStart(2, "0")).join(":"); };
+      let j = -1; bars.forEach((b, k) => { if (hm(b) <= es) j = k; });
       if (j >= 0) { const xx = x(j), yy = y(i.entry), dn = i.buy ? 9 : -9; s += `<path d="M${xx - 5} ${yy + dn} L${xx} ${yy} L${xx + 5} ${yy + dn}Z" fill="${i.buy ? "#26c281" : "#b388ff"}"/>`; }
     }
     if (d && /^history|pending/.test(String(d.history || "")) && bars.length < 12)
-      s += `<text x="8" y="${pad + 6}" fill="#5d6570" font-size="10" font-family="Inter Tight,sans-serif">${d.history === "pending" ? "morning candles loading…" : "morning candles not loaded yet: asked again in a minute"}</text>`;
+      s += `<text x="8" y="${pad + 6}" fill="#5d6570" font-size="10" font-family="Inter Tight,sans-serif">${d.history === "pending" ? "morning candles loading…" : "morning candles not loaded yet: asked again in a minute"}</text>` +
+        // the reason on the chart itself, not only in the chip's tooltip (AJ, 1 Jan: all Crude charts blank)
+        (d.history === "pending" ? "" : `<text x="8" y="${pad + 20}" fill="#8a6d3b" font-size="9.5" font-family="Inter Tight,sans-serif">${esc(String(d.history).replace(/^history:\s*/, "").slice(0, 90))}</text>`);
     const last = i.ltp > 0 ? i.ltp : (bars.length ? bars[bars.length - 1][4] : 0);
     if (last > 0) { const ly = y(last);
       s += `<line x1="0" x2="${W - ax}" y1="${ly}" y2="${ly}" stroke="#e9edf2" stroke-dasharray="1 3" opacity=".5"/><rect x="${W - ax + 2}" y="${ly - 8}" width="${ax - 4}" height="16" rx="2" fill="#e9edf2"/><text x="${W - ax + 6}" y="${ly + 4}" fill="#0b0d10" font-size="10.5" font-weight="700">${last >= 1000 ? last.toFixed(1) : last.toFixed(2)}</text>`; }
@@ -244,7 +249,9 @@
     return os;
   }
   // lots booked: "2 of 5 lots booked" in the signal, else one lot per target hit
-  const lotsOf = (i) => { const m = /(\d+)\s*of\s*(\d+)\s*lots/i.exec(String(i.v.Signal || "")); return m ? [+m[1], +m[2]] : [Math.min(i.hits || 0, 5), 5]; };
+  // (the trade record's own count first: lots - lots open, AJ 1 Jan: 0/5 shown with T1 booked)
+  const lotsOf = (i) => { const t = CK.tradeOf(i); if (t && t.status === "OPEN" && Number(t.lots) > 1) return [Number(t.lots) - (Number(t.lots_open) || 0), Number(t.lots)];
+    const m = /(\d+)\s*of\s*(\d+)\s*lots/i.exec(String(i.v.Signal || "")); return m ? [+m[1], +m[2]] : [Math.min(i.hits || 0, 5), 5]; };
   const lotsBar = ([a, n]) => `<span class="an-lots">${Array.from({length: n}, (_, j) => `<i class="${j < a ? "on" : ""}"></i>`).join("")}</span> <span class="mu mono">${a}/${n}</span>`;
   function paintTable() {
     const nOrd = (((S || {}).orders || {}).positions || []).length, F = (typeof PLAT !== "undefined" && PLAT.data && PLAT.data.futures) || null;
@@ -325,11 +332,14 @@
       const D = day(), os = D.os;
       const wins = D.wins.map((c) => c.p), losses = D.losses.map((c) => c.p), n = D.closed.length;
       const pnl = sumM((x) => ((x || {}).orders || {}).pnl_rs);
+      // TEST with no simulated order: "trades" counts the forward-test trades, which no daily
+      // limit stops (max trades per day is for broker orders), so they leave nothing to count down
+      const testOnly = ((S || {}).orders || {}).source === "TEST_TRADES";
       const made = sumM((x) => ((x || {}).orders || {}).trades), mx = sumM((x) => ((x || {}).orders || {}).max_trades);
       const risk = os.reduce((a, i) => { const sl = slOf(i); return sl > 0 && i.ltp > 0 ? a + (i.buy ? sl - i.ltp : i.ltp - sl) : a; }, 0);
       kp = [["Points", sg(D.total), cls(D.total)], ["P&L", rs(pnl), cls(pnl)], ["Win rate", n ? Math.round(wins.length / n * 100) + "%" : "-", ""],
         ["Avg win / loss", `${wins.length ? sg(wins.reduce((a, b) => a + b, 0) / wins.length, 1) : "-"} / ${losses.length ? sg(losses.reduce((a, b) => a + b, 0) / losses.length, 1) : "-"}`, ""],
-        ["Open risk to SL", os.length ? sg(risk, 1) : "-", risk < 0 ? "dn" : ""], ["Trades left", CK.allOn() ? "-" : mx ? `${Math.max(0, mx - made)} / ${mx}` : "no limit", ""]];
+        ["Open risk to SL", os.length ? sg(risk, 1) : "-", risk < 0 ? "dn" : ""], ["Trades left", CK.allOn() ? "-" : testOnly ? "no limit (TEST)" : mx ? `${Math.max(0, mx - made)} / ${mx}` : "no limit", ""]];
       // points curve: closed trades in exit order, then the open trades' running points
       // points curve: the day in time order, each closed trade at its exit, then the open trades now
       const seq = D.closed.map((c) => [String(c.t.exit_time || c.t.entry_time || ""), c.p]).sort((a, b) => a[0].localeCompare(b[0]));

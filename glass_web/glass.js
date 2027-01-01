@@ -116,7 +116,7 @@ function renderOrders(o) {
   const paper = o.source === "TEST_TRADES";
   $("o-title").textContent = paper ? `TEST · forward-test trades (lot ${o.lot_size || 1})`
     : (o.source === "TEST_ORDERS" ? "TEST orders · " : "") + (o.auto ? "Auto-trade ON · " : "Auto-trade off · ") + (o.broker || "-");
-  $("o-trades").textContent = o.trades === undefined ? "--" : paper ? `${o.trades} test` : `${o.trades} / ${o.max_trades ?? "-"}`;
+  $("o-trades").textContent = o.trades === undefined ? "--" : paper ? `${o.trades} test` : (o.max_trades ? `${o.trades} / ${o.max_trades}` : `${o.trades}`);
   const pnl = Number(o.pnl_rs || 0);
   $("o-pnl").textContent = o.pnl_rs !== undefined ? (pnl < 0 ? "-₹" : "₹") + Math.abs(pnl).toLocaleString("en-IN", {maximumFractionDigits: 0}) : "--";
   $("o-pnl").className = "mono " + (pnl > 0 ? "up" : pnl < 0 ? "dn" : "");
@@ -408,6 +408,12 @@ function lotMove(t, move) {
   if (move === null || move === undefined || !t || t.status !== "OPEN" || !(Number(t.lots) > 1)) return move;
   return Math.round(((Number(t.booked_lot_pts) || 0) + (Number(t.lots_open) || 0) * move) / Number(t.lots) * 100) / 100;
 }
+// The targets an open trade has reached, from its record too: the screen row's status can still say
+// "Active" (a row from the trade record, or a restart) while the record has booked a lot at T1.
+function withRecHits(i, t) {
+  if (t && t.status === "OPEN" && Number(t.hits) > (i.hits || 0)) i.hits = Math.min(5, Number(t.hits));
+  return i;
+}
 // the open trade record of a strike row (strike | type | side), from a list of today's trades
 const openRecOf = (trades, i) => (trades || []).find((t) => t.status === "OPEN" && t.inst !== "FUT" &&
   `${parseFloat(t.strike)}|${t.type}|${t.side}` === `${parseFloat(strikeNum(i.v.Strike))}|${i.v.Type}|${i.buy ? "BUY" : "SELL"}`) || null;
@@ -416,7 +422,7 @@ function renderLive(s, infos) {
   const trades = infos.filter((i) => i.trade);
   trades.sort((a, b) => (a.closed - b.closed));
   const running = trades.filter((i) => !i.closed);
-  for (const i of running) i.move = lotMove(openRecOf(s.today_trades, i), i.rawMove);
+  for (const i of running) { const t = openRecOf(s.today_trades, i); withRecHits(i, t); i.move = lotMove(t, i.rawMove); }
   $("lt-count").textContent = running.length;
   $("k-live").textContent = running.length;
   $("live-card").classList.toggle("has", running.length > 0);
@@ -891,7 +897,7 @@ const ORDER_ROWS = [
   ["Product", "radio", "product", [["INTRADAY", "Intraday"], ["CARRY", "Carry"]]],
   ["Stop-loss order at broker", "check", "sl_at_broker"], ["SL limit gap %", "dec", "sl_limit_gap_pct"],
   ["Trade timeframes", "tf"], ["Take SELL setups (short)", "check", "take_sell_setups"],
-  ["Max trades per day", "num", "max_trades"], ["Max loss per day (₹, 0 = no limit)", "num", "max_loss_rs"],
+  ["Max trades per day (0 = no limit)", "num", "max_trades"], ["Max loss per day (₹, 0 = no limit)", "num", "max_loss_rs"],
   ["Max value per order (₹, 0 = no cap)", "num", "max_order_value"],
   ["At T5: book half, run the rest with SL at T4 (off: NIFTY and Crude close in full at T5)", "check", "t5_runner"],
 ];

@@ -4601,18 +4601,25 @@ class Session:
                 raise Exception(f"Angel One refused the login {cls.REFUSED_PAUSE_S - r[0]} s ago ({r[1]}); "
                                 f"next try in {r[0]} s (Dhan carries on)")
         from clock_sync import totp_now   # TOTP for the broker's time, even when the PC clock is off
+        # The new session goes into Session.obj only once Angel accepts it (AJ, 1 Jan: a refused
+        # login left a SmartConnect with no session in Session.obj, so every candle call after it
+        # got AG8003 "Token missing" and no new login was tried, as Session.obj was not None)
         try:
             totp=totp_now(TOTP_SECRET)
-            cls.obj=SmartConnect(api_key=API_KEY)
-            s=cls.obj.generateSession(CLIENT_ID,MPIN,totp)
+            obj=SmartConnect(api_key=API_KEY)
+            s=obj.generateSession(CLIENT_ID,MPIN,totp)
         except Exception as e:
+            cls.obj = None
             if shared:
                 cls._note_refused(e)
             raise
-        if not s["status"]:
+        if not (isinstance(s, dict) and s.get("status")):
+            cls.obj = None
+            msg = s.get("message") if isinstance(s, dict) else str(s)
             if shared:
-                cls._note_refused(f"{s.get('errorcode') or ''} {s.get('message') or ''}".strip())
-            raise Exception(s["message"])
+                cls._note_refused(f"{(s.get('errorcode') if isinstance(s, dict) else '') or ''} {msg or ''}".strip())
+            raise Exception(msg or "Angel One login refused")
+        cls.obj = obj
         try:
             os.remove(cls.REFUSED_FILE)
         except OSError:
@@ -11372,7 +11379,7 @@ class ControlPanel:
             "Turn on LIVE auto-trading?",
             f"Real orders will be sent to {BROKER_LABELS.get(eng.broker_name, eng.broker_name)} "
             f"for every {tfs} entry.\n\n"
-            f"Lots per trade: {lots}   Max trades/day: {s['max_trades']}   Max loss/day: {('₹' + format(s['max_loss_rs'], ',')) if s['max_loss_rs'] else 'no loss limit'}\n"
+            f"Lots per trade: {lots}   Max trades/day: {s['max_trades'] or 'no limit'}   Max loss/day: {('₹' + format(s['max_loss_rs'], ',')) if s['max_loss_rs'] else 'no loss limit'}\n"
             f"SELL setups: {'traded' if s['take_sell_setups'] else 'skipped'}   "
             f"Stop-loss at broker: {'yes' if s['sl_at_broker'] else 'no'}\n\nTurn on auto-trading?",
             icon="warning")
@@ -11513,7 +11520,7 @@ class ControlPanel:
             ("SL limit gap %", "entry", "sl_limit_gap_pct", None),
             ("Trade timeframes", "tf", None, None),
             ("Take SELL setups (short)", "check", "take_sell_setups", None),
-            ("Max trades per day", "spin", "max_trades", (1, 50)),
+            ("Max trades per day (0 = no limit)", "spin", "max_trades", (0, 50)),
             ("Max loss per day (₹, 0 = no limit)", "entry", "max_loss_rs", None),
         ]
         for i, (text, kind, key, opt) in enumerate(rows):

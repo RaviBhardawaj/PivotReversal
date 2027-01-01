@@ -288,7 +288,7 @@
   }
   function nextT(i) {
     const n = Math.min(i.hits + 1, 5), t = i.tg[n - 1];
-    return t > 0 && i.ltp > 0 ? `Next T${n} ${px(t)} · ${Math.abs(t - i.ltp).toFixed(2)} away` : `Entry ${px(i.entry)}`;
+    return t > 0 && i.ltp > 0 ? `Next T${n} ${px(t)} · ${Math.max(0, i.buy ? t - i.ltp : i.ltp - t).toFixed(2)} away` : `Entry ${px(i.entry)}`;
   }
 
   const GROUPS = [["trade", "Act on", "open trades"], ["near", "Get ready", "close to entry or a setup forming"], ["wait", "Watching", "waiting for a setup"], ["done", "Done today", "closed trades"]];
@@ -489,7 +489,7 @@
   }
   // an open 5-lot TEST trade shows its points per lot (booked lots included), the same as its record
   const recInfo = (i) => { if (i.r.rec) { i.trade = true; i.closed = !/Active/.test(i.status); } i.stage = stageOf(i);
-    if (i.stage === "trade") i.move = lotMove(tradeOf(i), i.rawMove); return i; };
+    if (i.stage === "trade") { const t = tradeOf(i); withRecHits(i, t); i.move = lotMove(t, i.rawMove); } return i; };
   let allDay = store.get("allday", "today");
   // each symbol's own last trading day (an MCX day can differ from an NSE one)
   const niceDay = (d) => d ? new Date(d + "T00:00").toLocaleDateString("en-IN", {day: "numeric", month: "short"}) : "";

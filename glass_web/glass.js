@@ -408,6 +408,12 @@ function lotMove(t, move) {
   if (move === null || move === undefined || !t || t.status !== "OPEN" || !(Number(t.lots) > 1)) return move;
   return Math.round(((Number(t.booked_lot_pts) || 0) + (Number(t.lots_open) || 0) * move) / Number(t.lots) * 100) / 100;
 }
+// The targets an open trade has reached, from its record too: the screen row's status can still say
+// "Active" (a row from the trade record, or a restart) while the record has booked a lot at T1.
+function withRecHits(i, t) {
+  if (t && t.status === "OPEN" && Number(t.hits) > (i.hits || 0)) i.hits = Math.min(5, Number(t.hits));
+  return i;
+}
 // the open trade record of a strike row (strike | type | side), from a list of today's trades
 const openRecOf = (trades, i) => (trades || []).find((t) => t.status === "OPEN" && t.inst !== "FUT" &&
   `${parseFloat(t.strike)}|${t.type}|${t.side}` === `${parseFloat(strikeNum(i.v.Strike))}|${i.v.Type}|${i.buy ? "BUY" : "SELL"}`) || null;
@@ -416,7 +422,7 @@ function renderLive(s, infos) {
   const trades = infos.filter((i) => i.trade);
   trades.sort((a, b) => (a.closed - b.closed));
   const running = trades.filter((i) => !i.closed);
-  for (const i of running) i.move = lotMove(openRecOf(s.today_trades, i), i.rawMove);
+  for (const i of running) { const t = openRecOf(s.today_trades, i); withRecHits(i, t); i.move = lotMove(t, i.rawMove); }
   $("lt-count").textContent = running.length;
   $("k-live").textContent = running.length;
   $("live-card").classList.toggle("has", running.length > 0);

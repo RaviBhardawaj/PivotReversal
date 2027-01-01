@@ -336,7 +336,7 @@ class GlassDashboard:
 
     _TRADE_KEYS = ("id", "strike", "type", "side", "tf", "pts", "status", "kind", "reason", "entry", "sl",
                    "exit", "entry_time", "exit_time", "expiry", "inst", "targets", "attention",
-                   "lots", "lots_open", "booked_lot_pts")
+                   "lots", "lots_open", "booked_lot_pts", "hits")
 
     def today_trades(self):
         """Today's recorded trades of this engine, short form, so the cockpit shows a closed row's

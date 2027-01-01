@@ -62,6 +62,21 @@ def lot_info(r, live):
     return LOTS, ((LOTS - hits) if live else 0), round(booked, 2)
 
 
+def targets_hit(r):
+    """How many targets (0-5) a trade row has reached: its Target_Hit, or worked out from its
+    high (BUY) / low (SELL), the same as lot_targets_hit in Options-angel_live-ok.py."""
+    hit = int(_f(r.get("Target_Hit")))
+    buy = str(r.get("Action", "")).upper() != "SELL"
+    ext = _f(r.get("Trade_High") if buy else r.get("Trade_Low"))
+    if ext > 0:
+        for i in range(5, 0, -1):
+            t = _f(r.get(f"Target_{i}"))
+            if t > 0 and ((ext >= t) if buy else (ext <= t)):
+                hit = max(hit, i)
+                break
+    return max(0, min(hit, 5))
+
+
 def open_pts(move, lots, lots_open, booked):
     """Points of an open trade now: per lot for a 5-lot trade, (booked lot-points + open lots x the
     move) / lots, so it reads the same as when it closes (lot_pnl in Options-angel_live-ok.py);
@@ -167,7 +182,7 @@ def _norm(r, status, folder_symbol, caught, source="APP"):
         pts = open_pts(px - entry if str(r.get("Action", "")).upper() == "BUY" else entry - px, lots, lots_open, booked)
     tid = str(r.get("Trade_ID") or "")
     return {
-        "lots": lots, "lots_open": lots_open, "booked_lot_pts": booked,
+        "lots": lots, "lots_open": lots_open, "booked_lot_pts": booked, "hits": targets_hit(r),
         "id": tid, "date": str(r.get("Date") or ""), "symbol": sym, "exchange": exchange_of(sym),
         "type": str(r.get("Type") or ""), "strike": "" if fut else str(r.get("Strike") or ""),
         "inst": "FUT" if fut else "OPT",

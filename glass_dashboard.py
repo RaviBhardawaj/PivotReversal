@@ -336,7 +336,7 @@ class GlassDashboard:
 
     _TRADE_KEYS = ("id", "strike", "type", "side", "tf", "pts", "status", "kind", "reason", "entry", "sl",
                    "exit", "entry_time", "exit_time", "expiry", "inst", "targets", "attention",
-                   "lots", "lots_open", "booked_lot_pts")
+                   "lots", "lots_open", "booked_lot_pts", "hits")
 
     def today_trades(self):
         """Today's recorded trades of this engine, short form, so the cockpit shows a closed row's
@@ -1284,7 +1284,7 @@ class GlassDashboard:
                 ("TEST MODE: orders are simulated on live prices, nothing goes to Dhan, "
                  if eng.test_mode else
                  f"Real orders will be sent to {self.m.BROKER_LABELS.get(eng.broker_name, eng.broker_name)} ")
-                + f"for every {tfs} entry.\n\nLots per trade: {s['lots']}   Max trades/day: {s['max_trades']}   "
+                + f"for every {tfs} entry.\n\nLots per trade: {s['lots']}   Max trades/day: {s['max_trades'] or 'no limit'}   "
                 f"Max loss/day: {('₹' + format(s['max_loss_rs'], ',')) if s['max_loss_rs'] else 'no loss limit'}\nSELL setups: {'traded' if s['take_sell_setups'] else 'skipped'}   "
                 f"Stop-loss at broker: {'yes' if s['sl_at_broker'] else 'no'}\n\nTurn on auto-trading?")}
         ok, msg = eng.set_auto(True, confirmed=True)

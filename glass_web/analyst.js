@@ -159,7 +159,9 @@
       if (j >= 0) { const xx = x(j), yy = y(i.entry), dn = i.buy ? 9 : -9; s += `<path d="M${xx - 5} ${yy + dn} L${xx} ${yy} L${xx + 5} ${yy + dn}Z" fill="${i.buy ? "#26c281" : "#b388ff"}"/>`; }
     }
     if (d && /^history|pending/.test(String(d.history || "")) && bars.length < 12)
-      s += `<text x="8" y="${pad + 6}" fill="#5d6570" font-size="10" font-family="Inter Tight,sans-serif">${d.history === "pending" ? "morning candles loading…" : "morning candles not loaded yet: asked again in a minute"}</text>`;
+      s += `<text x="8" y="${pad + 6}" fill="#5d6570" font-size="10" font-family="Inter Tight,sans-serif">${d.history === "pending" ? "morning candles loading…" : "morning candles not loaded yet: asked again in a minute"}</text>` +
+        // the reason on the chart itself, not only in the chip's tooltip (AJ, 1 Jan: all Crude charts blank)
+        (d.history === "pending" ? "" : `<text x="8" y="${pad + 20}" fill="#8a6d3b" font-size="9.5" font-family="Inter Tight,sans-serif">${esc(String(d.history).replace(/^history:\s*/, "").slice(0, 90))}</text>`);
     const last = i.ltp > 0 ? i.ltp : (bars.length ? bars[bars.length - 1][4] : 0);
     if (last > 0) { const ly = y(last);
       s += `<line x1="0" x2="${W - ax}" y1="${ly}" y2="${ly}" stroke="#e9edf2" stroke-dasharray="1 3" opacity=".5"/><rect x="${W - ax + 2}" y="${ly - 8}" width="${ax - 4}" height="16" rx="2" fill="#e9edf2"/><text x="${W - ax + 6}" y="${ly + 4}" fill="#0b0d10" font-size="10.5" font-weight="700">${last >= 1000 ? last.toFixed(1) : last.toFixed(2)}</text>`; }

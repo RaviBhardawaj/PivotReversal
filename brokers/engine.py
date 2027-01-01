@@ -159,11 +159,11 @@ def strike_selection_reason(s, trade, inst):
 
 ENTRY_CUTOFF = dt_time(15, 0)   # no new entries from 3:00 PM (the strategy squares off then)
 MAX_CHASE_STEPS = 4             # unfilled entry: 3 steps toward the ask, then the last step (cap / MARKET)
-MCX_SQUARE_OFF = dt_time(23, 25)
+MCX_SQUARE_OFF = dt_time(23, 0)   # the app passes the day's own time (an MCX early close: 30 min before it)
 
 
 def default_square_off(inst) -> dt_time:
-    """Engine safety-net square-off for a contract: NIFTY / SENSEX 15:00, Crude (MCX) 23:25."""
+    """Engine safety-net square-off for a contract: NIFTY / SENSEX 15:00, Crude (MCX) 23:00."""
     return MCX_SQUARE_OFF if str((inst or {}).get("exchange", "")).upper() == "MCX" else ENTRY_CUTOFF
 
 

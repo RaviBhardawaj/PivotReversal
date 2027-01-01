@@ -1,4 +1,4 @@
-"""Square-off goes by each trade's own exchange: NIFTY 15:00, Crude (MCX) 23:25.
+"""Square-off goes by each trade's own exchange: NIFTY 15:00, Crude (MCX) 23:00 (since 1 Jan 2027).
 Run: python3 tests/test_mcx_square_off.py"""
 import sys, os, types, importlib.util, tempfile, csv, json
 from datetime import datetime
@@ -28,10 +28,10 @@ def tracker():
     t=app.ForwardTestTracker(F); t.paper_only=True; return t
 def rows(): return {r["Trade_ID"]:r for r in csv.DictReader(open(F))}
 FakeDT.v=datetime(2026,12,21,11,0)   # a normal December day (US winter: MCX closes 23:55)
-assert app.trade_square_off_time({"Exchange":"MCX"}).strftime("%H:%M")=="23:25"
-assert app.trade_square_off_time({"Symbol":"CRUDEOIL"}).strftime("%H:%M")=="23:25"
+assert app.trade_square_off_time({"Exchange":"MCX"}).strftime("%H:%M")=="23:00"
+assert app.trade_square_off_time({"Symbol":"CRUDEOIL"}).strftime("%H:%M")=="23:00"
 assert app.trade_square_off_time({"Exchange":"NFO","Symbol":"NIFTY"}).strftime("%H:%M")=="15:00"
-print("A square-off time per trade: Crude 23:25, NIFTY 15:00 (Dec, US winter): OK")
+print("A square-off time per trade: Crude 23:00, NIFTY 15:00 (Dec, US winter): OK")
 
 FakeDT.v=datetime(2026,12,21,11,0)
 a=tracker()
@@ -53,10 +53,10 @@ assert [t["Trade_ID"] for t in b.get_active_trades()]==[c["Trade_ID"]], b.get_ac
 assert rows()[c["Trade_ID"]]["Status"]=="ACTIVE"
 print("C restart at 21:30: Crude trade restored and watched: OK")
 
-FakeDT.v=datetime(2026,12,21,23,25,2)
+FakeDT.v=datetime(2026,12,21,23,0,2)
 sq=b.eod_square_off("EOD 3PM Square-off @ CMP")
-assert [t["Trade_ID"] for t in sq]==[c["Trade_ID"]] and "23:25" in sq[0]["Exit_Reason"], sq
-print("D 23:25: Crude squared off (reason says 23:25): OK")
+assert [t["Trade_ID"] for t in sq]==[c["Trade_ID"]] and "23:00" in sq[0]["Exit_Reason"], sq
+print("D 23:00: Crude squared off (reason says 23:00): OK")
 
 # a Crude row wrongly closed at 15:00 by the old build is undone on start
 F2=os.path.join(D,"old.csv")

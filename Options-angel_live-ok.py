@@ -309,7 +309,11 @@ def session_times(exchange: str = None, day: date = None) -> dict:
     ex = (exchange or ACTIVE_EXCHANGE or "NFO").upper()
     day = day or datetime.now().date()      # the app's clock: MCX half-days / special sessions by date
     o, c = tcal.session_times(ex, day)
-    return {"open": o, "close": c, "square_off": _t_add(c, -30), "lot_square_off": _t_add(c, -LOT_SQUARE_OFF_MIN),
+    sq = _t_add(c, -30)
+    if ex == "MCX":
+        sq = min(sq, MCX_SQUARE_OFF)        # Crude 23:00 (AJ, 1 Jan); an early close: 30 min before it
+    # one square-off for every trade, TEST and LIVE alike (AJ, 1 Jan): NSE / BSE 15:00, Crude 23:00
+    return {"open": o, "close": c, "square_off": sq, "lot_square_off": sq,
             "roll": tcal.levels_roll_time(ex, day), "next_levels": tcal.next_day_build_time(ex, day)}
 
 
@@ -321,23 +325,22 @@ def session_close_time(exchange: str = None) -> dt_time:
     return session_times(exchange)["close"]
 
 
+# Crude (MCX) square-off on a normal day (AJ, 1 Jan 2027: "NSE BSE square-off at 3 PM and crude at
+# 11 PM", TEST and LIVE the same). On an MCX early close (1 Jan 2027: 17:00) it is 30 min before it.
+MCX_SQUARE_OFF = dt_time(23, 0)
+
+
 def trade_square_off_time(trade: dict) -> dt_time:
-    """Square-off time of the exchange the trade is on (Crude/MCX 23:25, NIFTY 15:00), whatever
-    exchange this app instance is switched to right now."""
+    """Square-off time of the exchange the trade is on, on the trade's own day, whatever exchange
+    this app instance is switched to: NSE / BSE 15:00, Crude 23:00 (16:30 on an MCX day that ends
+    at 17:00). The same for TEST (5-lot) and LIVE trades, options and futures."""
     trade = trade or {}
     ex = str(trade.get('Exchange') or '').upper() or get_symbol_exchange(trade.get('Symbol', ''))
-    day = _trade_day(trade)
-    if is_index_option_3pm(trade, ex):
-        return eod_square_off_time(ex, day)            # NSE index options, BUY and SELL: 3:00 PM
-    if lot_mode(trade):
-        return session_times(ex, day)["lot_square_off"]   # 5-lot trades: 5 minutes before the close
-    return eod_square_off_time(ex, day)
+    return eod_square_off_time(ex, _trade_day(trade))
 
 
-# ── NSE index options square off at 3:00 PM (AJ, 29 Dec), BUY and SELL, paper and live: the
-#    5-lot exit's "5 minutes before the close" does not apply to them. Entries stop at 3:00 PM too
-#    (eod_square_off_time is the entry cutoff). SENSEX / BANKEX (BSE), stock options, futures and
-#    MCX keep their own times. Change the list with INDEX_3PM_SYMBOLS="NIFTY,BANKNIFTY,SENSEX".
+# ── NSE index options (29 Dec). Since 1 Jan 2027 every trade squares off at its exchange's one
+#    time (trade_square_off_time), so this list no longer changes the time; kept for callers.
 INDEX_3PM_SYMBOLS = {s.strip().upper() for s in (os.getenv("INDEX_3PM_SYMBOLS")
                      or "NIFTY,BANKNIFTY,FINNIFTY,MIDCPNIFTY").split(",") if s.strip()}
 
@@ -2193,7 +2196,8 @@ def trail_enabled(trade=None) -> bool:
 # ── 5-lot exit (AJ, 28 Dec), one rule for every symbol: enter with LOT_EXIT_LOTS lots; one lot
 #    closes at each of T1, T2, T3 and T4, the SL of the lots still open stays the LL (HH for a
 #    SELL); after T4 the last lot's SL moves to T1 and it runs on past T5; anything still open
-#    closes LOT_SQUARE_OFF_MIN minutes before the market close. Forward-test (paper) trades only:
+#    closes at the square-off (since 1 Jan 2027 the same as every trade: NSE / BSE 15:00, Crude
+#    23:00; it was LOT_SQUARE_OFF_MIN minutes before the close). Forward-test (paper) trades only:
 #    a trade with a real broker order keeps the old exit. Trades from LOT_EXIT_FROM on; earlier
 #    trades keep the exit they were taken with. PnL_Pts of a 5-lot trade is the points per lot
 #    (all lots' points / LOT_EXIT_LOTS); lot_pnl() gives the total too.

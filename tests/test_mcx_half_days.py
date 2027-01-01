@@ -51,7 +51,7 @@ check(tcal.next_trading_day(D("2027-01-25"), "CRUDEOIL") == D("2027-01-27"), "af
 
 FakeDT.v = datetime(2027, 1, 1, 12, 0)
 crude = dict(Action="BUY", Type="PE", Strike=7450, Symbol="CRUDEOIL", Exchange="MCX", Date="2027-01-01", Order_ID="")
-check(app.trade_square_off_time(crude).strftime("%H:%M") == "16:55", f"1 Jan: Crude 5-lot TEST trade closes 16:55 ({app.trade_square_off_time(crude)})")
+check(app.trade_square_off_time(crude).strftime("%H:%M") == "16:30", f"1 Jan: Crude 5-lot TEST trade closes 16:30 as LIVE ({app.trade_square_off_time(crude)})")
 check(app.trade_square_off_time(dict(crude, Order_ID="DHAN1")).strftime("%H:%M") == "16:30", "1 Jan: Crude LIVE trade squares off 16:30")
 check(app.eod_square_off_time("MCX").strftime("%H:%M") == "16:30", "1 Jan: no new Crude entries from 16:30")
 os.environ.pop("FORCE_MARKET_OPEN", None)
@@ -59,7 +59,7 @@ check(not app.is_live_market_open(datetime(2027, 1, 1, 17, 30), "MCX") and app.i
       "1 Jan: MCX open at 16:00, closed at 17:30")
 os.environ["FORCE_MARKET_OPEN"] = "1"
 FakeDT.v = datetime(2027, 1, 4, 12, 0)
-check(app.trade_square_off_time(dict(crude, Date="2027-01-04")).strftime("%H:%M") == "23:50", "4 Jan: back to 23:50")
+check(app.trade_square_off_time(dict(crude, Date="2027-01-04")).strftime("%H:%M") == "23:00", "4 Jan: back to 23:00")
 
 # the tracker on 1 Jan: TEST closes at 16:55 at the last price; LIVE at 16:30 with a broker exit
 sent = []
@@ -78,9 +78,9 @@ for live in (False, True):
     sent.clear()
     FakeDT.v = datetime(2027, 1, 1, 16, 29)
     check(tr.eod_square_off() == [], f"{'LIVE' if live else 'TEST'} 16:29: still open")
-    FakeDT.v = datetime(2027, 1, 1, 16, 30 if live else 55)
+    FakeDT.v = datetime(2027, 1, 1, 16, 30)
     c = tr.eod_square_off()
-    check(len(c) == 1 and float(c[0]["Exit_Price"]) == 210.8, f"{'LIVE' if live else 'TEST'} {'16:30' if live else '16:55'}: squared off at 210.8")
+    check(len(c) == 1 and float(c[0]["Exit_Price"]) == 210.8, f"{'LIVE' if live else 'TEST'} 16:30: squared off at 210.8")
     check((len(sent) == 1) if live else (sent == []), f"{'LIVE: one broker exit' if live else 'TEST: no broker order'} ({sent})")
     # after the 17:00 close a LIVE trade would not be called closed
     if live:

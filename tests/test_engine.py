@@ -245,6 +245,16 @@ b.ltp["888"] = 5; eng.enter(trade("T9", px=5, sl=4), inst("888")); settle(eng)
 check("T9" not in eng.positions and "max 5" in eng.order_status_for("T9"), "max trades")
 print("5 ok")
 
+# ── 5b. no daily trade cap by default (AJ, 1 Jan): a saved 6 from before is cleared once ──
+tmp3 = tempfile.mkdtemp()
+eng3 = make(tmp3, clock, {"max_trades": 6})
+check(eng3.settings["max_trades"] == 0, "saved 6-a-day cap removed once")
+tmp4 = tempfile.mkdtemp()
+eng4 = make(tmp4, clock, {"max_trades": 8, "no_trade_limit_v1": True})
+check(eng4.settings["max_trades"] == 8, "a cap set again in Settings is kept")
+check(E.DEFAULT_SETTINGS["max_trades"] == 0, "default: no daily trade cap")
+print("5b ok")
+
 # ── 6. kill switch ──
 n = eng.kill(); settle(eng); settle(eng)
 check(n == 2 and not eng.auto_trade, f"kill {n}")

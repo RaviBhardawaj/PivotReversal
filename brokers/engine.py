@@ -65,7 +65,7 @@ DEFAULT_SETTINGS = {
     "take_sell_setups":  False,    # SELL setups short an option; turned off for option buying
     "trade_15m":         True,
     "trade_1h":          True,
-    "max_trades":        6,
+    "max_trades":        0,        # broker orders per day; 0 = no limit (AJ, 1 Jan: the 6-a-day cap is removed)
     "max_loss_rs":       0,        # ₹ loss per day that stops new entries; 0 = no loss limit (AJ, 28 Dec)
     "max_order_value":   300000,
     "t5_runner":         True,     # at T5 book half (whole lots) and keep the rest with its Dhan SL at T4   # ₹ cap on one entry (price × quantity × multiplier); 0 = no cap
@@ -286,6 +286,9 @@ class OrderEngine:
             if not saved.get("no_loss_limit_v1"):
                 # 28 Dec (AJ): the ₹5,000 daily loss limit is removed; one can be set again in Settings
                 self.settings["max_loss_rs"] = 0
+            if not saved.get("no_trade_limit_v1"):
+                # 1 Jan (AJ): the 6 trades per day cap is removed; one can be set again in Settings
+                self.settings["max_trades"] = 0
             if not saved.get("sell_default_v2"):
                 # SELL setups used to be off by default; from 8 Oct they are traded like BUY setups
                 self.settings["take_sell_setups"] = True
@@ -302,7 +305,8 @@ class OrderEngine:
             self.settings["lots"] = max(1, min(int(self.settings["lots"]), int(self.settings["max_lots"])))
             tmp = self.settings_file + ".tmp"
             with open(tmp, "w") as f:
-                json.dump(dict(self.settings, sell_default_v2=True, fast_exec_v1=True, no_loss_limit_v1=True), f, indent=2)
+                json.dump(dict(self.settings, sell_default_v2=True, fast_exec_v1=True, no_loss_limit_v1=True,
+                               no_trade_limit_v1=True), f, indent=2)
             os.replace(tmp, self.settings_file)
 
     def _today(self):
@@ -549,7 +553,7 @@ class OrderEngine:
         if not inst.get("lot_size") or int(inst["lot_size"]) <= 0:
             return "lot size unknown"
         active = [p for p in self.positions.values() if p["date"] == self._today() and p["state"] != "FAILED"]
-        if len(active) >= int(s["max_trades"]):
+        if int(s.get("max_trades") or 0) > 0 and len(active) >= int(s["max_trades"]):   # 0: no limit
             return f"max {s['max_trades']} trades for today reached"
         if loss_limit_hit(self.realized_rs, s["max_loss_rs"]):
             return f"max loss ₹{s['max_loss_rs']} for today reached"

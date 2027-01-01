@@ -116,7 +116,7 @@ function renderOrders(o) {
   const paper = o.source === "TEST_TRADES";
   $("o-title").textContent = paper ? `TEST · forward-test trades (lot ${o.lot_size || 1})`
     : (o.source === "TEST_ORDERS" ? "TEST orders · " : "") + (o.auto ? "Auto-trade ON · " : "Auto-trade off · ") + (o.broker || "-");
-  $("o-trades").textContent = o.trades === undefined ? "--" : paper ? `${o.trades} test` : `${o.trades} / ${o.max_trades ?? "-"}`;
+  $("o-trades").textContent = o.trades === undefined ? "--" : paper ? `${o.trades} test` : (o.max_trades ? `${o.trades} / ${o.max_trades}` : `${o.trades}`);
   const pnl = Number(o.pnl_rs || 0);
   $("o-pnl").textContent = o.pnl_rs !== undefined ? (pnl < 0 ? "-₹" : "₹") + Math.abs(pnl).toLocaleString("en-IN", {maximumFractionDigits: 0}) : "--";
   $("o-pnl").className = "mono " + (pnl > 0 ? "up" : pnl < 0 ? "dn" : "");
@@ -897,7 +897,7 @@ const ORDER_ROWS = [
   ["Product", "radio", "product", [["INTRADAY", "Intraday"], ["CARRY", "Carry"]]],
   ["Stop-loss order at broker", "check", "sl_at_broker"], ["SL limit gap %", "dec", "sl_limit_gap_pct"],
   ["Trade timeframes", "tf"], ["Take SELL setups (short)", "check", "take_sell_setups"],
-  ["Max trades per day", "num", "max_trades"], ["Max loss per day (₹, 0 = no limit)", "num", "max_loss_rs"],
+  ["Max trades per day (0 = no limit)", "num", "max_trades"], ["Max loss per day (₹, 0 = no limit)", "num", "max_loss_rs"],
   ["Max value per order (₹, 0 = no cap)", "num", "max_order_value"],
   ["At T5: book half, run the rest with SL at T4 (off: NIFTY and Crude close in full at T5)", "check", "t5_runner"],
 ];

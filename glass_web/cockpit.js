@@ -427,7 +427,7 @@
     { const l = q("#ck-trades-l"), h = allOn() ? (allDay === "last" ? "Trades · last day" : filt.size ? "Trades · shown" : "Trades today")
         : o.max_trades ? `Trades today<span class="lim"> · limit ${o.max_trades}</span>` : "Trades today"; if (l && l.innerHTML !== h) l.innerHTML = h; }
     const tk = document.getElementById("ck-trades").parentElement;
-    tk.title = o.source === "TEST_TRADES" ? `Forward-test trades recorded today. The limit of ${o.max_trades || "-"} is for orders (Settings: max trades per day).` : `Orders today, of the ${o.max_trades || "-"} allowed per day (Settings).`;
+    tk.title = o.source === "TEST_TRADES" ? "Forward-test trades recorded today (no daily limit)." : o.max_trades ? `Orders today, of the ${o.max_trades} allowed per day (Settings).` : "Orders today (no daily limit; Settings: max trades per day).";
     set("ck-loss", o.max_loss_rs ? rs(Math.max(0, o.max_loss_rs + Math.min(0, o.pnl_rs || 0))) : "no limit");
     const sp2 = s.spot || {};
     if (allOn()) { const ms = (PLAT.data.markets || []).filter((m) => m.enabled); set("ck-sym", "All symbols"); set("ck-spot", `${ms.filter((m) => m.up).length} of ${ms.length} running`); }

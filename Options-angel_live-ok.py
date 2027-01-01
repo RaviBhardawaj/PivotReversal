@@ -11283,7 +11283,7 @@ class ControlPanel:
             "Turn on LIVE auto-trading?",
             f"Real orders will be sent to {BROKER_LABELS.get(eng.broker_name, eng.broker_name)} "
             f"for every {tfs} entry.\n\n"
-            f"Lots per trade: {lots}   Max trades/day: {s['max_trades']}   Max loss/day: {('₹' + format(s['max_loss_rs'], ',')) if s['max_loss_rs'] else 'no loss limit'}\n"
+            f"Lots per trade: {lots}   Max trades/day: {s['max_trades'] or 'no limit'}   Max loss/day: {('₹' + format(s['max_loss_rs'], ',')) if s['max_loss_rs'] else 'no loss limit'}\n"
             f"SELL setups: {'traded' if s['take_sell_setups'] else 'skipped'}   "
             f"Stop-loss at broker: {'yes' if s['sl_at_broker'] else 'no'}\n\nTurn on auto-trading?",
             icon="warning")
@@ -11424,7 +11424,7 @@ class ControlPanel:
             ("SL limit gap %", "entry", "sl_limit_gap_pct", None),
             ("Trade timeframes", "tf", None, None),
             ("Take SELL setups (short)", "check", "take_sell_setups", None),
-            ("Max trades per day", "spin", "max_trades", (1, 50)),
+            ("Max trades per day (0 = no limit)", "spin", "max_trades", (0, 50)),
             ("Max loss per day (₹, 0 = no limit)", "entry", "max_loss_rs", None),
         ]
         for i, (text, kind, key, opt) in enumerate(rows):

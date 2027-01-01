@@ -127,5 +127,24 @@ for live in (False, True):
         st = app.StrategyStrikeState("CE", 26000, expiry="30DEC2026", mode="BUY"); st.trade_status = "Active"
         check(app.sync_state_closed(st, tr2, "NIFTY") is not None, "TEST restart: its row shows closed")
 
+# 5. a SELL the strategy confirmed but never recorded (e.g. after the 15:00 entry cutoff): not an
+#    open trade; from the square-off time its row goes back to watching (AJ, 1 Jan: 63000 CE SELL)
+tr = tracker("phantom", live=False)
+FakeDT.v = at(15, 10)
+ph = app.StrategyStrikeState("CE", 63000, expiry="27JAN2027", mode="SELL")
+ph.trade_status, ph.state, ph.entry_price, ph.targets = "Target 1 Hit", "CONFIRMED_SELL", 1070.0, [1000, 873.5, 800, 700, 600]
+check(tr.log_entry("BANKNIFTY", "CE", 63000, "SELL", 1070.0, 1095.0, 1000, 873.5, 800, 700, 600, token="9",
+                   exchange="NFO", expiry="27JAN2027", place_order=False) is None, "15:10: the tracker refuses the SELL (entry cutoff)")
+app.sync_state_closed(ph, tr, "BANKNIFTY")
+check(ph.trade_status == "Waiting" and ph.state == "WAITING" and not ph.targets, f"its row is not an open trade any more ({ph.trade_status})")
+ph2 = app.StrategyStrikeState("CE", 7800, expiry="15JAN2027", mode="SELL"); ph2.trade_status = "Active"
+app.sync_state_closed(ph2, tr, "CRUDEOIL")
+check(ph2.trade_status == "Active", "an unrecorded Crude row waits for Crude's own square-off")
+live_ph = app.StrategyStrikeState("CE", 26000, expiry="30DEC2026", mode="BUY"); live_ph.trade_status = "Active"
+check(app.sync_state_closed(live_ph, tr, "NIFTY") is None and live_ph.trade_status == "Active", "a trade the tracker still has open is left open")
+st = app.StrategyStrikeState("CE", 63000, expiry="27JAN2027", mode="SELL"); st.trade_status = "Active"; st.state = "CONFIRMED_SELL"
+st.unconfirm_sell("RECLAIM_R1", quiet=True)
+check(st.trade_status == "Waiting" and st.state == "RECLAIM_R1" and st.entry_price == 0, "unconfirm_sell: back to its setup, no trade")
+
 print(f"\n{'ALL OK' if not fails else str(len(fails)) + ' FAILED'}")
 sys.exit(1 if fails else 0)

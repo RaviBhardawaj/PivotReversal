@@ -373,6 +373,14 @@ def sync_state_closed(st, tracker, symbol="") -> dict:
     side = "BUY" if getattr(st, "mode", "BUY") == "BUY" else "SELL"
     c = tracker.closed_for_state(symbol, st.opt_type, st.strike, getattr(st, "expiry", ""), side)
     if not c:
+        # No closed trade either: if no trade is open on it, the row is a confirmation that was
+        # never recorded. From the square-off time it goes back to watching (nothing to close).
+        if (not tracker.has_open_on(symbol, st.opt_type, st.strike, getattr(st, "expiry", ""), side)
+                and datetime.now().time() >= trade_square_off_time({'Symbol': symbol, 'Type': st.opt_type})):
+            st.state, st.trade_status = "WAITING", "Waiting"
+            st.entry_price = st.sl = st.entry_sl = 0.0
+            st.entry_time, st.targets = "", []
+            st.signal = f"{'★' if side == 'BUY' else '▼'} {side} {st.opt_type}: confirmed but never recorded as a trade (nothing to square off)"
         return None
     st.trade_status = f"{c.get('Exit_Reason', 'Exit')} Closed"
     st.state = "WAITING"
@@ -966,6 +974,21 @@ class StrategyStrikeState:
             return
         print(f"[S2 SKIP] {self.opt_type} {self.strike} {self.expiry}: confirmed BUY was not recorded "
               f"(not a 15M/1H strike, outside the zone, or the tracker refused it) — watching again")
+
+    def unconfirm_sell(self, prev_state: str = "TRADING_IN_FAVOR_SELL", quiet: bool = False):
+        """Undo a SELL confirmation that was never recorded as a trade (as unconfirm_buy): keep the
+        setup (HH, confirmation low) and wait for the next break / return to the entry."""
+        self.state         = prev_state if prev_state in SELL_SETUP_STATES else "TRADING_IN_FAVOR_SELL"
+        self.trade_status  = "Waiting"
+        self.entry_count   = max(0, self.entry_count - 1)
+        self.entry_price   = self.sl = self.entry_sl = 0.0
+        self.entry_time    = ""
+        self.targets       = []
+        self.signal        = f"▼ {self.opt_type} SELL not recorded — still watching the break below {self.conf_low:.2f}"
+        if quiet:
+            return
+        print(f"[R2 SKIP] {self.opt_type} {self.strike} {self.expiry}: confirmed SELL was not recorded "
+              f"(not a 15M/1H strike, outside the zone, after the entry cutoff, or the tracker refused it) — watching again")
 
     def seed_from_closed(self, trade: dict, sl_hits: int = 0, entries: int = 1):
         """After an app restart: show the strike's last trade of the day (entry, SL, exit) as it
@@ -3805,6 +3828,16 @@ class ForwardTestTracker:
         print(f"⚠️  [LIVE] {t.get('Symbol')} {t.get('Action')} {t.get('Type')} {t.get('Strike')}: "
               f"{t['Needs_Attention']}")
         return True
+
+    def has_open_on(self, symbol, opt_type, strike, expiry, side) -> bool:
+        try:
+            stk = int(_safe_float(strike))
+        except Exception:
+            return False
+        return any(t.get('Action') == side and t.get('Type') == opt_type and int(_safe_float(t.get('Strike', 0))) == stk
+                   and (not expiry or not t.get('Expiry') or t.get('Expiry') == expiry)
+                   and (not symbol or not t.get('Symbol') or t.get('Symbol') == symbol)
+                   for t in self.get_active_trades())
 
     def closed_for_state(self, symbol, opt_type, strike, expiry, side):
         """Today's last closed trade on this strike and side when no trade is open on it (None
@@ -8613,8 +8646,11 @@ class FeedEngine:
                     live_tick = bool(token in snapshot and d.get("s_live")
                                      and d.get("s_date") == now_tick.strftime("%Y-%m-%d")
                                      and _feed_ok)
-                    _buy_was_waiting = (st_buy.trade_status == "Waiting")
+                    # not an open trade before this tick ("Waiting", or an earlier trade's "… Closed")
+                    _buy_was_waiting = st_buy.trade_status not in OPEN_TRADE_STATUSES
                     _buy_recorded = False
+                    _sell_was_waiting, _sell_prev_state = st_sell.trade_status not in OPEN_TRADE_STATUSES, st_sell.state
+                    _sell_recorded = False
                     if live_tick:
                         sm_high = d.get("s_high", 0) or ltp
                         sm_low  = d.get("s_low", 0) or ltp
@@ -8704,12 +8740,19 @@ class FeedEngine:
                                 expiry=exp, levels=strike_levels_tf(strike, f15_focus, f1h_focus),
                                 bid=_b_val, ask=_a_val
                             )
+                            _sell_recorded = bool(_new_trade)
                             if _new_trade:   # alert only when a trade was actually recorded
                                 self.alert_mgr.send_alert_once(
                                     symbol, opt_type, strike, sig_act, ltp,
                                     f"{sell_ctx} | {lvl} Reject | New HH SL:{sell_entry['SL']:.1f}",
                                     sell_entry['SL'], sell_entry['T1']
                                 )
+
+                    # A SELL confirmed on this tick but not recorded (after the 3 PM entry cutoff, not a
+                    # traded strike, outside the zone, or the tracker refused it) must not leave the strike
+                    # shown as an open trade that no tracker, square-off or broker order follows.
+                    if _sell_was_waiting and st_sell.trade_status == "Active" and not _sell_recorded:
+                        st_sell.unconfirm_sell(_sell_prev_state)
 
                     # ── Evaluate BUY Entry ──
                     fp_buy = getattr(st_buy, "frozen_pivots", None) or opt_piv
